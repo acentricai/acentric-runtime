@@ -144,9 +144,16 @@ func TestCodeSandboxIsolationLimitsAndDeterminism(t *testing.T) {
 		}
 	}
 
-	// The 64 MiB memory limit fails the script, not the engine.
-	s2 := runCode(t, rt, actorID, "s2", map[string]any{"code": `const a = []; for (;;) a.push("x".repeat(1 << 20));`})
-	if s2.Status != protocol.TaskFailed || !strings.Contains(s2.Logs, "out of memory") {
+	// The 64 MiB memory limit fails the script, not the engine: 16 MiB fits, 16 + 2×40 MiB does not.
+	// (Whole buffers at once: filling memory piece by piece is slow under -race.)
+	s2 := runCode(t, rt, actorID, "s2", map[string]any{"code": `
+		const small = new ArrayBuffer(16 << 20);
+		text("small fits: " + small.byteLength);
+		const a = new ArrayBuffer(40 << 20);
+		const b = new ArrayBuffer(40 << 20);
+		return a.byteLength + b.byteLength;
+	`})
+	if s2.Status != protocol.TaskFailed || !strings.Contains(s2.Logs, "small fits: 16777216") || !strings.Contains(s2.Logs, "out of memory") {
 		t.Fatalf("expected s2 failed with out of memory, got %+v", s2)
 	}
 
