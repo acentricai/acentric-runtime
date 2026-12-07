@@ -341,17 +341,22 @@ type Store interface {
 	LinkActorBlob(ctx context.Context, actorID, digest, mediaType string, size int64) error
 	HasActorBlob(ctx context.Context, actorID, digest string) (string, bool, error)
 
-	// Pending Tool Calls (Crash Recovery)
+	// Pending Tool Calls & Boot Recovery (Crash Recovery)
 	SavePendingToolCalls(ctx context.Context, actorID string, calls []PendingToolCallRecord) error
 	ListPendingToolCalls(ctx context.Context, actorID string) ([]PendingToolCallRecord, error)
 	DeletePendingToolCall(ctx context.Context, actorID, callID string) error
 	ClearPendingToolCalls(ctx context.Context, actorID string) error
+	ListUnfinishedActorIDs(ctx context.Context) ([]string, error)
+	MarkActorStopping(ctx context.Context, actorID string, createdAt int64) error
+	ClearActorStopping(ctx context.Context, actorID string) error
+	ListStoppingActorIDs(ctx context.Context) ([]string, error)
 
 	// Tasks & Schedules
 	NextTaskID(ctx context.Context, actorID, prefix string) (string, error)
 	CreateTask(ctx context.Context, task TaskRecord) error
 	GetTask(ctx context.Context, actorID, taskID string) (*TaskRecord, error)
 	ListTasks(ctx context.Context, actorID string, runningOnly bool) ([]TaskRecord, error)
+	ListRunningDetachedTasks(ctx context.Context) ([]TaskRecord, error)
 	UpdateTask(ctx context.Context, task TaskRecord) error
 	ListDueSchedules(ctx context.Context, nowMs int64) ([]TaskRecord, error)
 

@@ -38,6 +38,7 @@ type ToolSpec struct {
 type ConversationMessage struct {
 	Role       string                     `json:"role"` // "user" | "assistant" | "tool"
 	Text       string                     `json:"text,omitempty"`
+	Parts      []protocol.ContentPart     `json:"parts,omitempty"`
 	ToolCallID string                     `json:"toolCallId,omitempty"`
 	ToolName   string                     `json:"toolName,omitempty"`
 	IsError    bool                       `json:"isError,omitempty"`

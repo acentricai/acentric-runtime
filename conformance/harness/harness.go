@@ -72,6 +72,7 @@ type ToolDef struct {
 type TurnMessage struct {
 	Role       string
 	Text       string
+	Parts      []protocol.ContentPart
 	ToolCallID string
 	Assistant  *protocol.AssistantMessage
 }
@@ -124,7 +125,7 @@ type Runtime struct {
 
 	ts           *httptest.Server
 	store        *sqlite.Store
-	blobs        *blob.MemoryStore
+	blobs        core.BlobStore
 	bus          *bus.MemoryBus
 	fakeExec     *fakeexec.Executor
 	registry     *core.ProviderRegistry
@@ -152,15 +153,43 @@ type Runtime struct {
 	now     time.Time
 }
 
+// RuntimeOptions customizes an isolated conformance Runtime instance.
+type RuntimeOptions struct {
+	DBPath             string
+	BlobDir            string
+	MaxConcurrentTurns int
+	DefaultTaskWait    time.Duration
+	BlockPrivateMCP    bool
+}
+
 // Start creates and starts a fresh isolated Runtime and registers automatic cleanup on t.
 func Start(t *testing.T) *Runtime {
 	t.Helper()
+	return StartWithOptions(t, RuntimeOptions{})
+}
 
-	store, err := sqlite.Open(":memory:")
+// StartWithOptions creates an isolated Runtime with optional persistent SQLite/blobs, concurrency cap, and egress rules.
+func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
+	t.Helper()
+
+	dbPath := opts.DBPath
+	if dbPath == "" {
+		dbPath = ":memory:"
+	}
+	store, err := sqlite.Open(dbPath)
 	if err != nil {
-		t.Fatalf("open in-memory sqlite: %v", err)
+		t.Fatalf("open sqlite (%s): %v", dbPath, err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+
+	var blobStore core.BlobStore = blob.NewMemory()
+	if opts.BlobDir != "" {
+		fsBlobs, err := blob.OpenFS(opts.BlobDir)
+		if err != nil {
+			t.Fatalf("open fs blobs (%s): %v", opts.BlobDir, err)
+		}
+		blobStore = fsBlobs
+	}
 
 	sealer, err := core.NewAESGCMSealer(bytes.Repeat([]byte{0x11}, 32))
 	if err != nil {
@@ -169,7 +198,7 @@ func Start(t *testing.T) *Runtime {
 
 	rt := &Runtime{
 		store:        store,
-		blobs:        blob.NewMemory(),
+		blobs:        blobStore,
 		bus:          bus.NewMemory(),
 		fakeExec:     fakeexec.New(),
 		searchClient: &fakeSearchClient{},
@@ -204,10 +233,17 @@ func Start(t *testing.T) *Runtime {
 		defer rt.envMu.Unlock()
 		return rt.envMap[k]
 	}, rt.Now)
+	mcpClient := mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: opts.BlockPrivateMCP})
 	harnessSvc := core.NewHarness(
 		store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, actorSvc, settingsSvc,
-		coderunner.NewNodeRunner(), mcp.NewClient(nil), rt.searchClient,
-		rt.Now, core.HarnessOptions{MaxRetries: 3, InitialBackoff: 5 * time.Millisecond, MaxBackoff: 20 * time.Millisecond},
+		coderunner.NewNodeRunner(), mcpClient, rt.searchClient,
+		rt.Now, core.HarnessOptions{
+			MaxRetries:         3,
+			InitialBackoff:     5 * time.Millisecond,
+			MaxBackoff:         20 * time.Millisecond,
+			MaxConcurrentTurns: opts.MaxConcurrentTurns,
+			DefaultTaskWait:    opts.DefaultTaskWait,
+		},
 	)
 	machineHub := machine.NewHub()
 	fakeSandbox := sandbox.NewFakeProvider()
@@ -477,6 +513,7 @@ func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurn
 		msgs = append(msgs, core.ConversationMessage{
 			Role:       m.Role,
 			Text:       m.Text,
+			Parts:      m.Parts,
 			ToolCallID: m.ToolCallID,
 			Assistant:  m.Assistant,
 		})
