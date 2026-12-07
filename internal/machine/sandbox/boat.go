@@ -66,6 +66,7 @@ var (
 	_ core.SandboxProvider     = (*BoatProvider)(nil)
 	_ core.SizeValidator       = (*BoatProvider)(nil)
 	_ core.RichTemplateBuilder = (*BoatProvider)(nil)
+	_ core.SandboxLister       = (*BoatProvider)(nil)
 )
 
 // NewBoatProvider constructs a Boat cloud sandbox provider.
@@ -192,6 +193,19 @@ type boatError struct {
 }
 
 func (e *boatError) Error() string { return e.Message }
+
+// Unwrap is the engine's own name for what Boat answered, for it to act on.
+func (e *boatError) Unwrap() error {
+	switch e.Reason {
+	case "credential":
+		return core.ErrSandboxCredential
+	case "gone":
+		return core.ErrSandboxGone
+	case "busy":
+		return core.ErrSandboxBusy
+	}
+	return nil
+}
 
 func (b *BoatProvider) baseFor(cfg map[string]string) string {
 	if cfg != nil {
@@ -421,6 +435,45 @@ func (b *BoatProvider) Delete(ctx context.Context, apiKey protocol.Secret, cfg m
 		return nil
 	}
 	return err
+}
+
+// List is the account's sandboxes that have a label, as Boat lists them a page at a time.
+func (b *BoatProvider) List(ctx context.Context, apiKey protocol.Secret, cfg map[string]string, label, value string) ([]core.ProviderSandbox, error) {
+	var found []core.ProviderSandbox
+	cursor := ""
+	for page := 0; page < 50; page++ {
+		q := url.Values{}
+		q.Set("label", label+"="+value)
+		q.Set("limit", "200")
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		var res struct {
+			Sandboxes []struct {
+				ID     string            `json:"id"`
+				State  string            `json:"state"`
+				Labels map[string]string `json:"labels"`
+			} `json:"sandboxes"`
+			PageInfo struct {
+				NextCursor string `json:"nextCursor"`
+				HasMore    bool   `json:"hasMore"`
+			} `json:"pageInfo"`
+		}
+		if err := b.call(ctx, apiKey, cfg, http.MethodGet, "/sandboxes?"+q.Encode(), nil, nil, &res); err != nil {
+			return nil, err
+		}
+		for _, sb := range res.Sandboxes {
+			if sb.ID == "" {
+				continue
+			}
+			found = append(found, core.ProviderSandbox{ID: sb.ID, State: MapBoatState(sb.State), Labels: sb.Labels})
+		}
+		if !res.PageInfo.HasMore || res.PageInfo.NextCursor == "" {
+			break
+		}
+		cursor = res.PageInfo.NextCursor
+	}
+	return found, nil
 }
 
 func (b *BoatProvider) DeleteTemplate(ctx context.Context, apiKey protocol.Secret, cfg map[string]string, name string) error {

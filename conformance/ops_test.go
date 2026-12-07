@@ -535,11 +535,17 @@ func TestServerUpdatesMachineUpgradesAndTemplateRebuild(t *testing.T) {
 	var tplBefore protocol.SandboxTemplate
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/sb-rebuild-acct/templates", protocol.CreateSandboxTemplateRequest{
 		Name: "dev-img", Script: "echo setup",
-	}, "", &tplBefore)
+	}, "", nil)
+	tplBefore = rt.WaitSandboxTemplate(t, "sb-rebuild-acct", "dev-img")
 
+	// Answered while it rebuilds, with the snapshot it had; the new one replaces it once saved.
 	var tplAfter protocol.SandboxTemplate
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/sb-rebuild-acct/templates/dev-img/rebuild", nil, "", &tplAfter)
-	if resp.StatusCode != http.StatusAccepted || tplAfter.Status != "ready" || tplAfter.ProviderTemplateID == nil || tplBefore.ProviderTemplateID == nil || *tplAfter.ProviderTemplateID == *tplBefore.ProviderTemplateID {
+	if resp.StatusCode != http.StatusAccepted || tplAfter.Status != "building" || tplBefore.ProviderTemplateID == nil || tplAfter.ProviderTemplateID == nil || *tplAfter.ProviderTemplateID != *tplBefore.ProviderTemplateID {
 		t.Fatalf("template rebuild failed: %d before=%+v after=%+v", resp.StatusCode, tplBefore, tplAfter)
+	}
+	tplAfter = rt.WaitSandboxTemplate(t, "sb-rebuild-acct", "dev-img")
+	if tplAfter.Status != "ready" || tplAfter.ProviderTemplateID == nil || *tplAfter.ProviderTemplateID == *tplBefore.ProviderTemplateID {
+		t.Fatalf("template rebuild did not replace the snapshot: before=%+v after=%+v", tplBefore, tplAfter)
 	}
 }

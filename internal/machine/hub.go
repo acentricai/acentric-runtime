@@ -27,7 +27,14 @@ type Hub struct {
 	waiters  map[string][]chan struct{}
 	auth     DaemonAuthenticator
 	toolHost core.ToolProxyHandler
+	// silence is how long a connection its daemon says nothing on is kept. A daemon pings well
+	// within it; one that stopped, as a sandbox that slept, is given up, so that the machine is
+	// seen offline and woken again.
+	silence time.Duration
 }
+
+// DefaultSilenceTimeout is how long the hub keeps a connection its daemon is silent on.
+const DefaultSilenceTimeout = 45 * time.Second
 
 // DaemonAuthenticator verifies Ed25519 handshakes and records online/offline state.
 type DaemonAuthenticator interface {
@@ -43,6 +50,16 @@ func NewHub() *Hub {
 	return &Hub{
 		conns:   make(map[string]*daemonConn),
 		waiters: make(map[string][]chan struct{}),
+		silence: DefaultSilenceTimeout,
+	}
+}
+
+// SetSilenceTimeout changes how long a silent connection is kept, for tests.
+func (h *Hub) SetSilenceTimeout(d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if d > 0 {
+		h.silence = d
 	}
 }
 
@@ -57,11 +74,14 @@ func (h *Hub) Bind(auth DaemonAuthenticator, toolHost core.ToolProxyHandler) {
 type daemonConn struct {
 	machineID string
 	ws        *websocket.Conn
-	writeMu   sync.Mutex
-	pendMu    sync.Mutex
-	pending   map[string]chan protocol.DaemonFrame
-	nextID    atomic.Int64
-	done      chan struct{}
+	// since is when it connected; heard is when its daemon last said anything, in Unix nanoseconds.
+	since   time.Time
+	heard   atomic.Int64
+	writeMu sync.Mutex
+	pendMu  sync.Mutex
+	pending map[string]chan protocol.DaemonFrame
+	nextID  atomic.Int64
+	done    chan struct{}
 }
 
 func (c *daemonConn) send(ctx context.Context, frame protocol.DaemonFrame) error {
@@ -141,10 +161,10 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	_ = auth.MarkDaemonOnline(context.Background(), rec.ID, info)
 
 	// Register active connection and wake any WaitOnline waiters.
+	dc.since = time.Now()
+	dc.heard.Store(dc.since.UnixNano())
 	h.mu.Lock()
-	if old := h.conns[rec.ID]; old != nil {
-		_ = old.ws.Close(websocket.StatusNormalClosure, "replaced")
-	}
+	old := h.conns[rec.ID]
 	h.conns[rec.ID] = dc
 	waiters := h.waiters[rec.ID]
 	delete(h.waiters, rec.ID)
@@ -153,18 +173,27 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	for _, ch := range waiters {
 		close(ch)
 	}
+	// Closed without waiting on it: a daemon that went away, or froze, answers no close.
+	if old != nil {
+		_ = old.ws.CloseNow()
+	}
 
 	defer func() {
 		close(dc.done)
 		dc.failAllPending("daemon disconnected")
 		h.mu.Lock()
-		if h.conns[rec.ID] == dc {
+		current := h.conns[rec.ID] == dc
+		if current {
 			delete(h.conns, rec.ID)
 		}
 		h.mu.Unlock()
-		auth.MarkDaemonOffline(context.Background(), rec.ID)
+		// A connection replaced by a newer one leaves the machine online.
+		if current {
+			auth.MarkDaemonOffline(context.Background(), rec.ID)
+		}
 		_ = ws.Close(websocket.StatusNormalClosure, "bye")
 	}()
+	go dc.watchSilence(h)
 
 	// Step 3: Multiplexed read loop.
 	for {
@@ -172,6 +201,7 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 		if err != nil {
 			return
 		}
+		dc.heard.Store(time.Now().UnixNano())
 		var f protocol.DaemonFrame
 		if err := json.Unmarshal(data, &f); err != nil {
 			continue
@@ -204,6 +234,27 @@ func (h *Hub) handleToolProxy(dc *daemonConn, f protocol.DaemonFrame) {
 		}
 	}
 	_ = dc.send(context.Background(), resp)
+}
+
+// watchSilence closes the connection once its daemon has said nothing for the hub's silence timeout.
+func (c *daemonConn) watchSilence(h *Hub) {
+	for {
+		h.mu.RLock()
+		silence := h.silence
+		h.mu.RUnlock()
+		timer := time.NewTimer(min(max(silence/3, 10*time.Millisecond), time.Second))
+		select {
+		case <-c.done:
+			timer.Stop()
+			return
+		case now := <-timer.C:
+			if now.Sub(time.Unix(0, c.heard.Load())) > silence {
+				// Its daemon would not answer a close.
+				_ = c.ws.CloseNow()
+				return
+			}
+		}
+	}
 }
 
 func (c *daemonConn) deliver(f protocol.DaemonFrame) {
@@ -273,21 +324,34 @@ func (h *Hub) IsOnline(machineID string) bool {
 	return ok
 }
 
-func (h *Hub) WaitOnline(ctx context.Context, machineID string) error {
-	h.mu.Lock()
-	if _, ok := h.conns[machineID]; ok {
-		h.mu.Unlock()
-		return nil
+// OnlineSince is when the machine's current connection was made, false when it has none.
+func (h *Hub) OnlineSince(machineID string) (time.Time, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if dc, ok := h.conns[machineID]; ok {
+		return dc.since, true
 	}
-	ch := make(chan struct{})
-	h.waiters[machineID] = append(h.waiters[machineID], ch)
-	h.mu.Unlock()
+	return time.Time{}, false
+}
 
-	select {
-	case <-ch:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+// WaitOnline waits for the machine to have a connection made at since or later: a connection
+// from before a sandbox slept can look live for a while, and only one made since counts.
+func (h *Hub) WaitOnline(ctx context.Context, machineID string, since time.Time) error {
+	for {
+		h.mu.Lock()
+		if dc, ok := h.conns[machineID]; ok && !dc.since.Before(since) {
+			h.mu.Unlock()
+			return nil
+		}
+		ch := make(chan struct{})
+		h.waiters[machineID] = append(h.waiters[machineID], ch)
+		h.mu.Unlock()
+
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -297,7 +361,8 @@ func (h *Hub) Disconnect(machineID string) {
 	delete(h.conns, machineID)
 	h.mu.Unlock()
 	if dc != nil {
-		_ = dc.ws.Close(websocket.StatusNormalClosure, "disconnected by server")
+		// Not waited on: a sandbox that was stopped answers no close.
+		go func() { _ = dc.ws.Close(websocket.StatusNormalClosure, "disconnected by server") }()
 	}
 }
 

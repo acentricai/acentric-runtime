@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
 )
 
 const (
@@ -20,23 +21,31 @@ const (
 	boatTemplateOutputMaxBytes = 64 * 1024
 )
 
-// BoatBootScript is installed at /usr/local/lib/acentric/boot inside every Boat template snapshot.
+// BoatBootScript is installed at /usr/local/lib/acentric/boot inside every Boat template
+// snapshot, and run as the user `user` every time a sandbox made from it starts, the first time
+// and each time it is started again after it slept. The server that made the sandbox put what
+// its daemon enrols with in $provision: the daemon enrols once, keeps what it enrolled as in
+// $identity, and from then on only connects. A sandbox made by hand from the same snapshot is
+// given nothing to enrol with, and this ends after a minute.
 const BoatBootScript = `#!/bin/sh
 set -u
-provision="$HOME/.acentric-provision.json"
+identity="$HOME/` + daemon.StateDirName + `/` + daemon.IdentityFileName + `"
+provision="$HOME/` + daemon.ProvisionFileName + `"
 waited=0
-while [ ! -e "$HOME/.acentric/machine.json" ] && [ ! -e "$provision" ]; do
+while [ ! -e "$identity" ] && [ ! -e "$provision" ]; do
   waited=$((waited + 1))
   [ "$waited" -ge 1200 ] && exit 0
   sleep 0.05
 done
-if [ -e "$provision" ]; then
+if [ ! -e "$identity" ]; then
   acentric-machine provision "$provision" || exit 1
 fi
 exec acentric-machine connect --foreground
 `
 
-// BoatSystemdUnit is installed at /etc/systemd/system/acentric-machine.service inside every Boat template snapshot.
+// BoatSystemdUnit is installed at /etc/systemd/system/acentric-machine.service inside every
+// Boat template snapshot. A daemon that fails, as one that could not reach the engine to enrol
+// does, is started again.
 const BoatSystemdUnit = `[Unit]
 Description=The machine program of a sandbox an Acentric server made
 Wants=network-online.target
@@ -54,6 +63,17 @@ RestartSec=1
 WantedBy=multi-user.target
 `
 
+// BoatInstallCheckScript runs last in a template's builder, as `user`: the daemon runs, and
+// nothing in the disk has enrolled, so that each sandbox made from it enrols as itself.
+const BoatInstallCheckScript = `set -eu
+if [ -e ~/` + daemon.StateDirName + ` ]; then
+  echo "~/` + daemon.StateDirName + ` is there: a sandbox made from this one would not enrol as itself" >&2
+  exit 1
+fi
+rm -f ~/` + daemon.ProvisionFileName + `
+acentric-machine --version
+sync`
+
 const boatInstallScript = `set -eu
 sudo install -D -m 755 ` + boatTemplateDir + `/acentric-machine /usr/local/bin/acentric-machine
 sudo install -D -m 755 ` + boatTemplateDir + `/boot /usr/local/lib/acentric/boot
@@ -61,13 +81,7 @@ sudo install -D -m 644 ` + boatTemplateDir + `/acentric-machine.service /etc/sys
 rm -rf ` + boatTemplateDir + `
 sudo systemctl daemon-reload
 sudo systemctl enable acentric-machine.service 2>&1
-if [ -e ~/.acentric ]; then
-  echo "~/.acentric is there: a sandbox made from this one would not enrol as itself" >&2
-  exit 1
-fi
-rm -f ~/.acentric-provision.json
-acentric-machine --version
-sync`
+` + BoatInstallCheckScript
 
 var boatArchMap = map[string]string{
 	"x86_64":  "amd64",

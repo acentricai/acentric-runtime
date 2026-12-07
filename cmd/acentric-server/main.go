@@ -363,6 +363,11 @@ func runServe(logger *slog.Logger, args []string) {
 		logger.Info("recovered unfinished actors on startup", "count", recovered)
 	}
 
+	// Template builds the last run left unfinished have failed: what they left at a provider goes.
+	if err := machineSvc.RecoverSandboxes(ctx); err != nil {
+		logger.Error("sandbox recovery failed", "error", err)
+	}
+
 	retentionPolicy := core.RetentionPolicy{
 		ArchivedActorTTL: *retainArchived,
 		AuditTTL:         *retainAudit,
@@ -400,6 +405,7 @@ func runServe(logger *slog.Logger, args []string) {
 			_ = metricsSrv.Shutdown(shutdownCtx)
 		}
 		_ = harnessSvc.Close(shutdownCtx)
+		machineSvc.Close()
 	}()
 
 	logger.Info("acentric-server starting", "addr", *addr, "data_dir", *dataDir, "version", protocol.Version, "channel", protocol.Channel)

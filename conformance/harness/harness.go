@@ -382,6 +382,8 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 
 	metricsTS := httptest.NewServer(metricsReg.Handler())
 	t.Cleanup(metricsTS.Close)
+	// Builds under way are stopped before the servers they use go.
+	t.Cleanup(machineSvc.Close)
 
 	machineSvc.SetServerURL(ts.URL)
 	rt.BaseURL = ts.URL

@@ -18,6 +18,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
+	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -301,4 +302,74 @@ func (r *Runtime) RegisterMachineBundle(
 	}
 	r.fakeExec.Register(hash, bundle)
 	r.fakeExec.Register(code, bundle)
+}
+
+// The Boat template's start-up, as the engine puts it in a template ([MACH-015]).
+var (
+	BoatBootScript         = sandbox.BoatBootScript
+	BoatSystemdUnit        = sandbox.BoatSystemdUnit
+	BoatInstallCheckScript = sandbox.BoatInstallCheckScript
+)
+
+// SandboxTimes are how long the engine waits on sandboxes, and how often it looks at them.
+type SandboxTimes struct {
+	Wake, Margin, MinInterval, MaxInterval, Debounce, Retry, Stopping, TemplateOutput time.Duration
+}
+
+// DefaultSandboxTimes are the engine's own.
+func DefaultSandboxTimes() SandboxTimes {
+	d := core.DefaultSandboxTimes
+	return SandboxTimes{d.Wake, d.Margin, d.MinInterval, d.MaxInterval, d.Debounce, d.Retry, d.Stopping, d.TemplateOutput}
+}
+
+// SetSandboxTimes changes how long the engine waits on sandboxes.
+func (r *Runtime) SetSandboxTimes(t SandboxTimes) {
+	r.machineSvc.SetSandboxTimes(core.SandboxTimes{
+		Wake: t.Wake, Margin: t.Margin, MinInterval: t.MinInterval, MaxInterval: t.MaxInterval,
+		Debounce: t.Debounce, Retry: t.Retry, Stopping: t.Stopping, TemplateOutput: t.TemplateOutput,
+	})
+}
+
+// SetMachineSilence changes how long the engine keeps a connection its daemon says nothing on.
+func (r *Runtime) SetMachineSilence(d time.Duration) {
+	r.machineHub.SetSilenceTimeout(d)
+}
+
+// RecoverSandboxes runs what the server runs as it starts.
+func (r *Runtime) RecoverSandboxes(t *testing.T) {
+	t.Helper()
+	if err := r.machineSvc.RecoverSandboxes(context.Background()); err != nil {
+		t.Fatalf("RecoverSandboxes: %v", err)
+	}
+}
+
+// WaitSandboxTemplate waits for a template's build to end, and is the template as it ended.
+func (r *Runtime) WaitSandboxTemplate(t *testing.T, account, template string) protocol.SandboxTemplate {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var tpl protocol.SandboxTemplate
+		resp := r.DoJSON(t, r.Client, http.MethodGet, "/v1/sandbox-accounts/"+account+"/templates/"+template, nil, "", &tpl)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET template %s/%s: %d", account, template, resp.StatusCode)
+		}
+		if tpl.Status != "building" {
+			return tpl
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("template %s/%s was still building after 30s: %+v", account, template, tpl)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// MachineConnectedSince is when the machine's current connection was made; false when it has none.
+func (r *Runtime) MachineConnectedSince(id string) (time.Time, bool) {
+	return r.machineHub.OnlineSince(id)
+}
+
+// StopSandboxBuilds stops the template builds under way, and waits for them to end, as the
+// server does as it stops.
+func (r *Runtime) StopSandboxBuilds() {
+	r.machineSvc.Close()
 }
