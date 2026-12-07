@@ -166,6 +166,32 @@ type TaskRecord struct {
 	UpdatedAt         int64
 }
 
+// CodeScriptRecord is what a `code` script runs with, stored before it first runs, so that after
+// an engine restart it runs again exactly as it did ([HAR-026]). Key is the task ID of a `code`
+// call ("s3") or "<schedule>/r<run>" for one run of a scheduled script. CallID is the model's tool
+// call that started it, when one did.
+type CodeScriptRecord struct {
+	ActorID   string
+	Key       string
+	CallID    string
+	StartedAt int64
+	Seed      uint32
+	Catalog   json.RawMessage
+}
+
+// CodeCallRecord is one call a script made, stored before it is made, and its result, stored with
+// its place (DoneSeq, from 1) among the script's results once it has one. DoneSeq is 0 until then.
+type CodeCallRecord struct {
+	ID        int
+	Name      string
+	Args      string // JSON of the arguments, "null" when there were none
+	RetrySafe bool
+	StartedAt int64
+	DoneSeq   int
+	DoneAt    int64
+	Outcome   json.RawMessage
+}
+
 // CompactionRecord persists one non-destructive conversation compaction overlay.
 type CompactionRecord struct {
 	ID          string
@@ -359,6 +385,18 @@ type Store interface {
 	ListRunningDetachedTasks(ctx context.Context) ([]TaskRecord, error)
 	UpdateTask(ctx context.Context, task TaskRecord) error
 	ListDueSchedules(ctx context.Context, nowMs int64) ([]TaskRecord, error)
+
+	// Code scripts: what each running `code` script runs with, and its calls, for replay ([HAR-026]).
+	StartCodeScript(ctx context.Context, rec CodeScriptRecord) error
+	GetCodeScript(ctx context.Context, actorID, key string) (*CodeScriptRecord, error)
+	FindCodeScriptByCall(ctx context.Context, actorID, callID string) (*CodeScriptRecord, error)
+	// EndCodeScript lets go of a script's journal once its task has its end: its calls go, and
+	// what is kept is only which call started it, so a turn that still owes that call finds it.
+	EndCodeScript(ctx context.Context, actorID, key string) error
+	DeleteCodeScript(ctx context.Context, actorID, key string) error
+	AddCodeCall(ctx context.Context, actorID, key string, call CodeCallRecord) error
+	FinishCodeCall(ctx context.Context, actorID, key string, id, seq int, at int64, outcome json.RawMessage) error
+	ListCodeCalls(ctx context.Context, actorID, key string) ([]CodeCallRecord, error)
 
 	// Compactions
 	CreateCompaction(ctx context.Context, comp CompactionRecord) error

@@ -5,7 +5,8 @@ Self-hosted runtime for **actors** — durable AI agents that live beyond chat.
 ## Stack
 
 - **Go (`cmd/`, `internal/`)**: Single-codebase static binaries for `acentric-server`, `acentric-machine`, and `acentric` CLI.
-- **`workerd`**: Sandboxed V8 isolate execution for deployed TypeScript agent bundles and `code` mode (`machine: false` actors).
+- **`workerd`**: Sandboxed V8 isolate execution for deployed TypeScript agent bundles.
+- **QuickJS** (`modernc.org/quickjs`, pure Go): the deterministic, replayable sandbox `code` mode scripts run in on the engine (`machine: false` actors).
 - **TypeScript (`sdk/`, added with agent/client specs)**: Thin `@acentric/agent` authoring SDK and `@acentric/client` HTTP client.
 
 ## Quick Commands

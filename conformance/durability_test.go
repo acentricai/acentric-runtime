@@ -415,7 +415,7 @@ func TestDetachedAsyncBashAndCodeTasks(t *testing.T) {
 		Arguments: json.RawMessage(`{
 			"label": "async-js",
 			"wait": 0,
-			"code": "await new Promise(r => setTimeout(r, 150)); return { answer: 'code-bg-done' };"
+			"code": "await sleep(0.15); return { answer: 'code-bg-done' };"
 		}`),
 	})
 	rt.EnqueueFakeReply("fake", "Code running in background.")
