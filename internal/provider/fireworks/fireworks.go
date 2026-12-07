@@ -92,6 +92,8 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "accounts/fireworks/models/kimi-k3p1-pro",
 		Models:       p.models,
+		// Its models' reasoning is not tied to what came before it: it is kept across changes.
+		BindsReasoning: false,
 	}
 }
 

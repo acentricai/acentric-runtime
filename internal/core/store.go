@@ -201,6 +201,22 @@ type CompactionRecord struct {
 	Replacement []json.RawMessage
 	KeepFromSeq int64
 	CreatedAt   int64
+	// Provider and Account made it. A native ("older" or "all") compaction is sent as it is
+	// only to the same provider and account. Empty for a record made before they were kept.
+	Provider string
+	Account  string
+}
+
+// ReasoningRecord is what an actor's last model call was sent, for deciding which reasoning
+// its next call may be sent back ([HAR-023]): the provider, account and prompt fingerprint
+// (instructions and tools) of that call, and the watermark before which stored answers are
+// sent without their reasoning. ReasoningFrom only ever grows.
+type ReasoningRecord struct {
+	ActorID       string
+	Provider      string
+	Account       string
+	Fingerprint   string
+	ReasoningFrom int64
 }
 
 // ServerSettingRecord stores a server-level setting with optional sealed secret payload.
@@ -402,6 +418,11 @@ type Store interface {
 	CreateCompaction(ctx context.Context, comp CompactionRecord) error
 	LatestCompaction(ctx context.Context, actorID string) (*CompactionRecord, error)
 	ListCompactions(ctx context.Context, actorID string) ([]CompactionRecord, error)
+
+	// Reasoning watermark ([HAR-023]). GetActorReasoning returns ErrNotFound for an actor that
+	// has none yet.
+	GetActorReasoning(ctx context.Context, actorID string) (*ReasoningRecord, error)
+	PutActorReasoning(ctx context.Context, rec ReasoningRecord) error
 
 	// Server Settings
 	GetServerSetting(ctx context.Context, key string) (*ServerSettingRecord, error)

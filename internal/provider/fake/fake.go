@@ -59,6 +59,7 @@ func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Pro
 			Models: []protocol.ProviderModel{
 				{ID: id + "-default", Name: "Fake Default", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image"}},
 			},
+			BindsReasoning: true,
 		},
 		now:       now,
 		validKeys: map[string]bool{"valid-key": true, "valid-key-2": true},
@@ -86,6 +87,7 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 			Models: []protocol.ProviderModel{
 				{ID: id + "-plan", Name: "Fake Plan Model", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image", "file"}},
 			},
+			BindsReasoning: true,
 		},
 		now:         now,
 		validCode:   "good-code-123",
@@ -112,6 +114,37 @@ func (p *Provider) EndedCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.ended
+}
+
+// SetCompaction changes how the provider says it compacts a conversation ("older", "all",
+// "inside" or "summary"). Its native compaction keeps the answer's "compaction" items.
+func (p *Provider) SetCompaction(mode protocol.CompactionMode) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.spec.Capabilities.Compaction = mode
+}
+
+// SetBindsReasoning changes whether the provider's models tie their reasoning to what came
+// before it.
+func (p *Provider) SetBindsReasoning(binds bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.spec.BindsReasoning = binds
+}
+
+// Compacted keeps the one "compaction" item of an answer to a compaction request.
+func (p *Provider) Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool) {
+	var items []map[string]any
+	for _, block := range msg.Content {
+		if block["type"] == "compaction" {
+			items = append(items, block)
+		}
+	}
+	if len(items) != 1 {
+		return protocol.AssistantMessage{}, false
+	}
+	msg.Content = items
+	return msg, true
 }
 
 // EnqueueResult appends a scripted response to be returned by Generate.
@@ -152,7 +185,11 @@ func (p *Provider) ResetRequests() {
 	p.requests = nil
 }
 
-func (p *Provider) Spec() protocol.Provider { return p.spec }
+func (p *Provider) Spec() protocol.Provider {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.spec
+}
 
 func (p *Provider) VerifyAPIKey(_ context.Context, apiKey protocol.Secret, _ string) error {
 	p.mu.Lock()

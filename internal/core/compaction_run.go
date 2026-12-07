@@ -1,0 +1,321 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+// stepContext is what one model call of an actor is made with ([HAR-023]).
+type stepContext struct {
+	rc           resolvedCredential
+	systemPrompt string
+	tools        []ToolSpec
+	webSearch    bool
+	binds        bool
+	// reasoning is what is stored once the call is answered: the provider, account and prompt
+	// fingerprint it was made with, and the watermark it sent reasoning from.
+	reasoning ReasoningRecord
+	view      historyView
+}
+
+// prepareStep resolves what the actor's next call is sent: its instructions and tools, and its
+// conversation, with reasoning left out of every stored answer the model would no longer take
+// it from. That is every answer before the watermark, which moves to the end of the
+// conversation when the instructions or tools changed on a model whose reasoning is bound to
+// what came before it, when its account changed on such a model, and when the conversation
+// has been with another provider.
+func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider) (*stepContext, error) {
+	rc, err := h.resolveActorProviderCredential(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	spec := prov.Spec()
+	st := &stepContext{
+		rc:           rc,
+		systemPrompt: h.buildSystemPrompt(actor, dep, prov),
+		tools:        h.buildOfferedTools(dep, prov, actor),
+		webSearch:    dep.Definition.WebSearch && spec.Capabilities.WebSearch,
+		binds:        BindsReasoning(spec, actor.Model.ID),
+	}
+	fingerprint := computePromptFingerprint(st.systemPrompt, st.tools, st.webSearch)
+	state, err := h.loadReasoning(ctx, actor.ID)
+	if err != nil {
+		return nil, err
+	}
+	nextSeq, err := h.nextSeqOf(ctx, actor.ID)
+	if err != nil {
+		return nil, err
+	}
+	from := state.ReasoningFrom
+	if state.Provider != "" && state.Provider != spec.ID {
+		from = nextSeq
+	} else if st.binds {
+		if state.Fingerprint != "" && state.Fingerprint != fingerprint {
+			from = nextSeq
+		}
+		if state.Account != "" && rc.AccountID != "" && state.Account != rc.AccountID {
+			from = nextSeq
+		}
+	}
+	st.reasoning = ReasoningRecord{
+		ActorID:       actor.ID,
+		Provider:      spec.ID,
+		Account:       rc.AccountID,
+		Fingerprint:   fingerprint,
+		ReasoningFrom: max(from, state.ReasoningFrom),
+	}
+	if err := h.reproject(ctx, actor, prov, st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// reproject builds the step's conversation again, after its watermark moved or the
+// conversation was compacted.
+func (h *Harness) reproject(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
+	view, err := h.projectHistory(ctx, actor.ID, prov, st.rc.AccountID, actor.Model.ID, st.reasoning.ReasoningFrom)
+	if err != nil {
+		return err
+	}
+	st.view = view
+	return nil
+}
+
+// loadReasoning is the actor's stored reasoning record. An actor from before the record was
+// kept takes the provider and fingerprint of its newest answer.
+func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningRecord, error) {
+	rec, err := h.store.GetActorReasoning(ctx, actorID)
+	if err == nil {
+		return *rec, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return ReasoningRecord{}, err
+	}
+	state := ReasoningRecord{ActorID: actorID}
+	var before int64
+	for {
+		page, next, err := h.store.ListMessages(ctx, actorID, 0, before, false, 200)
+		if err != nil {
+			return ReasoningRecord{}, err
+		}
+		for _, e := range page {
+			if e.Role != itemAssistant {
+				continue
+			}
+			var am protocol.AssistantMessage
+			if json.Unmarshal(e.Data, &am) == nil {
+				state.Provider, state.Fingerprint = am.Provider, am.PromptFingerprint
+				return state, nil
+			}
+		}
+		if next == nil || len(page) == 0 {
+			return state, nil
+		}
+		before = page[len(page)-1].Seq
+	}
+}
+
+// compactWhenDue compacts the conversation before a call once it has grown past the model's
+// threshold ([HAR-021]). A provider that compacts inside keeps what it sends small itself.
+func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) error {
+	spec := prov.Spec()
+	if spec.Capabilities.Compaction == protocol.CompactionInside {
+		return nil
+	}
+	threshold, _, _ := compactionNumbers(dep, spec, actor.Model.ID)
+	if st.view.size() < threshold {
+		return nil
+	}
+	rec, err := h.compactNow(ctx, actor, dep, prov, st)
+	if err != nil {
+		return fmt.Errorf("the conversation could not be compacted: %w", err)
+	}
+	if rec == nil {
+		return nil
+	}
+	return h.afterCompaction(ctx, actor, prov, st)
+}
+
+// afterCompaction brings a step up to date with a compaction just stored.
+func (h *Harness) afterCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
+	if state, err := h.store.GetActorReasoning(ctx, actor.ID); err == nil {
+		st.reasoning.ReasoningFrom = max(st.reasoning.ReasoningFrom, state.ReasoningFrom)
+	}
+	return h.reproject(ctx, actor, prov, st)
+}
+
+// compactNow compacts the conversation ([HAR-021], [HAR-027]): by the actor's provider where
+// it has a compaction of its own, by a summary its model writes where it has none or the
+// provider's came back with nothing. Nil when there was nothing to compact. Nothing is stored
+// unless all of it is: a compaction that fails leaves the conversation as it was.
+func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) (*CompactionRecord, error) {
+	spec := prov.Spec()
+	mode := spec.Capabilities.Compaction
+	if mode == protocol.CompactionInside {
+		return nil, nil
+	}
+	view := st.view
+	// Nothing was said since the last one, but the line it left: there is nothing new to compact.
+	if view.hasLatest && view.latestAtSeq >= view.nextSeq-1 {
+		return nil, nil
+	}
+	_, reserve, window := compactionNumbers(dep, spec, actor.Model.ID)
+	maxChars := max(1000, (window-reserve)*3)
+
+	// A conversation projected from another provider can be larger than the model's window
+	// (after passing over a compaction it could not send): it is folded in window-sized chunks,
+	// so that its early part is summarized and not left out. A conversation of the provider's
+	// own is compacted by the provider where it can, so that its reasoning is kept.
+	if view.mixed && estimateEntries(view.entries) > window {
+		if chunked := planChunkedSummary(view.entries, reserve, view.nextSeq, prov, maxChars); chunked != nil {
+			rolling, has := chunked.split.previous, chunked.split.hasPrevious
+			for _, chunk := range chunked.chunks {
+				res, err := h.askCompaction(ctx, actor, prov, st, summaryRequest(summaryPrompt(chunk, rolling, has)))
+				if err != nil {
+					return nil, err
+				}
+				summary, err := readSummary(res, prov)
+				if err != nil {
+					return nil, err
+				}
+				rolling, has = summary, true
+			}
+			return h.storeCompaction(ctx, actor, prov, st, protocol.CompactionSummary, chunked.finish(rolling), chunked.split.keepFromSeq)
+		}
+	}
+
+	written := func(chars int) *compactionPlan {
+		return planSummary(view.entries, reserve, view.nextSeq, prov, chars)
+	}
+	var plan *compactionPlan
+	if compactor, ok := prov.(NativeCompactor); ok {
+		switch mode {
+		case protocol.CompactionOlder:
+			plan = planOlder(view.entries, reserve, view.nextSeq, compactor)
+		case protocol.CompactionAll:
+			plan = planAll(view.entries, reserve, view.nextSeq, compactor)
+		}
+	}
+	// A provider's own compaction that can cut nowhere is still one a summary may make.
+	if plan == nil {
+		plan = written(0)
+	}
+	if plan == nil {
+		return nil, nil
+	}
+	for tries := 1; ; tries++ {
+		var req GenerateRequest
+		if plan.byProvider {
+			// The actor's own call, with its instructions and its tools, that asks to compact.
+			req = GenerateRequest{
+				SessionID:    actor.ID,
+				SystemPrompt: st.systemPrompt,
+				Messages:     plan.messages,
+				Tools:        st.tools,
+				WebSearch:    st.webSearch,
+				Compact:      true,
+			}
+		} else {
+			req = summaryRequest(plan.messages[0].Text)
+		}
+		res, err := h.askCompaction(ctx, actor, prov, st, req)
+		if err == nil {
+			items, keepFromSeq, ferr := plan.finish(res)
+			if ferr == nil {
+				return h.storeCompaction(ctx, actor, prov, st, plan.kind, items, keepFromSeq)
+			}
+			err = ferr
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		var none *noSummaryError
+		var pErr *ProviderError
+		tooLong := errors.As(err, &pErr) && pErr.Kind == protocol.FailureContextLength
+		if !errors.As(err, &none) && !tooLong {
+			return nil, err
+		}
+		if tries >= maxCompactionTries {
+			return nil, err
+		}
+		// The provider's own came back with nothing, or the conversation is too long to be read
+		// whole: a summary is written, of as much of its end as fits.
+		less := plan.kind == protocol.CompactionSummary || tooLong
+		chars := 0
+		if less {
+			maxChars /= 2
+			chars = maxChars
+		}
+		next := written(chars)
+		if next == nil {
+			return nil, err
+		}
+		plan = next
+	}
+}
+
+// summaryRequest asks the actor's model for a written summary: its own instructions, and no tools.
+func summaryRequest(prompt string) GenerateRequest {
+	return GenerateRequest{
+		SystemPrompt: summaryInstructions,
+		Messages:     []ConversationMessage{{Role: "user", Text: prompt}},
+	}
+}
+
+// askCompaction makes one call of the model for a compaction, on the actor's account and model,
+// tried again as any call is, and records it as a call of kind "compaction".
+func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, req GenerateRequest) (GenerateResult, error) {
+	req.Credential = st.rc.Secret
+	req.BaseURL = st.rc.BaseURL
+	req.Model = actor.Model.ID
+	req.Reasoning = actor.Model.Reasoning
+	start := h.now()
+	res, err := h.generateWithRetry(ctx, prov, req)
+	h.recordModelUsage(context.Background(), actor, st.rc, "compaction", res, err, h.now().Sub(start).Milliseconds())
+	return res, err
+}
+
+// storeCompaction keeps a compaction, says again what is still going on (the model no longer
+// has where each was started), and, after a summary the provider did not write on a model
+// whose reasoning is bound to what came before it, moves the watermark past the turns that
+// were there before it: the provider would refuse their reasoning.
+func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, kind protocol.CompactionMode, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
+	idHex, err := randomHex(13)
+	if err != nil {
+		return nil, err
+	}
+	rec := CompactionRecord{
+		ID:          "cmp_" + idHex,
+		ActorID:     actor.ID,
+		AtSeq:       st.view.nextSeq - 1,
+		Kind:        kind,
+		Replacement: encodeReplacement(items),
+		KeepFromSeq: keepFromSeq,
+		CreatedAt:   h.now().UnixMilli(),
+		Provider:    prov.Spec().ID,
+		Account:     st.rc.AccountID,
+	}
+	if err := h.store.CreateCompaction(ctx, rec); err != nil {
+		return nil, err
+	}
+	notice, _ := json.Marshal(map[string]any{"text": h.buildPostCompactionNotice(ctx, actor)})
+	if _, err := h.actors.AppendMessage(ctx, actor.ID, itemNotice, notice); err != nil {
+		return nil, err
+	}
+	if kind == protocol.CompactionSummary && st.binds {
+		next, err := h.nextSeqOf(ctx, actor.ID)
+		if err != nil {
+			return nil, err
+		}
+		state := st.reasoning
+		state.ReasoningFrom = max(state.ReasoningFrom, next)
+		if err := h.store.PutActorReasoning(ctx, state); err != nil {
+			return nil, err
+		}
+	}
+	return &rec, nil
+}

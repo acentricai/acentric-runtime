@@ -358,16 +358,16 @@ func (s *Store) CreateCompaction(ctx context.Context, c core.CompactionRecord) e
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO actor_compactions (id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.ActorID, c.AtSeq, string(c.Kind), string(replJSON), c.KeepFromSeq, c.CreatedAt,
+		`INSERT INTO actor_compactions (id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at, provider, account)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.ActorID, c.AtSeq, string(c.Kind), string(replJSON), c.KeepFromSeq, c.CreatedAt, c.Provider, c.Account,
 	)
 	return err
 }
 
 func (s *Store) LatestCompaction(ctx context.Context, actorID string) (*core.CompactionRecord, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at
+		`SELECT id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at, provider, account
 		 FROM actor_compactions WHERE actor_id = ? ORDER BY at_seq DESC, created_at DESC LIMIT 1`,
 		actorID,
 	)
@@ -376,7 +376,7 @@ func (s *Store) LatestCompaction(ctx context.Context, actorID string) (*core.Com
 
 func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]core.CompactionRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at
+		`SELECT id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at, provider, account
 		 FROM actor_compactions WHERE actor_id = ? ORDER BY at_seq DESC, created_at DESC`,
 		actorID,
 	)
@@ -394,6 +394,37 @@ func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]core.Com
 		out = append(out, *rec)
 	}
 	return out, rows.Err()
+}
+
+// --- Reasoning watermark ---
+
+func (s *Store) GetActorReasoning(ctx context.Context, actorID string) (*core.ReasoningRecord, error) {
+	rec := core.ReasoningRecord{ActorID: actorID}
+	err := s.db.QueryRowContext(ctx,
+		`SELECT provider, account, fingerprint, reasoning_from FROM actor_reasoning WHERE actor_id = ?`,
+		actorID,
+	).Scan(&rec.Provider, &rec.Account, &rec.Fingerprint, &rec.ReasoningFrom)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, core.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// PutActorReasoning stores rec. Its watermark never moves back: the stored one is kept when
+// it is the larger.
+func (s *Store) PutActorReasoning(ctx context.Context, rec core.ReasoningRecord) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO actor_reasoning (actor_id, provider, account, fingerprint, reasoning_from) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(actor_id) DO UPDATE SET provider = excluded.provider, account = excluded.account,
+		   fingerprint = excluded.fingerprint,
+		   reasoning_from = CASE WHEN excluded.reasoning_from > actor_reasoning.reasoning_from
+		     THEN excluded.reasoning_from ELSE actor_reasoning.reasoning_from END`,
+		rec.ActorID, rec.Provider, rec.Account, rec.Fingerprint, rec.ReasoningFrom,
+	)
+	return err
 }
 
 // --- Server Settings ---
@@ -472,7 +503,7 @@ func scanCompaction(row rowScanner) (*core.CompactionRecord, error) {
 		kind     string
 		replJSON string
 	)
-	err := row.Scan(&rec.ID, &rec.ActorID, &rec.AtSeq, &kind, &replJSON, &rec.KeepFromSeq, &rec.CreatedAt)
+	err := row.Scan(&rec.ID, &rec.ActorID, &rec.AtSeq, &kind, &replJSON, &rec.KeepFromSeq, &rec.CreatedAt, &rec.Provider, &rec.Account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrNotFound
 	}

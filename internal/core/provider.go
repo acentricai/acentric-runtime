@@ -57,12 +57,54 @@ type GenerateRequest struct {
 	Reasoning    protocol.Reasoning
 	WebSearch    bool
 	MaxTokens    int
+	// Compact asks a provider whose Capabilities.Compaction is "older" or "all" to compact the
+	// messages it is sent instead of answering them. Its answer is read with
+	// NativeCompactor.Compacted. The rest of the request is the actor's own step, the same
+	// instructions and tools, so that the reasoning of the turns around it stays good.
+	Compact bool
+	// CompactAt is, for a provider that compacts "inside", the size in tokens past which it
+	// compacts the conversation it keeps itself. Zero leaves it to the provider.
+	CompactAt int
 }
+
+// StopReason says why a model stopped. The empty value is StopEnd.
+type StopReason string
+
+const (
+	StopEnd       StopReason = "stop"
+	StopLength    StopReason = "length"
+	StopToolUse   StopReason = "tool_use"
+	StopPauseTurn StopReason = "pause_turn"
+	StopRefusal   StopReason = "refusal"
+)
 
 // GenerateResult returns the provider-native AssistantMessage plus normalized usage/cost.
 type GenerateResult struct {
-	Message protocol.AssistantMessage
-	Usage   protocol.Usage
+	Message    protocol.AssistantMessage
+	Usage      protocol.Usage
+	StopReason StopReason
+}
+
+// NativeCompactor is implemented by a provider that compacts a conversation itself when asked
+// with GenerateRequest.Compact (Capabilities.Compaction "older" or "all"). A provider that
+// says so and does not implement it is compacted with a written summary instead.
+type NativeCompactor interface {
+	// Compacted returns an answer to a Compact request with only what stands for the
+	// conversation in it, exactly as it came. False when the answer has no such thing, or more
+	// than one.
+	Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool)
+}
+
+// BindsReasoning says whether a model's reasoning is tied to what came before it: what the
+// provider's catalog says of the model, or else what the provider says of models it does not
+// list.
+func BindsReasoning(spec protocol.Provider, model string) bool {
+	for _, m := range spec.Models {
+		if m.ID == model && m.BindsReasoning != nil {
+			return *m.BindsReasoning
+		}
+	}
+	return spec.BindsReasoning
 }
 
 // PendingSignInData holds provider-returned interactive sign-in state.

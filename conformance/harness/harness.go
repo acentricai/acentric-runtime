@@ -61,8 +61,9 @@ type ProviderError struct {
 
 // GenerateTurnResult holds the outcome of a direct provider Generate call in conformance tests.
 type GenerateTurnResult struct {
-	Message protocol.AssistantMessage
-	Usage   protocol.Usage
+	Message    protocol.AssistantMessage
+	Usage      protocol.Usage
+	StopReason string
 }
 
 // ToolDef describes a tool passed into ProviderGenerate.
@@ -92,6 +93,8 @@ type GenerateParams struct {
 	Tools        []ToolDef
 	Reasoning    protocol.Reasoning
 	WebSearch    bool
+	// Compact asks the provider to compact what it is sent.
+	Compact bool
 }
 
 type actorRefOverride struct {
@@ -626,6 +629,7 @@ func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurn
 		Tools:        tools,
 		Reasoning:    p.Reasoning,
 		WebSearch:    p.WebSearch,
+		Compact:      p.Compact,
 	})
 	if err != nil {
 		if pe, ok := err.(*core.ProviderError); ok {
@@ -638,7 +642,22 @@ func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurn
 		}
 		t.Fatalf("unexpected non-ProviderError from %s: %v", p.Provider, err)
 	}
-	return GenerateTurnResult{Message: res.Message, Usage: res.Usage}, nil
+	return GenerateTurnResult{Message: res.Message, Usage: res.Usage, StopReason: string(res.StopReason)}, nil
+}
+
+// ProviderCompacted is the compaction a provider's answer to a compaction request holds, false
+// when it holds none or the provider has no compaction of its own.
+func (r *Runtime) ProviderCompacted(t *testing.T, providerID string, msg protocol.AssistantMessage) (protocol.AssistantMessage, bool) {
+	t.Helper()
+	prov, ok := r.registry.Get(providerID)
+	if !ok {
+		t.Fatalf("provider %q not registered", providerID)
+	}
+	compactor, ok := prov.(core.NativeCompactor)
+	if !ok {
+		return protocol.AssistantMessage{}, false
+	}
+	return compactor.Compacted(msg)
 }
 
 // ProviderRead invokes Read on the named provider.

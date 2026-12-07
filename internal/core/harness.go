@@ -361,22 +361,28 @@ func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID str
 		return protocol.CompactResponse{}, fmt.Errorf("%w: cannot compact while actor is working", ErrActorBusy)
 	}
 
-	msgs, _, err := h.store.ListMessages(ctx, actor.ID, 0, 0, true, 1000)
+	prov, ok := h.registry.Get(actor.Model.Provider)
+	if !ok {
+		return protocol.CompactResponse{}, fmt.Errorf("%w: provider %q not registered", ErrUnavailable, actor.Model.Provider)
+	}
+	dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
 	if err != nil {
 		return protocol.CompactResponse{}, err
 	}
-	if len(msgs) == 0 {
-		return protocol.CompactResponse{Compacted: false}, nil
-	}
-	lastSeq := msgs[len(msgs)-1].Seq
-	if prev, err := h.store.LatestCompaction(ctx, actor.ID); err == nil && prev.AtSeq >= lastSeq {
-		return protocol.CompactResponse{Compacted: false}, nil
-	}
-
-	prov, _ := h.registry.Get(actor.Model.Provider)
-	rec, err := h.compactActorInternal(ctx, actor, prov, 0)
+	st, err := h.prepareStep(ctx, actor, dep, prov)
 	if err != nil {
 		return protocol.CompactResponse{}, err
+	}
+	if len(st.view.entries) == 0 {
+		return protocol.CompactResponse{Compacted: false}, nil
+	}
+	// The recent turns are kept as they are, as in any compaction ([HAR-013]).
+	rec, err := h.compactNow(ctx, actor, dep, prov, st)
+	if err != nil {
+		if ctx.Err() != nil {
+			return protocol.CompactResponse{}, err
+		}
+		return protocol.CompactResponse{}, fmt.Errorf("%w: the conversation could not be compacted: %v", ErrProviderFailed, err)
 	}
 	if rec == nil {
 		return protocol.CompactResponse{Compacted: false}, nil
@@ -586,7 +592,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 	}
 
 	// 5. Model -> Tools -> Model loop.
-	lastStepTokens := 0
+	justCompacted := false
 	for step := 0; step < maxTurnSteps; step++ {
 		if ctx.Err() != nil {
 			if h.isClosing() && !at.interrupted {
@@ -597,62 +603,81 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
-		rc, err := h.resolveActorProviderCredential(ctx, actor)
+		st, err := h.prepareStep(ctx, actor, dep, prov)
 		if err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
 
-		systemPrompt := h.buildSystemPrompt(actor, dep, prov)
-		tools := h.buildOfferedTools(dep, prov, actor)
-		promptFP := computePromptFingerprint(systemPrompt, tools)
-
-		// Proactive context-window compaction ([HAR-021]); skipped for providers that compact internally ("inside").
-		threshold, retain := modelCompactionConfig(dep, prov, actor.Model.ID)
-		if prov.Spec().Capabilities.Compaction != protocol.CompactionInside {
-			if rawEntries, eErr := h.activeConversationEntries(ctx, actor.ID); eErr == nil && len(rawEntries) > 1 {
-				if lastStepTokens >= threshold || estimateHistoryTokens(rawEntries) >= threshold {
-					if _, cErr := h.compactActorInternal(ctx, actor, prov, retain); cErr == nil {
-						lastStepTokens = 0
-					}
+		// Proactive context-window compaction ([HAR-021]); a failed one fails the turn.
+		if err := h.compactWhenDue(ctx, actor, dep, prov, st); err != nil {
+			if ctx.Err() != nil {
+				if h.isClosing() && !at.interrupted {
+					return
 				}
+				endTurn("interrupted", "turn interrupted")
+				return
 			}
-		}
-
-		history, err := h.buildProviderHistory(ctx, actor.ID, prov, promptFP)
-		if err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
+		threshold, _, _ := compactionNumbers(dep, prov.Spec(), actor.Model.ID)
 
 		var genRes GenerateResult
-		compactedOnStep := false
+		staleRetried := false
 		for {
 			callStart := h.now()
 			genRes, err = h.generateWithRetry(ctx, prov, GenerateRequest{
-				Credential:   rc.Secret,
-				BaseURL:      rc.BaseURL,
+				Credential:   st.rc.Secret,
+				BaseURL:      st.rc.BaseURL,
 				Model:        actor.Model.ID,
 				SessionID:    actor.ID,
-				SystemPrompt: systemPrompt,
-				Messages:     history,
-				Tools:        tools,
+				SystemPrompt: st.systemPrompt,
+				Messages:     messagesOf(st.view.entries),
+				Tools:        st.tools,
 				Reasoning:    actor.Model.Reasoning,
-				WebSearch:    dep.Definition.WebSearch && prov.Spec().Capabilities.WebSearch,
+				WebSearch:    st.webSearch,
+				CompactAt:    compactAtFor(prov, threshold),
 			})
-			h.recordModelUsage(context.Background(), actor, rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
-			if err != nil {
-				// Reactive compaction on context_length failure ([HAR-021]).
-				var pErr *ProviderError
-				if !compactedOnStep && errors.As(err, &pErr) && pErr.Kind == protocol.FailureContextLength {
-					compactedOnStep = true
-					if rec, cErr := h.compactActorInternal(ctx, actor, prov, retain/2); cErr == nil && rec != nil {
-						if rebuilt, hErr := h.buildProviderHistory(ctx, actor.ID, prov, promptFP); hErr == nil {
-							history = rebuilt
-							continue
-						}
-					}
+			h.recordModelUsage(context.Background(), actor, st.rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
+			if err == nil {
+				break
+			}
+			var pErr *ProviderError
+			if !errors.As(err, &pErr) || ctx.Err() != nil {
+				break
+			}
+			// Reasoning the provider would not take: the same call once more, without it ([HAR-023]).
+			if pErr.Kind == protocol.FailureStaleReasoning && !staleRetried && st.reasoning.ReasoningFrom < st.view.nextSeq {
+				staleRetried = true
+				st.reasoning.ReasoningFrom = st.view.nextSeq
+				if rErr := h.reproject(ctx, actor, prov, st); rErr != nil {
+					err = rErr
+					break
 				}
+				continue
+			}
+			// Too large for the model: the conversation is compacted, and the call made again ([HAR-021]).
+			if pErr.Kind == protocol.FailureContextLength {
+				if justCompacted {
+					err = fmt.Errorf("%w It had just been compacted.", err)
+					break
+				}
+				rec, cErr := h.compactNow(ctx, actor, dep, prov, st)
+				if cErr != nil {
+					err = fmt.Errorf("%w Compacting it failed: %v", err, cErr)
+					break
+				}
+				if rec == nil {
+					err = fmt.Errorf("%w There was nothing in it to compact.", err)
+					break
+				}
+				justCompacted = true
+				if rErr := h.afterCompaction(ctx, actor, prov, st); rErr != nil {
+					err = rErr
+					break
+				}
+				continue
 			}
 			break
 		}
@@ -667,15 +692,22 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			endTurn("failed", err.Error())
 			return
 		}
-		lastStepTokens = genRes.Usage.TotalInput + genRes.Usage.Output
-		if lastStepTokens == 0 {
-			lastStepTokens = genRes.Usage.Input + genRes.Usage.Output
-		}
+		justCompacted = false
 
-		// Persist provider-native AssistantMessage verbatim with reasoning-binding prompt fingerprint ([HAR-023]).
-		genRes.Message.PromptFingerprint = promptFP
+		// Persist the provider-native AssistantMessage verbatim, with the prompt fingerprint it
+		// was answered under and the size of the call ([HAR-023], [HAR-021]), and then what the
+		// call was sent, for deciding which reasoning the next call may be sent back.
+		genRes.Message.PromptFingerprint = st.reasoning.Fingerprint
+		genRes.Message.Tokens = genRes.Usage.TotalInput + genRes.Usage.Output
+		if genRes.Usage.TotalInput == 0 {
+			genRes.Message.Tokens = genRes.Usage.Input + genRes.Usage.Output
+		}
 		msgBytes, _ := json.Marshal(genRes.Message)
 		if _, err := h.actors.AppendMessage(ctx, actor.ID, "assistant", msgBytes); err != nil {
+			endTurn("failed", err.Error())
+			return
+		}
+		if err := h.store.PutActorReasoning(ctx, st.reasoning); err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
@@ -1942,99 +1974,6 @@ func (h *Harness) buildOfferedTools(dep *DeploymentRecord, prov ModelProvider, a
 		})
 	}
 	return tools
-}
-
-func (h *Harness) activeConversationEntries(ctx context.Context, actorID string) ([]protocol.ConversationEntry, error) {
-	var afterSeq int64
-	if comp, err := h.store.LatestCompaction(ctx, actorID); err == nil {
-		afterSeq = comp.KeepFromSeq - 1
-	}
-	entries, _, err := h.store.ListMessages(ctx, actorID, afterSeq, 0, true, 1000)
-	return entries, err
-}
-
-func (h *Harness) buildProviderHistory(ctx context.Context, actorID string, target ModelProvider, currentFP string) ([]ConversationMessage, error) {
-	var (
-		out      []ConversationMessage
-		afterSeq int64
-	)
-	if comp, err := h.store.LatestCompaction(ctx, actorID); err == nil {
-		for _, raw := range comp.Replacement {
-			var m struct {
-				Role string `json:"role"`
-				Text string `json:"text"`
-			}
-			if err := json.Unmarshal(raw, &m); err == nil {
-				out = append(out, ConversationMessage{Role: m.Role, Text: m.Text})
-			}
-		}
-		afterSeq = comp.KeepFromSeq - 1
-	}
-
-	entries, _, err := h.store.ListMessages(ctx, actorID, afterSeq, 0, true, 1000)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, h.projectMessagesForProvider(ctx, actorID, entries, target, currentFP)...)
-	return out, nil
-}
-
-// projectMessagesForProvider converts persisted ConversationEntries into provider messages,
-// hydrating multimodal blob ContentParts, invalidating stale reasoning when promptFingerprint changes,
-// and performing lossless cross-provider projection via source.Read() -> target.Encode().
-func (h *Harness) projectMessagesForProvider(ctx context.Context, _ string, entries []protocol.ConversationEntry, target ModelProvider, currentFP string) []ConversationMessage {
-	targetID := target.Spec().ID
-	out := make([]ConversationMessage, 0, len(entries))
-	for _, e := range entries {
-		switch e.Role {
-		case "input", "notice":
-			var m struct {
-				Text  string                 `json:"text"`
-				Parts []protocol.ContentPart `json:"parts,omitempty"`
-			}
-			_ = json.Unmarshal(e.Data, &m)
-			out = append(out, ConversationMessage{
-				Role:  "user",
-				Text:  m.Text,
-				Parts: h.hydratePartsForProvider(ctx, m.Parts, target),
-			})
-		case "tool":
-			var m struct {
-				ToolCallID string                 `json:"toolCallId"`
-				ToolName   string                 `json:"toolName"`
-				Text       string                 `json:"text"`
-				IsError    bool                   `json:"isError"`
-				Parts      []protocol.ContentPart `json:"parts,omitempty"`
-			}
-			_ = json.Unmarshal(e.Data, &m)
-			out = append(out, ConversationMessage{
-				Role:       "tool",
-				ToolCallID: m.ToolCallID,
-				ToolName:   m.ToolName,
-				Text:       m.Text,
-				Parts:      h.hydratePartsForProvider(ctx, m.Parts, target),
-				IsError:    m.IsError,
-			})
-		case "assistant":
-			var am protocol.AssistantMessage
-			if err := json.Unmarshal(e.Data, &am); err != nil {
-				continue
-			}
-			if am.Provider != "" && am.Provider != targetID {
-				if srcProv, ok := h.registry.Get(am.Provider); ok {
-					view := srcProv.Read(am)
-					projected := target.Encode(view, am.Model)
-					am = projected
-				}
-			} else if am.PromptFingerprint != "" && currentFP != "" && am.PromptFingerprint != currentFP {
-				// Reasoning-binding invalidation ([HAR-023]): strip stale thinking blocks when instructions/tools changed.
-				am = target.WithoutReasoning(am)
-			}
-			msgCopy := am
-			out = append(out, ConversationMessage{Role: "assistant", Assistant: &msgCopy})
-		}
-	}
-	return out
 }
 
 func (h *Harness) generateWithRetry(ctx context.Context, prov ModelProvider, req GenerateRequest) (GenerateResult, error) {

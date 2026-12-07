@@ -12,6 +12,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/fake"
 )
 
 type fakeSearchClient struct {
@@ -217,6 +218,8 @@ type RecordedRequestSummary struct {
 	SystemPrompt string
 	ToolNames    []string
 	Messages     []RecordedMessageSummary
+	// Compact: the call asked the provider to compact what it was sent.
+	Compact bool
 }
 
 type RecordedMessageSummary struct {
@@ -249,6 +252,7 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 			SystemPrompt: req.SystemPrompt,
 			ToolNames:    names,
 			Messages:     msgs,
+			Compact:      req.Compact,
 		})
 	}
 	return out
@@ -264,4 +268,35 @@ func (r *Runtime) fakeProvider(id string) interface {
 		return r.fakeAlt
 	}
 	return r.fakeAPI
+}
+
+func (r *Runtime) fakeByID(id string) *fake.Provider {
+	if id == "fake-alt" {
+		return r.fakeAlt
+	}
+	return r.fakeAPI
+}
+
+// SetFakeCompaction sets how a fake provider compacts a conversation.
+func (r *Runtime) SetFakeCompaction(providerID string, mode protocol.CompactionMode) {
+	r.fakeByID(providerID).SetCompaction(mode)
+}
+
+// SetFakeBindsReasoning sets whether a fake provider's reasoning is bound to what came before it.
+func (r *Runtime) SetFakeBindsReasoning(providerID string, binds bool) {
+	r.fakeByID(providerID).SetBindsReasoning(binds)
+}
+
+// EnqueueFakeContent queues an answer made of the given content blocks, with the given usage.
+func (r *Runtime) EnqueueFakeContent(providerID string, content []map[string]any, usage protocol.Usage) {
+	r.fakeByID(providerID).EnqueueResult(core.GenerateResult{
+		Message: protocol.AssistantMessage{
+			Role:     "assistant",
+			Provider: providerID,
+			API:      "fake-v1",
+			Model:    providerID + "-default",
+			Content:  content,
+		},
+		Usage: usage,
+	})
 }
