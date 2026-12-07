@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -103,8 +103,13 @@ func (s *Store) SavePendingToolCalls(ctx context.Context, actorID string, calls 
 			rs = 1
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR REPLACE INTO actor_pending_calls (actor_id, call_id, tool_name, args_json, retry_safe, ordinal)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO actor_pending_calls (actor_id, call_id, tool_name, args_json, retry_safe, ordinal)
+			 VALUES (?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (actor_id, call_id) DO UPDATE SET
+			   tool_name = excluded.tool_name,
+			   args_json = excluded.args_json,
+			   retry_safe = excluded.retry_safe,
+			   ordinal = excluded.ordinal`,
 			actorID, c.CallID, c.ToolName, string(c.ArgsJSON), rs, c.Ordinal,
 		); err != nil {
 			return err

@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func (s *Store) CreateAgentWithDeployment(ctx context.Context, agent core.AgentR
 		agent.ID, agent.Name, agent.ActiveVersion, agent.ActiveDeployID, agent.LatestVersion, agent.LatestDeployID, agent.CreatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return fmt.Errorf("%w: agent %q already exists", core.ErrNameTaken, agent.Name)
 		}
 		return err

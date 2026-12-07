@@ -1,0 +1,9 @@
+.git
+.github
+.acentric
+*.db
+*.log
+.pr-report.md
+node_modules
+sdk/*/node_modules
+dist

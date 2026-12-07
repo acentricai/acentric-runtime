@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -45,7 +45,7 @@ func (s *Store) CreateAccount(ctx context.Context, acc core.AccountRecord) (core
 		acc.BaseURL, acc.SignInEmail, acc.SignInSignedOut, isDefault, acc.CreatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return core.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", core.ErrNameTaken, acc.Name)
 		}
 		return core.AccountRecord{}, err
@@ -144,7 +144,7 @@ func (s *Store) UpdateAccount(ctx context.Context, acc core.AccountRecord) (core
 		acc.Name, string(acc.Credential), acc.SealedCredential, acc.BaseURL, acc.SignInEmail, acc.SignInSignedOut, isDefault, acc.ID,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return core.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", core.ErrNameTaken, acc.Name)
 		}
 		return core.AccountRecord{}, err

@@ -1,24 +1,16 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
-
-// SnapshotTo creates a consistent SQLite database snapshot at dstPath via VACUUM INTO.
-func (s *Store) SnapshotTo(ctx context.Context, dstPath string) error {
-	escaped := strings.ReplaceAll(dstPath, "'", "''")
-	_, err := s.db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped))
-	return err
-}
 
 // --- Usage Calls ---
 

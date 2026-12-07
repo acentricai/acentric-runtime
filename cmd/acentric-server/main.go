@@ -32,6 +32,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 	"github.com/acentricai/acentric-runtime/internal/provider/search"
 	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
 
@@ -83,16 +84,38 @@ func runRestoreSubcommand(logger *slog.Logger, args []string) {
 func runResealSubcommand(logger *slog.Logger, args []string) {
 	fs := flag.NewFlagSet("reseal", flag.ExitOnError)
 	dataDir := fs.String("data-dir", ".acentric", "Directory containing acentric.db and master.key")
+	storageBackend := fs.String("storage-backend", os.Getenv("ACENTRIC_STORAGE_BACKEND"), "Storage backend (sqlite or postgres)")
+	databaseURL := fs.String("database-url", os.Getenv("ACENTRIC_DATABASE_URL"), "PostgreSQL connection URL when using postgres backend")
 	newKeyHex := fs.String("new-key", "", "Optional 64-char hex 32-byte master key (generated randomly if omitted)")
 	oldKeysCSV := fs.String("old-keys", os.Getenv("ACENTRIC_OLD_MASTER_KEYS"), "Optional comma-separated legacy master keys (hex)")
 	_ = fs.Parse(args)
 
-	dataLock, err := ops.AcquireDataLock(*dataDir)
-	if err != nil {
-		logger.Error("lock data directory for reseal", "error", err)
-		os.Exit(1)
+	backend := resolveStorageBackend(*storageBackend, *databaseURL)
+	var store core.Store
+	if backend == core.StoragePostgres {
+		pgStore, err := postgres.Open(context.Background(), *databaseURL)
+		if err != nil {
+			logger.Error("open postgres store", "error", err)
+			os.Exit(1)
+		}
+		defer pgStore.Close()
+		store = pgStore
+	} else {
+		dataLock, err := ops.AcquireDataLock(*dataDir)
+		if err != nil {
+			logger.Error("lock data directory for reseal", "error", err)
+			os.Exit(1)
+		}
+		defer dataLock.Release()
+
+		sqStore, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
+		if err != nil {
+			logger.Error("open sqlite store", "error", err)
+			os.Exit(1)
+		}
+		defer sqStore.Close()
+		store = sqStore
 	}
-	defer dataLock.Release()
 
 	targetKey := strings.TrimSpace(*newKeyHex)
 	if targetKey == "" {
@@ -104,13 +127,6 @@ func runResealSubcommand(logger *slog.Logger, args []string) {
 		targetKey = hex.EncodeToString(raw)
 	}
 
-	store, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
-	if err != nil {
-		logger.Error("open sqlite store", "error", err)
-		os.Exit(1)
-	}
-	defer store.Close()
-
 	var oldKeys []string
 	if strings.TrimSpace(*oldKeysCSV) != "" {
 		oldKeys = strings.Split(*oldKeysCSV, ",")
@@ -120,7 +136,7 @@ func runResealSubcommand(logger *slog.Logger, args []string) {
 		logger.Error("reseal failed", "error", err)
 		os.Exit(1)
 	}
-	logger.Info("master key rotated and values resealed", "resealed_rows", count, "data_dir", *dataDir)
+	logger.Info("master key rotated and values resealed", "resealed_rows", count, "backend", backend, "data_dir", *dataDir)
 }
 
 func runServe(logger *slog.Logger, args []string) {
@@ -136,36 +152,40 @@ func runServe(logger *slog.Logger, args []string) {
 	retainArchived := fs.Duration("retain-archived", parseEnvDuration("ACENTRIC_RETAIN_ARCHIVED"), "Retention TTL for archived actors (0 disables)")
 	retainAudit := fs.Duration("retain-audit", parseEnvDuration("ACENTRIC_RETAIN_AUDIT"), "Retention TTL for audit events (0 disables)")
 	retainUsage := fs.Duration("retain-usage", parseEnvDuration("ACENTRIC_RETAIN_USAGE"), "Retention TTL for usage records (0 disables)")
-	defaultBackend := os.Getenv("ACENTRIC_STORAGE_BACKEND")
-	if defaultBackend == "" {
-		defaultBackend = string(core.StorageSQLite)
-	}
-	storageBackend := fs.String("storage-backend", defaultBackend, "Storage backend mode (sqlite; subscription providers require single-node sqlite)")
+	storageBackend := fs.String("storage-backend", os.Getenv("ACENTRIC_STORAGE_BACKEND"), "Storage backend mode (sqlite or postgres; subscription providers require sqlite)")
+	databaseURL := fs.String("database-url", os.Getenv("ACENTRIC_DATABASE_URL"), "PostgreSQL connection URL (enables postgres backend when postgres:// or postgresql://)")
 	enableChatGPT := fs.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
 	enableClaude := fs.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
 	claudeSDKDir := fs.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
 	boatURL := fs.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
 	_ = fs.Parse(args)
 
+	backend := resolveStorageBackend(*storageBackend, *databaseURL)
 	if err := core.ValidateSubscriptionConfig(core.SubscriptionConfig{
-		StorageBackend: core.StorageBackend(*storageBackend),
+		StorageBackend: backend,
 		EnableChatGPT:  *enableChatGPT,
 		EnableClaude:   *enableClaude,
 	}); err != nil {
 		logger.Error("invalid subscription provider configuration", "error", err)
 		os.Exit(1)
 	}
-	if core.StorageBackend(*storageBackend) != core.StorageSQLite {
-		logger.Error("unsupported storage backend", "backend", *storageBackend)
+	if backend != core.StorageSQLite && backend != core.StoragePostgres {
+		logger.Error("unsupported storage backend", "backend", backend)
 		os.Exit(1)
 	}
 
-	dataLock, err := ops.AcquireDataLock(*dataDir)
-	if err != nil {
-		logger.Error("lock data directory", "error", err)
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		logger.Error("create data directory", "error", err)
 		os.Exit(1)
 	}
-	defer dataLock.Release()
+	if backend == core.StorageSQLite {
+		dataLock, err := ops.AcquireDataLock(*dataDir)
+		if err != nil {
+			logger.Error("lock data directory", "error", err)
+			os.Exit(1)
+		}
+		defer dataLock.Release()
+	}
 
 	masterKey, err := loadOrCreateMasterKey(filepath.Join(*dataDir, "master.key"))
 	if err != nil {
@@ -183,12 +203,29 @@ func runServe(logger *slog.Logger, args []string) {
 		os.Exit(1)
 	}
 
-	store, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
-	if err != nil {
-		logger.Error("open sqlite store", "error", err)
-		os.Exit(1)
+	var (
+		store       core.Store
+		snapshooter ops.DBSnapshooter
+	)
+	if backend == core.StoragePostgres {
+		pgStore, err := postgres.Open(context.Background(), *databaseURL)
+		if err != nil {
+			logger.Error("open postgres store", "error", err)
+			os.Exit(1)
+		}
+		defer pgStore.Close()
+		store = pgStore
+		snapshooter = pgStore
+	} else {
+		sqStore, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
+		if err != nil {
+			logger.Error("open sqlite store", "error", err)
+			os.Exit(1)
+		}
+		defer sqStore.Close()
+		store = sqStore
+		snapshooter = sqStore
 	}
-	defer store.Close()
 
 	authSvc, setupToken, err := core.NewAuthService(store, "", nil)
 	if err != nil {
@@ -255,7 +292,7 @@ func runServe(logger *slog.Logger, args []string) {
 	}
 	opsSvc := core.NewOpsService(
 		store, sealer, machineHub,
-		ops.NewBackupExecutor(store, filepath.Join(*dataDir, "blobs")),
+		ops.NewBackupExecutor(snapshooter, filepath.Join(*dataDir, "blobs")),
 		&ops.HTTPReleaseFeed{URL: *releaseFeedURL},
 		binProv,
 		nil,
@@ -410,6 +447,17 @@ func parseHexKeys(csv string) ([][]byte, error) {
 		out = append(out, raw)
 	}
 	return out, nil
+}
+
+func resolveStorageBackend(explicit, databaseURL string) core.StorageBackend {
+	if strings.TrimSpace(explicit) != "" {
+		return core.StorageBackend(strings.ToLower(strings.TrimSpace(explicit)))
+	}
+	u := strings.ToLower(strings.TrimSpace(databaseURL))
+	if strings.HasPrefix(u, "postgres://") || strings.HasPrefix(u, "postgresql://") {
+		return core.StoragePostgres
+	}
+	return core.StorageSQLite
 }
 
 func parseEnvDuration(name string) time.Duration {
