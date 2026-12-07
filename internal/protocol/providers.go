@@ -257,7 +257,11 @@ type AssistantView struct {
 
 // AssistantMessage stores a provider-native assistant turn verbatim for lossless replay.
 type AssistantMessage struct {
-	Role              string           `json:"role"`
+	Role string `json:"role"`
+	// ID is the provider's own name for this answer, for a provider that keeps a session of its
+	// own (Claude, on a plan): the place in its session the answer is, which a session that was
+	// stopped is put back to.
+	ID                string           `json:"id,omitempty"`
 	Provider          string           `json:"provider"`
 	API               string           `json:"api"`
 	Model             string           `json:"model"`

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -157,6 +158,8 @@ func runServe(logger *slog.Logger, args []string) {
 	enableChatGPT := fs.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
 	enableClaude := fs.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
 	claudeSDKDir := fs.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
+	claudeIdle := fs.String("claude-idle", os.Getenv("ACENTRIC_CLAUDE_IDLE"), "With Claude: how long a conversation's Claude Code is kept with nothing to do before it is stopped, such as 90s (default 2m)")
+	claudeSessions := fs.String("claude-sessions", os.Getenv("ACENTRIC_CLAUDE_SESSIONS"), "With Claude: how many conversations' Claude Code are kept at once (default one for each 600 MB of memory, 2 at least)")
 	boatURL := fs.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
 	_ = fs.Parse(args)
 
@@ -242,10 +245,39 @@ func runServe(logger *slog.Logger, args []string) {
 		providers = append(providers, chatgpt.New(chatgpt.Options{}))
 		logger.Info("subscription provider enabled", "provider", "chatgpt")
 	}
+	if !*enableClaude {
+		for name, value := range map[string]string{"ACENTRIC_CLAUDE_IDLE": *claudeIdle, "ACENTRIC_CLAUDE_SESSIONS": *claudeSessions, "ACENTRIC_CLAUDE_SDK": *claudeSDKDir} {
+			if strings.TrimSpace(value) != "" {
+				logger.Error(name + " is for a server that has ACENTRIC_CLAUDE=on")
+				os.Exit(1)
+			}
+		}
+	}
 	if *enableClaude {
+		var idle time.Duration
+		if v := strings.TrimSpace(*claudeIdle); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 {
+				logger.Error("ACENTRIC_CLAUDE_IDLE is a length of time, such as 90s or 2m", "value", v)
+				os.Exit(1)
+			}
+			idle = d
+		}
+		var maxSessions int
+		if v := strings.TrimSpace(*claudeSessions); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1000 {
+				logger.Error("ACENTRIC_CLAUDE_SESSIONS is a whole number from 1 to 1000", "value", v)
+				os.Exit(1)
+			}
+			maxSessions = n
+		}
 		claudeProv, err := claude.Bootstrap(context.Background(), claude.BootstrapOptions{
 			DataDir:        *dataDir,
 			SDKDirOverride: *claudeSDKDir,
+			IdleAfter:      idle,
+			MaxSessions:    maxSessions,
+			Report:         func(line string) { logger.Warn(line, "from", "claude") },
 		})
 		if err != nil {
 			logger.Error("bootstrap claude plan provider", "error", err)
@@ -406,6 +438,7 @@ func runServe(logger *slog.Logger, args []string) {
 		}
 		_ = harnessSvc.Close(shutdownCtx)
 		machineSvc.Close()
+		registry.Close()
 	}()
 
 	logger.Info("acentric-server starting", "addr", *addr, "data_dir", *dataDir, "version", protocol.Version, "channel", protocol.Channel)

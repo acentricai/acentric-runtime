@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -638,11 +639,13 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				Reasoning:    actor.Model.Reasoning,
 				WebSearch:    st.webSearch,
 				CompactAt:    compactAtFor(prov, threshold),
+				Logs:         ActorSessionLog(h.store, actor.ID),
 			})
 			h.recordModelUsage(context.Background(), actor, st.rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
 			if err == nil {
 				break
 			}
+			h.markSignedOut(context.Background(), st.rc, err)
 			var pErr *ProviderError
 			if !errors.As(err, &pErr) || ctx.Err() != nil {
 				break
@@ -714,6 +717,12 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 
 		view := prov.Read(genRes.Message)
 		if len(view.ToolCalls) == 0 {
+			// The provider paused in the middle of its own work (a search it runs itself):
+			// sent its answer back, it goes on.
+			if genRes.StopReason == StopPauseTurn {
+				_ = h.drainMailboxToMessages(ctx, actor, agent, dep, code)
+				continue
+			}
 			endTurn("ok", "")
 			return
 		}
@@ -2010,6 +2019,24 @@ type resolvedCredential struct {
 	BaseURL   string
 	AccountID string
 	CredKind  protocol.CredentialKind
+	// Sealed is the account's credential as it was sealed when resolved.
+	Sealed []byte
+}
+
+// markSignedOut keeps, on an account signed in with a program that keeps its own sign-in (a
+// local sign-in, as Claude Code's), that a call was refused as signed out: the account says so
+// until it is signed in again. One signed in again meanwhile is left as it is.
+func (h *Harness) markSignedOut(ctx context.Context, rc resolvedCredential, err error) {
+	var pErr *ProviderError
+	if rc.CredKind != protocol.CredentialLocalSignIn || rc.AccountID == "" || !errors.As(err, &pErr) || pErr.Kind != protocol.FailureAuth {
+		return
+	}
+	rec, gErr := h.store.GetAccount(ctx, rc.AccountID)
+	if gErr != nil || rec.SignInSignedOut != "" || !bytes.Equal(rec.SealedCredential, rc.Sealed) {
+		return
+	}
+	rec.SignInSignedOut = pErr.Message
+	_, _ = h.store.UpdateAccount(ctx, *rec)
 }
 
 func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *ActorRecord) (resolvedCredential, error) {
@@ -2101,6 +2128,7 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 		BaseURL:   baseURL,
 		AccountID: rec.ID,
 		CredKind:  rec.Credential,
+		Sealed:    rec.SealedCredential,
 	}, nil
 }
 

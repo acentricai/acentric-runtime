@@ -424,6 +424,14 @@ type Store interface {
 	GetActorReasoning(ctx context.Context, actorID string) (*ReasoningRecord, error)
 	PutActorReasoning(ctx context.Context, rec ReasoningRecord) error
 
+	// Session logs: what a provider that keeps a session of its own writes of an actor's
+	// session, in named streams of JSON entries, kept in order. See SessionLog.
+	ReadSessionLog(ctx context.Context, actorID, stream string) ([]json.RawMessage, error)
+	AppendSessionLog(ctx context.Context, actorID, stream string, entries []json.RawMessage) error
+	ReplaceSessionLog(ctx context.Context, actorID, stream string, entries []json.RawMessage) error
+	SessionLogStreams(ctx context.Context, actorID string) ([]string, error)
+	ClearSessionLog(ctx context.Context, actorID string) error
+
 	// Server Settings
 	GetServerSetting(ctx context.Context, key string) (*ServerSettingRecord, error)
 	PutServerSetting(ctx context.Context, rec ServerSettingRecord) error
