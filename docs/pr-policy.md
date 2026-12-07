@@ -1,19 +1,24 @@
-# PR Policy — A PR as a Unit of Change
+# PR Policy — Zero-Code-Review, Spec-First PRs
 
-When any human or Slack coding actor can open a PR in minutes, code volume stops being the bottleneck — **clarity of intent and resistance to silent regressions** become paramount.
+When any human or Slack coding actor can open a PR in minutes, **humans should not read Go code diffs**.
+Verification is delegated to static architectural laws (`tools/lint`), black-box conformance suites (`conformance/`), and an automated **PR Spec & Impact Report** posted on every PR.
 
 Every PR must declare exactly one **Change Mode** in its description (`Mode: <mode>`), enforced automatically by `tools/ci pr-gate`:
 
-## Change Modes
+## Change Modes & Merge Policy
 
-| Mode | Allowed Scope | Enforcement | Human Review Focus |
+| Mode | Allowed Scope | Enforcement | Human Involvement |
 | --- | --- | --- | --- |
-| `refactor` | `internal/`, `cmd/`, `sdk/` | **Must NOT touch `specs/` or `conformance/`.** Prevents agents from weakening specs or tests to get green CI. | Minimal — green static laws + unchanged conformance prove behavior preservation. |
-| `fix` | `internal/`, `cmd/`, `sdk/`, `conformance/` | **Must NOT touch `specs/`.** If runtime code changes, **must** add/update a black-box test in `conformance/` reproducing the bug. | Confirm the new conformance case accurately reflects the existing spec. |
-| `spec` | `specs/`, `conformance/`, `internal/`, `cmd/`, `sdk/`, `docs/` | **Must modify `specs/`** (adding or revising `[AREA-NNN]` clauses) and prove new clauses in `conformance/`. | **Primary human review focus:** read the `specs/` diff and `conformance/` cases first. |
-| `chore` | `.github/`, `docs/`, `tools/`, `scripts/`, `AGENTS.md`, `README.md`, `go.mod` | Cannot modify runtime code, `specs/`, or `conformance/`. | Quick sanity check on tooling/config. |
+| `refactor` | `internal/`, `cmd/`, `sdk/` | **Must NOT touch `specs/` or `conformance/`.** Prevents weakening contracts during refactors. | **None — auto-merge on green CI.** |
+| `fix` | `internal/`, `cmd/`, `sdk/`, `conformance/` | **Must NOT touch `specs/`.** Runtime changes **must** add/update a black-box conformance test proving the fix. | **None — auto-merge on green CI.** |
+| `chore` | `.github/`, `docs/`, `tools/`, `scripts/`, `AGENTS.md`, `README.md`, `go.mod` | Cannot modify runtime code, `specs/`, or `conformance/`. | **None — auto-merge on green CI.** |
+| `spec` | `specs/`, `conformance/`, `internal/`, `cmd/`, `sdk/`, `docs/` | **Must modify `specs/`** (with `[AREA-NNN]` clauses) and prove new clauses in `conformance/`. | **Read only the PR Spec Report** (never the code diff) to confirm the *what* & *why*, then merge on green CI. |
 
-## Why This Works
+## Automated PR Spec & Impact Report
 
-- **No silent contract drift**: An agent fixing a bug or cleaning up code cannot quietly alter a spec or weaken a test.
-- **High-leverage review**: Reviewers focus on *what* changed (`specs/` + `conformance/`), while Go's compiler, `tools/lint`, and the black-box conformance suite guard the *how*.
+On every PR push, `pr-gate` generates and updates a sticky comment showing:
+- **Gate status & duration** (`gofmt`, `build`, `vet`, `acentric-lint`, `test -race`)
+- **Review policy** (auto-merge eligible vs spec sign-off)
+- **Exact Spec Clauses Added / Modified / Removed** (full human-readable clause text diffed against `main`)
+- **Conformance coverage** (`X/Y` clauses covered + updated conformance files)
+- **Architecture blast radius** (count of touched files per layer)

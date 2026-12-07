@@ -7,11 +7,11 @@ Every rule below is enforced automatically by `./scripts/check` and `tools/ci`.
 
 1. **Read the relevant spec in `specs/` first.** Never invent behavior that contradicts a spec clause.
 2. **Choose your PR Change Mode** before starting work (see [docs/pr-policy.md](docs/pr-policy.md)):
-   - `refactor` — internal restructuring only. **Forbidden from touching `specs/` or `conformance/`.**
-   - `fix` — bug fix matching existing spec. **Must add/update a black-box test in `conformance/`** reproducing the bug. Must not alter `specs/`.
-   - `spec` — intentional behavior/API change. **Must update `specs/` first** (with stable `[AREA-NNN]` clause IDs), then `conformance/`, then `internal/`.
-   - `chore` — docs, CI, tooling, build config only.
-3. **Always declare `Mode: <mode>` in the PR description.**
+   - `refactor` — internal restructuring only. **Forbidden from touching `specs/` or `conformance/`.** Auto-merges on green CI.
+   - `fix` — bug fix matching existing spec. **Must add/update a black-box test in `conformance/`** reproducing the bug. Must not alter `specs/`. Auto-merges on green CI.
+   - `spec` — intentional behavior/API change. **Must update `specs/` first** (with stable `[AREA-NNN]` clause IDs), then `conformance/`, then `internal/`. Humans review only the generated **PR Spec Report** (never the Go diff).
+   - `chore` — docs, CI, tooling, build config only. Auto-merges on green CI.
+3. **Always declare `Mode: <mode>` in the PR description** and keep `What & Why` concise so humans understand the intent without opening code diffs.
 
 ## Architectural Laws (Enforced Statically by `tools/lint`)
 
