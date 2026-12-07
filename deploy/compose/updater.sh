@@ -5,7 +5,7 @@ set -u
 
 dir=/updates
 recipe=/recipe
-image=ghcr.io/acentricai/acentric-server
+image=ghcr.io/acentricai/acentric-runtime
 poll=${ACENTRIC_UPDATER_POLL:-5}
 wait=${ACENTRIC_UPDATER_WAIT:-600}
 

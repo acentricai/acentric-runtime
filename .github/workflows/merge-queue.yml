@@ -19,3 +19,20 @@ jobs:
 
       - name: Run Integration Gate
         run: go run ./tools/ci integrate
+
+  image:
+    # The server's image is built and run: it starts, and runs agents' code in its workerd.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: acentric-runtime:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Check the image
+        run: scripts/image-smoke.sh acentric-runtime:test

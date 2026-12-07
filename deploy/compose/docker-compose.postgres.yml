@@ -18,7 +18,7 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: ghcr.io/acentricai/acentric-server:${ACENTRIC_VERSION:-latest}
+    image: ghcr.io/acentricai/acentric-runtime:${ACENTRIC_VERSION:-latest}
     restart: unless-stopped
     depends_on:
       postgres:

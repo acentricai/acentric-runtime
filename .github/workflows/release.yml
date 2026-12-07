@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
@@ -57,6 +58,43 @@ jobs:
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
           go run ./tools/ci release --channel="${CHANNEL}" --version="${VERSION}" --out=dist
 
+      # The server's image, for amd64 and arm64: what deploy/compose and deploy/kubernetes run.
+      # Its tags are the release's version (as the server and its updater name it, and without
+      # its v), and latest for a prod release or nightly for a nightly one.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image tags
+        id: image
+        shell: bash
+        run: |
+          IMAGE=ghcr.io/acentricai/acentric-runtime
+          VERSION="${{ steps.build.outputs.version }}"
+          TAGS="${IMAGE}:${VERSION}"
+          if [[ "${{ steps.build.outputs.tag }}" == "nightly" ]]; then
+            TAGS="${TAGS},${IMAGE}:nightly"
+          else
+            TAGS="${TAGS},${IMAGE}:${VERSION#v},${IMAGE}:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+      # The image is run before it is published: it starts, and runs agents' code in its workerd.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: acentric-runtime:test
+          build-args: |
+            VERSION=${{ steps.build.outputs.version }}
+            CHANNEL=${{ steps.build.outputs.channel }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Check the image
+        run: scripts/image-smoke.sh acentric-runtime:test
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,3 +112,20 @@ jobs:
               --title "${{ steps.build.outputs.tag }}" \
               --generate-notes
           fi
+
+      # Published once the release is.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.build.outputs.version }}
+            CHANNEL=${{ steps.build.outputs.channel }}
+          labels: |
+            org.opencontainers.image.title=Acentric runtime
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
