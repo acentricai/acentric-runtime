@@ -607,12 +607,14 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		tools := h.buildOfferedTools(dep, prov, actor)
 		promptFP := computePromptFingerprint(systemPrompt, tools)
 
-		// Proactive context-window compaction ([HAR-021]).
+		// Proactive context-window compaction ([HAR-021]); skipped for providers that compact internally ("inside").
 		threshold, retain := modelCompactionConfig(dep, prov, actor.Model.ID)
-		if rawEntries, eErr := h.activeConversationEntries(ctx, actor.ID); eErr == nil && len(rawEntries) > 1 {
-			if lastStepTokens >= threshold || estimateHistoryTokens(rawEntries) >= threshold {
-				if _, cErr := h.compactActorInternal(ctx, actor, prov, retain); cErr == nil {
-					lastStepTokens = 0
+		if prov.Spec().Capabilities.Compaction != protocol.CompactionInside {
+			if rawEntries, eErr := h.activeConversationEntries(ctx, actor.ID); eErr == nil && len(rawEntries) > 1 {
+				if lastStepTokens >= threshold || estimateHistoryTokens(rawEntries) >= threshold {
+					if _, cErr := h.compactActorInternal(ctx, actor, prov, retain); cErr == nil {
+						lastStepTokens = 0
+					}
 				}
 			}
 		}
@@ -631,6 +633,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				Credential:   rc.Secret,
 				BaseURL:      rc.BaseURL,
 				Model:        actor.Model.ID,
+				SessionID:    actor.ID,
 				SystemPrompt: systemPrompt,
 				Messages:     history,
 				Tools:        tools,
@@ -2027,6 +2030,12 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 	if rec == nil {
 		return resolvedCredential{}, fmt.Errorf("no account configured for provider %q", actor.Model.Provider)
 	}
+	if rec.SignInSignedOut != "" {
+		return resolvedCredential{}, &ProviderError{
+			Kind:    protocol.FailureAuth,
+			Message: rec.SignInSignedOut,
+		}
+	}
 	raw, err := h.sealer.Open(rec.SealedCredential)
 	if err != nil {
 		return resolvedCredential{}, err
@@ -2036,10 +2045,47 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 		baseURL = *rec.BaseURL
 	}
 	sec := protocol.NewSecret(string(raw))
-	if rec.Credential == protocol.CredentialAPIKey {
+	switch rec.Credential {
+	case protocol.CredentialAPIKey:
 		var payload sealedAPIKeyPayload
 		if err := json.Unmarshal(raw, &payload); err == nil && payload.APIKey != "" {
 			sec = protocol.NewSecret(payload.APIKey)
+		}
+	case protocol.CredentialAccessToken:
+		var env AccessTokenEnvelope
+		if err := json.Unmarshal(raw, &env); err == nil {
+			// Auto-renew OAuth access token when expired or within 60 seconds of expiry ([PROV-016]).
+			if env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(60*time.Second).UnixMilli() {
+				if prov, ok := h.registry.Get(rec.Provider); ok {
+					if renewer, ok := prov.(CredentialRenewer); ok {
+						renewed, rErr := renewer.RenewAccount(ctx, raw)
+						if rErr != nil {
+							var pErr *ProviderError
+							if errors.As(rErr, &pErr) && pErr.Kind == protocol.FailureAuth {
+								rec.SignInSignedOut = pErr.Message
+								_, _ = h.store.UpdateAccount(ctx, *rec)
+							}
+							return resolvedCredential{}, rErr
+						}
+						if sealed, sErr := h.sealer.Seal(renewed.Payload); sErr == nil {
+							rec.SealedCredential = sealed
+							rec.SignInSignedOut = ""
+							if renewed.Email != nil {
+								rec.SignInEmail = renewed.Email
+							}
+							_, _ = h.store.UpdateAccount(ctx, *rec)
+						}
+						raw = renewed.Payload
+						var updatedEnv AccessTokenEnvelope
+						if err := json.Unmarshal(raw, &updatedEnv); err == nil {
+							env = updatedEnv
+						}
+					}
+				}
+			}
+			if env.AccessToken != "" {
+				sec = protocol.NewSecret(env.AccessToken)
+			}
 		}
 	}
 	return resolvedCredential{

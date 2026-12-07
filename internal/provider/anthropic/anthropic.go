@@ -14,13 +14,77 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
 
 const (
 	defaultBaseURL   = "https://api.anthropic.com"
 	anthropicVersion = "2023-06-01"
 	apiFormat        = "anthropic-messages"
+	webSearchPrice   = 0.01
 )
+
+// CatalogModels returns Anthropic's canonical model catalog (shared with the Claude plan provider).
+func CatalogModels() []protocol.ProviderModel {
+	return []protocol.ProviderModel{
+		{
+			ID: "claude-fable-5-2", Name: "Claude Fable 5.2",
+			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 8, OutputCostPer1M: 40,
+		},
+		{
+			ID: "claude-opus-5-5", Name: "Claude Opus 5.5",
+			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 4, OutputCostPer1M: 20,
+		},
+		{
+			ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5",
+			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 2, OutputCostPer1M: 10,
+		},
+		{
+			ID: "claude-haiku-5-5", Name: "Claude Haiku 5.5",
+			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 0.1, OutputCostPer1M: 0.5,
+		},
+	}
+}
+
+var modelPricing = map[string]*pricing.ModelPricing{
+	"claude-fable-5-2": {
+		Base: pricing.ModelCost{
+			Input: 8, Output: 40,
+			CacheWrite: pricing.FloatPtr(10), CacheWrite1h: pricing.FloatPtr(16), CacheRead: pricing.FloatPtr(0.2),
+		},
+	},
+	"claude-opus-5-5": {
+		Base: pricing.ModelCost{
+			Input: 4, Output: 20,
+			CacheWrite: pricing.FloatPtr(5), CacheWrite1h: pricing.FloatPtr(8), CacheRead: pricing.FloatPtr(0.2),
+		},
+	},
+	"claude-sonnet-5-5": {
+		Base: pricing.ModelCost{
+			Input: 2, Output: 10,
+			CacheWrite: pricing.FloatPtr(2.5), CacheWrite1h: pricing.FloatPtr(4), CacheRead: pricing.FloatPtr(0.1),
+		},
+	},
+	"claude-haiku-5-5": {
+		Base: pricing.ModelCost{
+			Input: 0.1, Output: 0.5,
+			CacheWrite: pricing.FloatPtr(0.125), CacheWrite1h: pricing.FloatPtr(0.2), CacheRead: pricing.FloatPtr(0.01),
+		},
+		Tiers: []pricing.Tier{
+			{
+				AboveInputTokens: 100_000,
+				Cost: pricing.ModelCost{
+					Input: 0.5, Output: 2.5,
+					CacheWrite: pricing.FloatPtr(0.625), CacheWrite1h: pricing.FloatPtr(1), CacheRead: pricing.FloatPtr(0.05),
+				},
+			},
+		},
+	},
+}
 
 // Provider implements core.ModelProvider for the Anthropic Messages API.
 type Provider struct {
@@ -37,23 +101,7 @@ func New(httpClient *http.Client) *Provider {
 	}
 	return &Provider{
 		httpClient: httpClient,
-		models: []protocol.ProviderModel{
-			{
-				ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6",
-				ContextWindow: 200_000, MaxOutputTokens: 64_000,
-				Input: []string{"text", "image", "file"}, InputCostPer1M: 3.0, OutputCostPer1M: 15.0,
-			},
-			{
-				ID: "claude-opus-4-6", Name: "Claude Opus 4.6",
-				ContextWindow: 200_000, MaxOutputTokens: 64_000,
-				Input: []string{"text", "image", "file"}, InputCostPer1M: 15.0, OutputCostPer1M: 75.0,
-			},
-			{
-				ID: "claude-haiku-4-5", Name: "Claude Haiku 4.5",
-				ContextWindow: 200_000, MaxOutputTokens: 16_384,
-				Input: []string{"text", "image", "file"}, InputCostPer1M: 0.8, OutputCostPer1M: 4.0,
-			},
-		},
+		models:     CatalogModels(),
 	}
 }
 
@@ -69,7 +117,7 @@ func (p *Provider) Spec() protocol.Provider {
 			Files:      true,
 			Compaction: protocol.CompactionOlder,
 		},
-		DefaultModel: "claude-sonnet-4-6",
+		DefaultModel: "claude-opus-5-5",
 		Models:       p.models,
 	}
 }
@@ -219,11 +267,17 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Model   string           `json:"model"`
 		Content []map[string]any `json:"content"`
 		Usage   struct {
-			InputTokens              int `json:"input_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			ServerToolUse            struct {
+			InputTokens              int    `json:"input_tokens"`
+			CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
+			OutputTokens             int    `json:"output_tokens"`
+			ServiceTier              string `json:"service_tier"`
+			InferenceGeo             string `json:"inference_geo"`
+			Speed                    string `json:"speed"`
+			CacheCreation            struct {
+				Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
+			} `json:"cache_creation"`
+			ServerToolUse struct {
 				WebSearchRequests int `json:"web_search_requests"`
 			} `json:"server_tool_use"`
 		} `json:"usage"`
@@ -244,7 +298,14 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Output:      parsed.Usage.OutputTokens,
 		WebSearches: parsed.Usage.ServerToolUse.WebSearchRequests,
 		DurationMs:  time.Since(start).Milliseconds(),
-		Cost:        p.estimateCost(model, totalIn, parsed.Usage.OutputTokens),
+	}
+	if mult, ok := anthropicPriceMultiplier(parsed.Usage.ServiceTier, parsed.Usage.InferenceGeo, parsed.Usage.Speed); ok {
+		usage.Cost = pricing.Estimate(usage, modelPricing[model], pricing.Options{
+			Multiplier:      mult,
+			CacheWrite1h:    parsed.Usage.CacheCreation.Ephemeral1hInputTokens,
+			WebSearchUSD:    webSearchPrice,
+			HasWebSearchFee: true,
+		})
 	}
 
 	return core.GenerateResult{
@@ -326,14 +387,22 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	return msg
 }
 
-func (p *Provider) estimateCost(model string, totalIn, out int) *protocol.Cost {
-	for _, m := range p.models {
-		if m.ID == model && (m.InputCostPer1M > 0 || m.OutputCostPer1M > 0) {
-			usd := (float64(totalIn)*m.InputCostPer1M + float64(out)*m.OutputCostPer1M) / 1_000_000
-			return &protocol.Cost{USD: usd, Source: protocol.CostEstimated}
-		}
+func anthropicPriceMultiplier(tier, geo, speed string) (float64, bool) {
+	mult := 1.0
+	switch tier {
+	case "", "standard":
+	case "batch":
+		mult *= 0.5
+	default:
+		return 0, false
 	}
-	return nil
+	if geo == "us" {
+		mult *= 1.1
+	}
+	if speed == "fast" {
+		mult *= 2.0
+	}
+	return mult, true
 }
 
 func thinkingBudget(r protocol.Reasoning) int {

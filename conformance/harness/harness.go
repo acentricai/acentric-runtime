@@ -29,7 +29,10 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
+	"github.com/acentricai/acentric-runtime/internal/provider/claude"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
+	"github.com/acentricai/acentric-runtime/internal/provider/fireworks"
 	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 	"github.com/acentricai/acentric-runtime/internal/server"
@@ -153,6 +156,20 @@ type Runtime struct {
 	now     time.Time
 }
 
+// ChatGPTOptions configures an optional ChatGPT Plan provider in RuntimeOptions.
+type ChatGPTOptions struct {
+	Issuer     string
+	APIBaseURL string
+}
+
+// ClaudeOptions configures an optional Claude Plan provider in RuntimeOptions.
+type ClaudeOptions struct {
+	DataDir        string
+	SDKDirOverride string
+	BinaryOverride string
+	NPMBinary      string
+}
+
 // RuntimeOptions customizes an isolated conformance Runtime instance.
 type RuntimeOptions struct {
 	DBPath             string
@@ -160,6 +177,8 @@ type RuntimeOptions struct {
 	MaxConcurrentTurns int
 	DefaultTaskWait    time.Duration
 	BlockPrivateMCP    bool
+	ChatGPT            *ChatGPTOptions
+	Claude             *ClaudeOptions
 }
 
 // Start creates and starts a fresh isolated Runtime and registers automatic cleanup on t.
@@ -212,14 +231,36 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	rt.fakeStrict = fake.NewAPIKeyProvider("fake-strict", false, rt.Now)
 	rt.fakePlan = fake.NewSignInProvider("fake-plan", protocol.SignInFlowCode, rt.Now)
 
-	rt.registry = core.NewProviderRegistry(
+	providers := []core.ModelProvider{
 		anthropic.New(nil),
 		openai.New(nil),
+		fireworks.New(nil),
 		rt.fakeAPI,
 		rt.fakeAlt,
 		rt.fakeStrict,
 		rt.fakePlan,
-	)
+	}
+	if opts.ChatGPT != nil {
+		providers = append(providers, chatgpt.New(chatgpt.Options{
+			Issuer:     opts.ChatGPT.Issuer,
+			APIBaseURL: opts.ChatGPT.APIBaseURL,
+			Now:        rt.Now,
+		}))
+	}
+	if opts.Claude != nil {
+		cp, err := claude.Bootstrap(context.Background(), claude.BootstrapOptions{
+			DataDir:        opts.Claude.DataDir,
+			SDKDirOverride: opts.Claude.SDKDirOverride,
+			BinaryOverride: opts.Claude.BinaryOverride,
+			NPMBinary:      opts.Claude.NPMBinary,
+			Now:            rt.Now,
+		})
+		if err != nil {
+			t.Fatalf("bootstrap claude provider: %v", err)
+		}
+		providers = append(providers, cp)
+	}
+	rt.registry = core.NewProviderRegistry(providers...)
 
 	authSvc, setupToken, err := core.NewAuthService(store, "", rt.Now)
 	if err != nil {
