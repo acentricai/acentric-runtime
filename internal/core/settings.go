@@ -1,0 +1,144 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+const searchSettingKey = "search"
+
+type searchSettingValue struct {
+	Provider string `json:"provider"`
+}
+
+// SettingsService manages server-level operational settings (e.g. fallback web search).
+type SettingsService struct {
+	store  Store
+	sealer Sealer
+	getenv func(string) string
+	now    func() time.Time
+}
+
+// NewSettingsService constructs a SettingsService.
+func NewSettingsService(store Store, sealer Sealer, getenv func(string) string, now func() time.Time) *SettingsService {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &SettingsService{
+		store:  store,
+		sealer: sealer,
+		getenv: getenv,
+		now:    now,
+	}
+}
+
+// GetSearchSettings returns the active fallback search backend metadata (never the key).
+func (s *SettingsService) GetSearchSettings(ctx context.Context, p protocol.Principal) (protocol.SearchSettings, error) {
+	if !p.CanEngine(protocol.PermOpsManage) {
+		return protocol.SearchSettings{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+	}
+	return s.readSearchSettings(ctx)
+}
+
+// UpdateSearchSettings validates, seals, and saves the fallback search backend.
+func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.Principal, req protocol.UpdateSearchSettingsRequest) (protocol.SearchSettings, error) {
+	if !p.CanEngine(protocol.PermOpsManage) {
+		return protocol.SearchSettings{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+	}
+	prov := strings.TrimSpace(strings.ToLower(req.Provider))
+	if !isValidSearchProvider(prov) {
+		return protocol.SearchSettings{}, fmt.Errorf("%w: search provider must be exa, tavily, or brave", ErrInvalidRequest)
+	}
+	if strings.TrimSpace(req.APIKey) == "" {
+		return protocol.SearchSettings{}, fmt.Errorf("%w: apiKey is required", ErrInvalidRequest)
+	}
+
+	valJSON, err := json.Marshal(searchSettingValue{Provider: prov})
+	if err != nil {
+		return protocol.SearchSettings{}, err
+	}
+	sealed, err := s.sealer.Seal([]byte(req.APIKey))
+	if err != nil {
+		return protocol.SearchSettings{}, err
+	}
+	nowMs := s.now().UnixMilli()
+	if err := s.store.PutServerSetting(ctx, ServerSettingRecord{
+		Key:          searchSettingKey,
+		ValueJSON:    valJSON,
+		SealedSecret: sealed,
+		UpdatedAt:    nowMs,
+	}); err != nil {
+		return protocol.SearchSettings{}, err
+	}
+	return protocol.SearchSettings{
+		Provider:  &prov,
+		Source:    "api",
+		UpdatedAt: &nowMs,
+	}, nil
+}
+
+// DeleteSearchSettings removes API-configured search settings (reverting to env fallback if set).
+func (s *SettingsService) DeleteSearchSettings(ctx context.Context, p protocol.Principal) error {
+	if !p.CanEngine(protocol.PermOpsManage) {
+		return fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+	}
+	return s.store.DeleteServerSetting(ctx, searchSettingKey)
+}
+
+// ResolveSearch returns the active fallback search provider and unsealed API key for internal harness use.
+func (s *SettingsService) ResolveSearch(ctx context.Context) (provider string, apiKey string, ok bool, err error) {
+	rec, err := s.store.GetServerSetting(ctx, searchSettingKey)
+	if err == nil {
+		var val searchSettingValue
+		if err := json.Unmarshal(rec.ValueJSON, &val); err != nil {
+			return "", "", false, err
+		}
+		rawKey, err := s.sealer.Open(rec.SealedSecret)
+		if err != nil {
+			return "", "", false, err
+		}
+		return val.Provider, string(rawKey), true, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return "", "", false, err
+	}
+	envProv := strings.TrimSpace(strings.ToLower(s.getenv("ACENTRIC_SEARCH_PROVIDER")))
+	envKey := strings.TrimSpace(s.getenv("ACENTRIC_SEARCH_API_KEY"))
+	if isValidSearchProvider(envProv) && envKey != "" {
+		return envProv, envKey, true, nil
+	}
+	return "", "", false, nil
+}
+
+func (s *SettingsService) readSearchSettings(ctx context.Context) (protocol.SearchSettings, error) {
+	rec, err := s.store.GetServerSetting(ctx, searchSettingKey)
+	if err == nil {
+		var val searchSettingValue
+		_ = json.Unmarshal(rec.ValueJSON, &val)
+		p := val.Provider
+		ts := rec.UpdatedAt
+		return protocol.SearchSettings{Provider: &p, Source: "api", UpdatedAt: &ts}, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return protocol.SearchSettings{}, err
+	}
+	envProv := strings.TrimSpace(strings.ToLower(s.getenv("ACENTRIC_SEARCH_PROVIDER")))
+	envKey := strings.TrimSpace(s.getenv("ACENTRIC_SEARCH_API_KEY"))
+	if isValidSearchProvider(envProv) && envKey != "" {
+		return protocol.SearchSettings{Provider: &envProv, Source: "env", UpdatedAt: nil}, nil
+	}
+	return protocol.SearchSettings{Provider: nil, Source: "none", UpdatedAt: nil}, nil
+}
+
+func isValidSearchProvider(p string) bool {
+	return p == "exa" || p == "tavily" || p == "brave"
+}

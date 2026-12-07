@@ -22,10 +22,12 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executor/coderunner"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
+	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 	"github.com/acentricai/acentric-runtime/internal/server"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
@@ -117,17 +119,24 @@ type Runtime struct {
 	Client     *http.Client
 	SetupToken string
 
-	ts         *httptest.Server
-	store      *sqlite.Store
-	blobs      *blob.MemoryStore
-	bus        *bus.MemoryBus
-	fakeExec   *fakeexec.Executor
-	registry   *core.ProviderRegistry
-	actorSvc   *core.ActorService
-	fakeAPI    *fake.Provider
-	fakeStrict *fake.Provider
-	fakePlan   *fake.Provider
-	actorRefs  *actorRefOverride
+	ts           *httptest.Server
+	store        *sqlite.Store
+	blobs        *blob.MemoryStore
+	bus          *bus.MemoryBus
+	fakeExec     *fakeexec.Executor
+	registry     *core.ProviderRegistry
+	actorSvc     *core.ActorService
+	harnessSvc   *core.Harness
+	settingsSvc  *core.SettingsService
+	searchClient *fakeSearchClient
+	fakeAPI      *fake.Provider
+	fakeAlt      *fake.Provider
+	fakeStrict   *fake.Provider
+	fakePlan     *fake.Provider
+	actorRefs    *actorRefOverride
+
+	envMu  sync.Mutex
+	envMap map[string]string
 
 	clockMu sync.Mutex
 	now     time.Time
@@ -149,15 +158,18 @@ func Start(t *testing.T) *Runtime {
 	}
 
 	rt := &Runtime{
-		store:     store,
-		blobs:     blob.NewMemory(),
-		bus:       bus.NewMemory(),
-		fakeExec:  fakeexec.New(),
-		now:       time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
-		actorRefs: &actorRefOverride{store: store, counts: make(map[string]int)},
+		store:        store,
+		blobs:        blob.NewMemory(),
+		bus:          bus.NewMemory(),
+		fakeExec:     fakeexec.New(),
+		searchClient: &fakeSearchClient{},
+		envMap:       make(map[string]string),
+		now:          time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
+		actorRefs:    &actorRefOverride{store: store, counts: make(map[string]int)},
 	}
 
 	rt.fakeAPI = fake.NewAPIKeyProvider("fake", true, rt.Now)
+	rt.fakeAlt = fake.NewAPIKeyProvider("fake-alt", true, rt.Now)
 	rt.fakeStrict = fake.NewAPIKeyProvider("fake-strict", false, rt.Now)
 	rt.fakePlan = fake.NewSignInProvider("fake-plan", protocol.SignInFlowCode, rt.Now)
 
@@ -165,6 +177,7 @@ func Start(t *testing.T) *Runtime {
 		anthropic.New(nil),
 		openai.New(nil),
 		rt.fakeAPI,
+		rt.fakeAlt,
 		rt.fakeStrict,
 		rt.fakePlan,
 	)
@@ -176,13 +189,27 @@ func Start(t *testing.T) *Runtime {
 	accountSvc := core.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
 	agentSvc := core.NewAgentService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
 	actorSvc := core.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
+	settingsSvc := core.NewSettingsService(store, sealer, func(k string) string {
+		rt.envMu.Lock()
+		defer rt.envMu.Unlock()
+		return rt.envMap[k]
+	}, rt.Now)
+	harnessSvc := core.NewHarness(
+		store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, actorSvc, settingsSvc,
+		coderunner.NewNodeRunner(), mcp.NewClient(nil), rt.searchClient,
+		rt.Now, core.HarnessOptions{MaxRetries: 3, InitialBackoff: 5 * time.Millisecond, MaxBackoff: 20 * time.Millisecond},
+	)
 	rt.actorSvc = actorSvc
+	rt.harnessSvc = harnessSvc
+	rt.settingsSvc = settingsSvc
 
 	ts := httptest.NewServer(server.New(server.Deps{
 		Auth:     authSvc,
 		Accounts: accountSvc,
 		Agents:   agentSvc,
 		Actors:   actorSvc,
+		Harness:  harnessSvc,
+		Settings: settingsSvc,
 	}))
 	t.Cleanup(ts.Close)
 

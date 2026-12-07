@@ -24,6 +24,12 @@ type ActorService struct {
 	executor Executor
 	registry *ProviderRegistry
 	now      func() time.Time
+	onWake   func(actorID string)
+}
+
+// SetWakeHook registers a callback invoked whenever a non-quiet input wakes an actor.
+func (s *ActorService) SetWakeHook(fn func(actorID string)) {
+	s.onWake = fn
 }
 
 // NewActorService constructs an ActorService.
@@ -623,6 +629,11 @@ func (s *ActorService) UpsertActorMCP(ctx context.Context, p protocol.Principal,
 	if err := s.store.UpsertActorMCP(ctx, actor.ID, rec); err != nil {
 		return protocol.ActorMCP{}, err
 	}
+	desc := ""
+	if rec.Description != nil && *rec.Description != "" {
+		desc = ": " + *rec.Description
+	}
+	_ = s.enqueueQuietNotice(ctx, actor.ID, fmt.Sprintf("MCP server %q attached%s. Use searchTools() / listServers() to discover its tools.", name, desc))
 	return toMCPDTO(rec), nil
 }
 
@@ -637,7 +648,28 @@ func (s *ActorService) DeleteActorMCP(ctx context.Context, p protocol.Principal,
 	if actor.Status == protocol.ActorArchived {
 		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
 	}
-	return s.store.DeleteActorMCP(ctx, actor.ID, name)
+	if err := s.store.DeleteActorMCP(ctx, actor.ID, name); err != nil {
+		return err
+	}
+	_ = s.enqueueQuietNotice(ctx, actor.ID, fmt.Sprintf("MCP server %q removed.", name))
+	return nil
+}
+
+func (s *ActorService) enqueueQuietNotice(ctx context.Context, actorID, text string) error {
+	idHex, err := randomHex(13)
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{"text": text, "quiet": true})
+	_, _, err = s.store.CreateActorInput(ctx, ActorInputRecord{
+		ID:        "inp_" + idHex,
+		ActorID:   actorID,
+		Type:      "notice",
+		Payload:   payload,
+		Status:    "quiet",
+		CreatedAt: s.now().UnixMilli(),
+	})
+	return err
 }
 
 func (s *ActorService) SetActorEnv(ctx context.Context, p protocol.Principal, actorID, name, value string) error {
@@ -731,6 +763,9 @@ func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, acto
 	if created {
 		status = "accepted"
 		s.publishStatus(ctx, *actor)
+		if s.onWake != nil {
+			s.onWake(actor.ID)
+		}
 	}
 	return protocol.SendInputResponse{
 		Input:  toInputDTO(rec),

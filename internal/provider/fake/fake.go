@@ -19,15 +19,21 @@ type Provider struct {
 	spec protocol.Provider
 	now  func() time.Time
 
-	mu           sync.Mutex
-	validKeys    map[string]bool // if non-empty, only keys in map pass VerifyAPIKey
-	validCode    string
-	signInEmail  string
-	verifyCalls  int
-	abandoned    []string
-	ended        int
-	scriptedResp []core.GenerateResult
-	scriptedErr  error
+	mu          sync.Mutex
+	validKeys   map[string]bool // if non-empty, only keys in map pass VerifyAPIKey
+	validCode   string
+	signInEmail string
+	verifyCalls int
+	abandoned   []string
+	ended       int
+	scripted    []scriptedStep
+	requests    []core.GenerateRequest
+	onGenerate  func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error)
+}
+
+type scriptedStep struct {
+	res *core.GenerateResult
+	err error
 }
 
 var _ core.ModelProvider = (*Provider)(nil)
@@ -112,14 +118,38 @@ func (p *Provider) EndedCount() int {
 func (p *Provider) EnqueueResult(res core.GenerateResult) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.scriptedResp = append(p.scriptedResp, res)
+	cp := res
+	p.scripted = append(p.scripted, scriptedStep{res: &cp})
 }
 
-// SetNextError configures the next Generate call to return err.
-func (p *Provider) SetNextError(err error) {
+// EnqueueError appends a scripted error to be returned by Generate.
+func (p *Provider) EnqueueError(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.scriptedErr = err
+	p.scripted = append(p.scripted, scriptedStep{err: err})
+}
+
+// SetGenerateHook installs a custom Generate handler (e.g. for blocking/interrupt tests).
+func (p *Provider) SetGenerateHook(fn func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onGenerate = fn
+}
+
+// Requests returns a snapshot of all GenerateRequests received by this provider.
+func (p *Provider) Requests() []core.GenerateRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]core.GenerateRequest, len(p.requests))
+	copy(out, p.requests)
+	return out
+}
+
+// ResetRequests clears recorded GenerateRequests.
+func (p *Provider) ResetRequests() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = nil
 }
 
 func (p *Provider) Spec() protocol.Provider { return p.spec }
@@ -195,18 +225,26 @@ func (p *Provider) EndAccount(_ context.Context, _ []byte) error {
 	return nil
 }
 
-func (p *Provider) Generate(_ context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.scriptedErr != nil {
-		err := p.scriptedErr
-		p.scriptedErr = nil
-		return core.GenerateResult{}, err
+	p.requests = append(p.requests, req)
+	hook := p.onGenerate
+	var step *scriptedStep
+	if len(p.scripted) > 0 {
+		s := p.scripted[0]
+		p.scripted = p.scripted[1:]
+		step = &s
 	}
-	if len(p.scriptedResp) > 0 {
-		res := p.scriptedResp[0]
-		p.scriptedResp = p.scriptedResp[1:]
-		return res, nil
+	p.mu.Unlock()
+
+	if hook != nil {
+		return hook(ctx, req)
+	}
+	if step != nil {
+		if step.err != nil {
+			return core.GenerateResult{}, step.err
+		}
+		return *step.res, nil
 	}
 	model := req.Model
 	if model == "" {
