@@ -23,7 +23,7 @@ Specs are migrated one vertical slice at a time from design drafts into structur
 | Spec | Prefix | Scope | Status |
 | --- | --- | --- | --- |
 | [protocol.md](./protocol.md) | `PROTO` | Wire envelope, errors, health, secret redaction invariant | Active |
-| `server.md` | `SRV` | Single-owner auth, 3-scope API keys, usage, stats, backups, audit, self-updates | Planned |
+| [server.md](./server.md) | `SRV` | Single-owner auth, 3-scope API keys, secret sealing *(ops/usage in M5/M7)* | Active |
 | `providers.md` | `PROV` | Model providers, accounts, unified sign-ins, runtime contract | Planned |
 | `machines.md` | `MACH` | Machines, daemon (`show`, `$ACTOR_DIR`, `tools` CLI), sandboxes, templates | Planned |
 | `agent-sdk.md` | `SDK` | `@acentric/agent` TypeScript authoring SDK | Planned |

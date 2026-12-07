@@ -2,27 +2,67 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
 
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
+	dataDir := flag.String("data-dir", ".acentric", "Directory for SQLite database and master key")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		logger.Error("create data directory", "error", err)
+		os.Exit(1)
+	}
+
+	masterKey, err := loadOrCreateMasterKey(filepath.Join(*dataDir, "master.key"))
+	if err != nil {
+		logger.Error("load master key", "error", err)
+		os.Exit(1)
+	}
+	if _, err := core.NewAESGCMSealer(masterKey); err != nil {
+		logger.Error("initialize sealer", "error", err)
+		os.Exit(1)
+	}
+
+	store, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
+	if err != nil {
+		logger.Error("open sqlite store", "error", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+
+	authSvc, setupToken, err := core.NewAuthService(store, "", nil)
+	if err != nil {
+		logger.Error("initialize auth service", "error", err)
+		os.Exit(1)
+	}
+
+	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
+		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
+	}
+
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.New(),
+		Handler:           server.New(server.Deps{Auth: authSvc}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -36,9 +76,30 @@ func main() {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	logger.Info("acentric-server starting", "addr", *addr, "version", protocol.Version, "channel", protocol.Channel)
+	logger.Info("acentric-server starting", "addr", *addr, "data_dir", *dataDir, "version", protocol.Version, "channel", protocol.Channel)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func loadOrCreateMasterKey(path string) ([]byte, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if err != nil {
+			return nil, err
+		}
+		return key, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
 }
