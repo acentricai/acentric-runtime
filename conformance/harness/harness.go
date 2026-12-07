@@ -36,6 +36,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
 
@@ -129,7 +130,7 @@ type Runtime struct {
 	ts           *httptest.Server
 	metricsTS    *httptest.Server
 	MetricsURL   string
-	store        *sqlite.Store
+	store        core.Store
 	blobs        core.BlobStore
 	bus          *bus.MemoryBus
 	fakeExec     *fakeexec.Executor
@@ -175,6 +176,7 @@ type ClaudeOptions struct {
 // RuntimeOptions customizes an isolated conformance Runtime instance.
 type RuntimeOptions struct {
 	DBPath             string
+	PostgresDSN        string
 	BlobDir            string
 	MasterKey          []byte
 	OldMasterKeys      [][]byte
@@ -197,15 +199,31 @@ func Start(t *testing.T) *Runtime {
 func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	t.Helper()
 
-	dbPath := opts.DBPath
-	if dbPath == "" {
-		dbPath = ":memory:"
+	var (
+		store       core.Store
+		snapshooter ops.DBSnapshooter
+	)
+	if opts.PostgresDSN != "" {
+		pgStore, err := postgres.Open(context.Background(), opts.PostgresDSN)
+		if err != nil {
+			t.Fatalf("open postgres: %v", err)
+		}
+		store = pgStore
+		snapshooter = pgStore
+		t.Cleanup(func() { _ = pgStore.Close() })
+	} else {
+		dbPath := opts.DBPath
+		if dbPath == "" {
+			dbPath = ":memory:"
+		}
+		sqStore, err := sqlite.Open(dbPath)
+		if err != nil {
+			t.Fatalf("open sqlite (%s): %v", dbPath, err)
+		}
+		store = sqStore
+		snapshooter = sqStore
+		t.Cleanup(func() { _ = sqStore.Close() })
 	}
-	store, err := sqlite.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open sqlite (%s): %v", dbPath, err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
 
 	var blobStore core.BlobStore = blob.NewMemory()
 	if opts.BlobDir != "" {
@@ -309,7 +327,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
-	backupExec := ops.NewBackupExecutor(store, opts.BlobDir)
+	backupExec := ops.NewBackupExecutor(snapshooter, opts.BlobDir)
 	releaseFeed := ops.NewStaticReleaseFeed(
 		protocol.ReleaseInfo{Version: "0.2.0-nightly", Channel: protocol.Channel, Notes: "Bug fixes & faster daemon upgrades", PublishedAt: rt.Now().UnixMilli()},
 		protocol.ReleaseInfo{Version: "0.3.0-nightly", Channel: protocol.Channel, Notes: "Next release", PublishedAt: rt.Now().UnixMilli()},

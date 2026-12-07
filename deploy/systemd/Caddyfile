@@ -1,0 +1,9 @@
+# Copy to /etc/caddy/Caddyfile and replace acentric.example.com with your domain.
+acentric.example.com {
+	encode zstd gzip
+
+	# Proxy HTTP API, SSE event streams, and machine WebSockets
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}

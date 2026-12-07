@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -67,8 +67,10 @@ func (s *Store) PruneUsageCallsBefore(ctx context.Context, beforeMs int64, limit
 }
 
 func (s *Store) ReclaimSpace(ctx context.Context) error {
-	_, _ = s.db.ExecContext(ctx, `PRAGMA incremental_vacuum`)
-	_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	if s.dialect == DialectSQLite {
+		_, _ = s.raw.ExecContext(ctx, `PRAGMA incremental_vacuum`)
+		_, _ = s.raw.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
 	return nil
 }
 

@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func (s *Store) CreateMachine(ctx context.Context, m core.MachineRecord) error {
 		m.CreatedAt, m.EnrolledAt, m.LastSeenAt, m.LastActivityAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return fmt.Errorf("%w: machine name %q already exists", core.ErrNameTaken, m.Name)
 		}
 		return err
@@ -116,7 +116,7 @@ func (s *Store) UpdateMachine(ctx context.Context, m core.MachineRecord) error {
 		m.ID,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return fmt.Errorf("%w: machine name %q already exists", core.ErrNameTaken, m.Name)
 		}
 		return err
@@ -254,7 +254,7 @@ func (s *Store) CreateSandboxAccount(ctx context.Context, acc core.SandboxAccoun
 		acc.ID, acc.Provider, acc.Name, acc.AccountLabel, cfgJSON, acc.SealedAPIKey, acc.CreatedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return fmt.Errorf("%w: sandbox account name %q already exists", core.ErrNameTaken, acc.Name)
 		}
 		return err
@@ -307,7 +307,7 @@ func (s *Store) UpdateSandboxAccount(ctx context.Context, acc core.SandboxAccoun
 		acc.Name, acc.AccountLabel, cfgJSON, acc.SealedAPIKey, acc.ID,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return fmt.Errorf("%w: sandbox account name %q already exists", core.ErrNameTaken, acc.Name)
 		}
 		return err
@@ -349,7 +349,7 @@ func (s *Store) CreateSandboxTemplate(ctx context.Context, tpl core.SandboxTempl
 		tpl.Status, tpl.Output, tpl.Error, tpl.CreatedAt, tpl.FinishedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return fmt.Errorf("%w: template name %q already exists", core.ErrNameTaken, tpl.Name)
 		}
 		return err

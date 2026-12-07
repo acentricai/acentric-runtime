@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -61,7 +61,7 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 		actor.MachineID, actor.MachineCwd, actor.ParentID, actor.ParentName, string(actor.Status), nil, actor.Epoch, actor.CreatedAt, actor.ArchivedAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			if strings.Contains(err.Error(), "name") {
 				return core.ActorRecord{}, fmt.Errorf("%w: actor name already taken for this agent", core.ErrNameTaken)
 			}
@@ -239,7 +239,7 @@ func (s *Store) UpdateActor(ctx context.Context, actor core.ActorRecord, expecte
 		actor.ID, expectedEpoch,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if isUniqueErr(err) {
 			return core.ActorRecord{}, fmt.Errorf("%w: actor name already taken for this agent", core.ErrNameTaken)
 		}
 		return core.ActorRecord{}, err
@@ -438,7 +438,7 @@ func (s *Store) CreateActorInput(ctx context.Context, in core.ActorInputRecord) 
 		in.ID, in.ActorID, in.Type, string(in.Payload), in.ExternalID, in.Status, in.CreatedAt, in.DeliveredAt,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") && in.ExternalID != nil {
+		if isUniqueErr(err) && in.ExternalID != nil {
 			existing, getErr := s.getActorInputByExternalID(ctx, in.ActorID, *in.ExternalID)
 			if getErr == nil {
 				return *existing, false, nil
@@ -639,7 +639,7 @@ func (s *Store) ListActorStoreKV(ctx context.Context, actorID, keyFilter string)
 
 func (s *Store) LinkActorBlob(ctx context.Context, actorID, digest, mediaType string, size int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO actor_blobs (actor_id, digest, media_type, size) VALUES (?, ?, ?, ?)`,
+		`INSERT INTO actor_blobs (actor_id, digest, media_type, size) VALUES (?, ?, ?, ?) ON CONFLICT (actor_id, digest) DO NOTHING`,
 		actorID, digest, mediaType, size,
 	)
 	return err

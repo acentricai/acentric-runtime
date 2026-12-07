@@ -1,0 +1,13 @@
+#!/bin/sh
+set -u
+provision="$HOME/.acentric-provision.json"
+waited=0
+while [ ! -e "$HOME/.acentric/machine.json" ] && [ ! -e "$provision" ]; do
+  waited=$((waited + 1))
+  [ "$waited" -ge 1200 ] && exit 0
+  sleep 0.05
+done
+if [ -e "$provision" ]; then
+  acentric-machine provision "$provision" || exit 1
+fi
+exec acentric-machine connect --foreground

@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: acentric
+      POSTGRES_USER: acentric
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U acentric -d acentric"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ghcr.io/acentricai/acentric-server:${ACENTRIC_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ACENTRIC_STORAGE_BACKEND: postgres
+      ACENTRIC_DATABASE_URL: "postgres://acentric:${POSTGRES_PASSWORD}@postgres:5432/acentric?sslmode=disable"
+      ACENTRIC_METRICS_ADDR: "0.0.0.0:9090"
+      ACENTRIC_RETAIN_ARCHIVED: "${ACENTRIC_RETAIN_ARCHIVED:-720h}"
+      ACENTRIC_RETAIN_AUDIT: "${ACENTRIC_RETAIN_AUDIT:-2160h}"
+      ACENTRIC_RETAIN_USAGE: "${ACENTRIC_RETAIN_USAGE:-2160h}"
+    volumes:
+      - acentric_blobs:/var/lib/acentric
+    command:
+      - serve
+      - --addr=:8080
+      - --data-dir=/var/lib/acentric
+      - --downloads-dir=/usr/local/share/acentric/downloads
+      - --public-url=${ACENTRIC_PUBLIC_URL:-http://127.0.0.1:8080}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${ACENTRIC_HTTP_PORT:-80}:80"
+      - "${ACENTRIC_HTTPS_PORT:-443}:443"
+    environment:
+      ACENTRIC_PUBLIC_URL: "${ACENTRIC_PUBLIC_URL:-:80}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_data:
+  acentric_blobs:
+  caddy_data:
+  caddy_config:
