@@ -81,6 +81,8 @@ rl.on('line', async (line) => {
         describeTool: (name) => ask('describeTool', { name: String(name) }),
         resultOf: (id) => ask('resultOf', { name: String(id) }),
         logsOf: (id) => ask('logsOf', { name: String(id) }),
+        setTimeout,
+        clearTimeout,
         console: {
           log: (...xs) => logs.push(xs.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')),
           error: (...xs) => logs.push(xs.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')),

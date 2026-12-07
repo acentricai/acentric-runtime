@@ -19,7 +19,19 @@ const (
 	TaskDone    TaskStatus = "done"
 	TaskFailed  TaskStatus = "failed"
 	TaskStopped TaskStatus = "stopped"
+	TaskLost    TaskStatus = "lost"
 )
+
+// ContentPart represents one structured text, image, or file attachment in messages and tool results.
+type ContentPart struct {
+	Type      string `json:"type"` // "text" | "image" | "file"
+	Text      string `json:"text,omitempty"`
+	Blob      string `json:"blob,omitempty"`      // content-addressed actor blob digest
+	MediaType string `json:"mediaType,omitempty"` // e.g. image/png, application/pdf
+	Filename  string `json:"filename,omitempty"`
+	Data      string `json:"data,omitempty"` // base64 bytes (hydrated for providers or inline from bundle)
+	URL       string `json:"url,omitempty"`
+}
 
 // Task is the summary resource returned by GET /v1/actors/{actor}/tasks.
 type Task struct {

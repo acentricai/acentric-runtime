@@ -21,11 +21,13 @@ const (
 	defaultMaxRetries  = 4
 )
 
-// HarnessOptions tunes retry timing and behavior (zero values use sensible production defaults).
+// HarnessOptions tunes retry timing, turn concurrency, and detached task wait behavior.
 type HarnessOptions struct {
-	MaxRetries     int
-	InitialBackoff time.Duration
-	MaxBackoff     time.Duration
+	MaxRetries         int
+	InitialBackoff     time.Duration
+	MaxBackoff         time.Duration
+	MaxConcurrentTurns int
+	DefaultTaskWait    time.Duration
 }
 
 // Harness drives durable actor turns, crash recovery, built-in tools, schedules, subagents,
@@ -48,8 +50,14 @@ type Harness struct {
 	now      func() time.Time
 	opts     HarnessOptions
 
+	sem chan struct{}
+
 	mu      sync.Mutex
+	closing bool
 	running map[string]*activeTurn
+
+	bgMu    sync.Mutex
+	bgTasks map[string]*bgTaskHandle
 }
 
 var _ ToolProxyHandler = (*Harness)(nil)
@@ -99,6 +107,12 @@ func NewHarness(
 	if opts.MaxBackoff <= 0 {
 		opts.MaxBackoff = 30 * time.Second
 	}
+	if opts.MaxConcurrentTurns <= 0 {
+		opts.MaxConcurrentTurns = defaultMaxConcurrentTurns
+	}
+	if opts.DefaultTaskWait <= 0 {
+		opts.DefaultTaskWait = defaultTaskWait
+	}
 	h := &Harness{
 		store:    store,
 		blobs:    blobs,
@@ -113,7 +127,9 @@ func NewHarness(
 		search:   search,
 		now:      now,
 		opts:     opts,
+		sem:      make(chan struct{}, opts.MaxConcurrentTurns),
 		running:  make(map[string]*activeTurn),
+		bgTasks:  make(map[string]*bgTaskHandle),
 	}
 	if actors != nil {
 		actors.SetWakeHook(h.Wake)
@@ -123,26 +139,7 @@ func NewHarness(
 
 // Wake schedules a background single-flight turn runner for actorID if not already active.
 func (h *Harness) Wake(actorID string) {
-	h.mu.Lock()
-	if _, active := h.running[actorID]; active {
-		h.mu.Unlock()
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	at := &activeTurn{cancel: cancel, done: make(chan struct{})}
-	h.running[actorID] = at
-	h.mu.Unlock()
-
-	go func() {
-		defer func() {
-			cancel()
-			h.mu.Lock()
-			delete(h.running, actorID)
-			close(at.done)
-			h.mu.Unlock()
-		}()
-		h.runLoop(ctx, actorID, at, false)
-	}()
+	h.wakeInternal(actorID, false)
 }
 
 // WaitIdle blocks until any active turn goroutine for actorID finishes (useful in tests & shutdown).
@@ -234,16 +231,34 @@ func (h *Harness) Abort(ctx context.Context, p protocol.Principal, actorID strin
 		return protocol.AbortResponse{}, fmt.Errorf("%w: actor is archived", ErrActorArchived)
 	}
 
+	_ = h.store.MarkActorStopping(ctx, actor.ID, h.now().UnixMilli())
+	defer func() { _ = h.store.ClearActorStopping(context.Background(), actor.ID) }()
+
 	interrupted := h.cancelActive(actor.ID)
 	_ = h.WaitIdle(ctx, actor.ID)
 
-	// Stop all running tasks
+	// If the actor was left in status="working" in durable storage (e.g. crash before abort finished),
+	// clear any owed tool calls and transition it cleanly to idle/interrupted.
+	if fresh, err := h.store.GetActor(ctx, actor.ID); err == nil && fresh.Status == protocol.ActorWorking {
+		_ = h.store.ClearPendingToolCalls(ctx, actor.ID)
+		_, _ = h.actors.TransitionStatus(ctx, actor.ID, fresh.Epoch, protocol.ActorIdle, &protocol.TurnEnd{
+			End: "interrupted",
+			At:  h.now().UnixMilli(),
+		})
+		interrupted = true
+	}
+
+	// Stop all running tasks (including detached background bash/code tasks)
 	runningTasks, err := h.store.ListTasks(ctx, actor.ID, true)
 	if err != nil {
 		return protocol.AbortResponse{}, err
 	}
 	nowMs := h.now().UnixMilli()
 	for _, t := range runningTasks {
+		h.stopDetachedTask(actor.ID, t.ID)
+		if t.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, t.ID)
+		}
 		t.Status = protocol.TaskStopped
 		t.NextRunAt = nil
 		t.UpdatedAt = nowMs
@@ -358,60 +373,15 @@ func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID str
 		return protocol.CompactResponse{Compacted: false}, nil
 	}
 
-	// Build summary replacement using the actor's provider (falling back cleanly to deterministic summary if unavailable).
 	prov, _ := h.registry.Get(actor.Model.Provider)
-	compKind := protocol.CompactionSummary
-	if prov != nil {
-		compKind = prov.Spec().Capabilities.Compaction
-	}
-
-	summaryText := fmt.Sprintf("Compacted %d conversation entries (up to seq %d).", len(msgs), lastSeq)
-	if prov != nil {
-		if rc, err := h.resolveActorProviderCredential(ctx, actor); err == nil {
-			start := h.now()
-			res, genErr := prov.Generate(ctx, GenerateRequest{
-				Credential:   rc.Secret,
-				BaseURL:      rc.BaseURL,
-				Model:        actor.Model.ID,
-				SystemPrompt: "Summarize the conversation concisely, preserving key facts, decisions, and pending work.",
-				Messages:     h.projectMessagesForProvider(msgs, prov),
-				Reasoning:    protocol.ReasoningLow,
-			})
-			h.recordModelUsage(context.Background(), actor, rc, "compaction", res, genErr, h.now().Sub(start).Milliseconds())
-			if genErr == nil {
-				view := prov.Read(res.Message)
-				if strings.TrimSpace(view.Text) != "" {
-					summaryText = view.Text
-				}
-			}
-		}
-	}
-
-	replEntry, _ := json.Marshal(map[string]any{
-		"role": "user",
-		"text": "<compaction_summary>\n" + summaryText + "\n</compaction_summary>",
-	})
-	idHex, _ := randomHex(13)
-	nowMs := h.now().UnixMilli()
-	rec := CompactionRecord{
-		ID:          "cmp_" + idHex,
-		ActorID:     actor.ID,
-		AtSeq:       lastSeq,
-		Kind:        compKind,
-		Replacement: []json.RawMessage{replEntry},
-		KeepFromSeq: lastSeq + 1,
-		CreatedAt:   nowMs,
-	}
-	if err := h.store.CreateCompaction(ctx, rec); err != nil {
+	rec, err := h.compactActorInternal(ctx, actor, prov, 0)
+	if err != nil {
 		return protocol.CompactResponse{}, err
 	}
-
-	// Append post-compaction <notice> listing live tasks, subagents, MCPs, and store keys.
-	notice := h.buildPostCompactionNotice(ctx, actor)
-	noticeJSON, _ := json.Marshal(map[string]any{"text": notice})
-	_, _ = h.actors.AppendMessage(ctx, actor.ID, "notice", noticeJSON)
-
-	dto := toCompactionDTO(rec)
+	if rec == nil {
+		return protocol.CompactResponse{Compacted: false}, nil
+	}
+	dto := toCompactionDTO(*rec)
 	return protocol.CompactResponse{Compacted: true, Compaction: &dto}, nil
 }
 
@@ -490,6 +460,7 @@ func (h *Harness) StopTask(ctx context.Context, p protocol.Principal, actorID, t
 		return protocol.Task{}, err
 	}
 	if rec.Status == protocol.TaskRunning {
+		h.stopDetachedTask(actor.ID, rec.ID)
 		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
 			h.machines.StopCommandInternal(ctx, *actor.MachineID, rec.ID)
 		}
@@ -558,6 +529,11 @@ func (h *Harness) runLoop(ctx context.Context, actorID string, at *activeTurn, f
 }
 
 func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, agent *AgentRecord, at *activeTurn, recoveringCalls []PendingToolCallRecord) {
+	if !h.acquireTurnSlot(ctx) {
+		return
+	}
+	defer h.releaseTurnSlot()
+
 	// 1. Auto-upgrade unpinned actor to latest activeDeployment before draining mailbox.
 	if !actor.Pinned && actor.DeploymentID != agent.ActiveDeployID {
 		h.tryAutoUpgrade(ctx, actor, agent)
@@ -610,8 +586,13 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 	}
 
 	// 5. Model -> Tools -> Model loop.
+	lastStepTokens := 0
 	for step := 0; step < maxTurnSteps; step++ {
 		if ctx.Err() != nil {
+			if h.isClosing() && !at.interrupted {
+				// Graceful shutdown timeout: preserve working state in SQLite for next boot RecoverAll.
+				return
+			}
 			endTurn("interrupted", "turn interrupted")
 			return
 		}
@@ -624,25 +605,58 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 
 		systemPrompt := h.buildSystemPrompt(actor, dep, prov)
 		tools := h.buildOfferedTools(dep, prov, actor)
-		history, err := h.buildProviderHistory(ctx, actor.ID, prov)
+		promptFP := computePromptFingerprint(systemPrompt, tools)
+
+		// Proactive context-window compaction ([HAR-021]).
+		threshold, retain := modelCompactionConfig(dep, prov, actor.Model.ID)
+		if rawEntries, eErr := h.activeConversationEntries(ctx, actor.ID); eErr == nil && len(rawEntries) > 1 {
+			if lastStepTokens >= threshold || estimateHistoryTokens(rawEntries) >= threshold {
+				if _, cErr := h.compactActorInternal(ctx, actor, prov, retain); cErr == nil {
+					lastStepTokens = 0
+				}
+			}
+		}
+
+		history, err := h.buildProviderHistory(ctx, actor.ID, prov, promptFP)
 		if err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
 
-		callStart := h.now()
-		genRes, err := h.generateWithRetry(ctx, prov, GenerateRequest{
-			Credential:   rc.Secret,
-			BaseURL:      rc.BaseURL,
-			Model:        actor.Model.ID,
-			SystemPrompt: systemPrompt,
-			Messages:     history,
-			Tools:        tools,
-			Reasoning:    actor.Model.Reasoning,
-			WebSearch:    dep.Definition.WebSearch && prov.Spec().Capabilities.WebSearch,
-		})
-		h.recordModelUsage(context.Background(), actor, rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
+		var genRes GenerateResult
+		compactedOnStep := false
+		for {
+			callStart := h.now()
+			genRes, err = h.generateWithRetry(ctx, prov, GenerateRequest{
+				Credential:   rc.Secret,
+				BaseURL:      rc.BaseURL,
+				Model:        actor.Model.ID,
+				SystemPrompt: systemPrompt,
+				Messages:     history,
+				Tools:        tools,
+				Reasoning:    actor.Model.Reasoning,
+				WebSearch:    dep.Definition.WebSearch && prov.Spec().Capabilities.WebSearch,
+			})
+			h.recordModelUsage(context.Background(), actor, rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
+			if err != nil {
+				// Reactive compaction on context_length failure ([HAR-021]).
+				var pErr *ProviderError
+				if !compactedOnStep && errors.As(err, &pErr) && pErr.Kind == protocol.FailureContextLength {
+					compactedOnStep = true
+					if rec, cErr := h.compactActorInternal(ctx, actor, prov, retain/2); cErr == nil && rec != nil {
+						if rebuilt, hErr := h.buildProviderHistory(ctx, actor.ID, prov, promptFP); hErr == nil {
+							history = rebuilt
+							continue
+						}
+					}
+				}
+			}
+			break
+		}
 		if err != nil {
+			if h.isClosing() && !at.interrupted {
+				return
+			}
 			if ctx.Err() != nil || at.interrupted {
 				endTurn("interrupted", "turn interrupted")
 				return
@@ -650,8 +664,13 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			endTurn("failed", err.Error())
 			return
 		}
+		lastStepTokens = genRes.Usage.TotalInput + genRes.Usage.Output
+		if lastStepTokens == 0 {
+			lastStepTokens = genRes.Usage.Input + genRes.Usage.Output
+		}
 
-		// Persist provider-native AssistantMessage verbatim.
+		// Persist provider-native AssistantMessage verbatim with reasoning-binding prompt fingerprint ([HAR-023]).
+		genRes.Message.PromptFingerprint = promptFP
 		msgBytes, _ := json.Marshal(genRes.Message)
 		if _, err := h.actors.AppendMessage(ctx, actor.ID, "assistant", msgBytes); err != nil {
 			endTurn("failed", err.Error())
@@ -682,19 +701,30 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		}
 
 		results := h.executeToolCalls(ctx, actor, agent, dep, code, view.ToolCalls)
+		if h.isClosing() && !at.interrupted && ctx.Err() != nil {
+			// Shutdown timed out while tools were executing: leave owed calls in SQLite for RecoverAll.
+			return
+		}
 		for i, tc := range view.ToolCalls {
 			res := results[i]
-			trBytes, _ := json.Marshal(map[string]any{
+			payload := map[string]any{
 				"toolCallId": tc.ID,
 				"toolName":   tc.Name,
 				"text":       res.text,
 				"isError":    res.isError,
-			})
+			}
+			if len(res.parts) > 0 {
+				payload["parts"] = res.parts
+			}
+			trBytes, _ := json.Marshal(payload)
 			_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", trBytes)
 			_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, tc.ID)
 		}
 
 		if ctx.Err() != nil || at.interrupted {
+			if h.isClosing() && !at.interrupted {
+				return
+			}
 			endTurn("interrupted", "turn interrupted")
 			return
 		}
@@ -735,6 +765,7 @@ func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, a
 type toolExecResult struct {
 	text    string
 	isError bool
+	parts   []protocol.ContentPart
 }
 
 func (h *Harness) executeToolCalls(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, calls []protocol.ToolCall) []toolExecResult {
@@ -810,7 +841,8 @@ func (h *Harness) executeAgentBundleTool(ctx context.Context, actor *ActorRecord
 		}
 		return toolExecResult{text: "tool failed", isError: true}
 	}
-	return toolExecResult{text: formatContentJSON(outcome.Value)}
+	text, parts := h.parseContentParts(ctx, actor.ID, outcome.Value)
+	return toolExecResult{text: text, parts: parts}
 }
 
 func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, parentAgent *AgentRecord, dep *DeploymentRecord, code string, rawArgs json.RawMessage) toolExecResult {
@@ -1131,6 +1163,7 @@ func (h *Harness) toolStop(ctx context.Context, actor *ActorRecord, rawArgs json
 		return toolExecResult{text: "stop requires id", isError: true}
 	}
 	if rec, err := h.store.GetTask(ctx, actor.ID, args.ID); err == nil {
+		h.stopDetachedTask(actor.ID, rec.ID)
 		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
 			h.machines.StopCommandInternal(ctx, *actor.MachineID, rec.ID)
 		}
@@ -1157,7 +1190,9 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *Agent
 		return toolExecResult{text: "code runner unavailable", isError: true}
 	}
 	var args struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Wait    *int   `json:"wait,omitempty"`
+		Timeout int    `json:"timeout,omitempty"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Code) == "" {
 		return toolExecResult{text: "code tool requires non-empty code string", isError: true}
@@ -1180,6 +1215,15 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *Agent
 	}
 	_ = h.store.CreateTask(ctx, taskRec)
 
+	waitDur := h.opts.DefaultTaskWait
+	if args.Wait != nil {
+		waitDur = time.Duration(*args.Wait) * time.Second
+	}
+	timeoutDur := 60 * time.Second
+	if args.Timeout > 0 {
+		timeoutDur = time.Duration(args.Timeout) * time.Second
+	}
+
 	host := &actorCodeHost{
 		h:      h,
 		actor:  actor,
@@ -1187,27 +1231,33 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *Agent
 		dep:    dep,
 		bundle: code,
 	}
-	res, runErr := h.code.Run(ctx, args.Code, host)
-	taskRec.Logs = res.Logs
-	taskRec.UpdatedAt = h.now().UnixMilli()
-	if runErr != nil {
-		taskRec.Status = protocol.TaskFailed
-		taskRec.Error = runErr.Error()
-		_ = h.store.UpdateTask(ctx, taskRec)
-		return toolExecResult{text: fmt.Sprintf("Script %s failed: %s", taskID, runErr.Error()), isError: true}
-	}
-	taskRec.Status = protocol.TaskDone
-	taskRec.ResultJSON = res.Value
-	_ = h.store.UpdateTask(ctx, taskRec)
-
-	out := string(res.Value)
-	if out == "" {
-		out = "undefined"
-	}
-	if res.Logs != "" {
-		out = fmt.Sprintf("[%s] %s\nLogs:\n%s", taskID, out, res.Logs)
-	}
-	return toolExecResult{text: out}
+	return h.runWaitableTask(ctx, actor.ID, taskRec, waitDur, func(bgCtx context.Context) bgTaskOutcome {
+		runCtx, cancel := context.WithTimeout(bgCtx, timeoutDur)
+		defer cancel()
+		res, runErr := h.code.Run(runCtx, args.Code, host)
+		if runErr != nil {
+			return bgTaskOutcome{
+				status:  protocol.TaskFailed,
+				logs:    res.Logs,
+				errText: runErr.Error(),
+				text:    fmt.Sprintf("Script %s failed: %s", taskID, runErr.Error()),
+				isError: true,
+			}
+		}
+		out := string(res.Value)
+		if out == "" {
+			out = "undefined"
+		}
+		if res.Logs != "" {
+			out = fmt.Sprintf("[%s] %s\nLogs:\n%s", taskID, out, res.Logs)
+		}
+		return bgTaskOutcome{
+			status:     protocol.TaskDone,
+			resultJSON: res.Value,
+			logs:       res.Logs,
+			text:       out,
+		}
+	})
 }
 
 func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, rawArgs json.RawMessage) toolExecResult {
@@ -1220,7 +1270,7 @@ func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *Deploym
 	var args struct {
 		Command string `json:"command"`
 		Cwd     string `json:"cwd,omitempty"`
-		Wait    int    `json:"wait,omitempty"`
+		Wait    *int   `json:"wait,omitempty"`
 		Timeout int    `json:"timeout,omitempty"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Command) == "" {
@@ -1239,6 +1289,10 @@ func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *Deploym
 	timeoutSec := args.Timeout
 	if timeoutSec <= 0 {
 		timeoutSec = 60
+	}
+	waitDur := h.opts.DefaultTaskWait
+	if args.Wait != nil {
+		waitDur = time.Duration(*args.Wait) * time.Second
 	}
 
 	taskID, err := h.store.NextTaskID(ctx, actor.ID, "b")
@@ -1259,74 +1313,93 @@ func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *Deploym
 	_ = h.store.CreateTask(ctx, taskRec)
 
 	env := h.unsealActorEnv(ctx, actor.ID)
-	execRes, execErr := h.machines.ExecOnMachine(ctx, *actor.MachineID, MachineExecRequest{
-		CmdID:     taskID,
-		Command:   args.Command,
-		Cwd:       cwd,
-		Env:       env,
-		ActorID:   actor.ID,
-		HasTools:  hasProgrammaticTools(dep.Definition),
-		TimeoutMs: int64(timeoutSec) * 1000,
-	})
-	taskRec.UpdatedAt = h.now().UnixMilli()
-	if execErr != nil {
-		taskRec.Status = protocol.TaskFailed
-		taskRec.Error = execErr.Error()
-		_ = h.store.UpdateTask(ctx, taskRec)
-		return toolExecResult{text: fmt.Sprintf("Command %s failed: %s", taskID, execErr.Error()), isError: true}
-	}
+	machineID := *actor.MachineID
+	hasTools := hasProgrammaticTools(dep.Definition)
 
-	type persistedImage struct {
-		Path      string `json:"path"`
-		Digest    string `json:"digest"`
-		MediaType string `json:"mediaType"`
-	}
-	var shown []persistedImage
-	for _, img := range execRes.Images {
-		raw, err := base64.StdEncoding.DecodeString(img.Data)
-		if err != nil || len(raw) == 0 {
-			continue
-		}
-		digest, err := h.actors.PutActorBlob(ctx, actor.ID, img.MediaType, raw)
-		if err != nil {
-			continue
-		}
-		shown = append(shown, persistedImage{
-			Path:      img.Path,
-			Digest:    digest,
-			MediaType: img.MediaType,
+	return h.runWaitableTask(ctx, actor.ID, taskRec, waitDur, func(bgCtx context.Context) bgTaskOutcome {
+		execRes, execErr := h.machines.ExecOnMachine(bgCtx, machineID, MachineExecRequest{
+			CmdID:     taskID,
+			Command:   args.Command,
+			Cwd:       cwd,
+			Env:       env,
+			ActorID:   actor.ID,
+			HasTools:  hasTools,
+			TimeoutMs: int64(timeoutSec) * 1000,
 		})
-	}
-
-	resultPayload, _ := json.Marshal(map[string]any{
-		"exit":   execRes.Exit,
-		"ranMs":  execRes.RanMs,
-		"bytes":  execRes.Bytes,
-		"lines":  execRes.Lines,
-		"log":    execRes.Log,
-		"images": shown,
-	})
-	taskRec.Status = protocol.TaskDone
-	taskRec.ResultJSON = resultPayload
-	taskRec.Logs = execRes.Tail
-	_ = h.store.UpdateTask(ctx, taskRec)
-
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "[%s] exit=%d ranMs=%d", taskID, execRes.Exit, execRes.RanMs)
-	if execRes.Log != "" {
-		fmt.Fprintf(&sb, " log=%s", execRes.Log)
-	}
-	if execRes.Tail != "" {
-		sb.WriteString("\n")
-		sb.WriteString(execRes.Tail)
-	}
-	if len(shown) > 0 {
-		sb.WriteString("\nImages:")
-		for _, img := range shown {
-			fmt.Fprintf(&sb, "\n- %s (%s, blob=%s)", img.Path, img.MediaType, img.Digest)
+		if execErr != nil {
+			return bgTaskOutcome{
+				status:  protocol.TaskFailed,
+				errText: execErr.Error(),
+				text:    fmt.Sprintf("Command %s failed: %s", taskID, execErr.Error()),
+				isError: true,
+			}
 		}
-	}
-	return toolExecResult{text: sb.String()}
+
+		type persistedImage struct {
+			Path      string `json:"path"`
+			Digest    string `json:"digest"`
+			MediaType string `json:"mediaType"`
+		}
+		var shown []persistedImage
+		var parts []protocol.ContentPart
+		for _, img := range execRes.Images {
+			raw, err := base64.StdEncoding.DecodeString(img.Data)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			digest, err := h.actors.PutActorBlob(context.Background(), actor.ID, img.MediaType, raw)
+			if err != nil {
+				continue
+			}
+			shown = append(shown, persistedImage{
+				Path:      img.Path,
+				Digest:    digest,
+				MediaType: img.MediaType,
+			})
+			parts = append(parts, protocol.ContentPart{
+				Type:      "image",
+				Blob:      digest,
+				MediaType: img.MediaType,
+				Filename:  img.Path,
+			})
+		}
+
+		resultPayload, _ := json.Marshal(map[string]any{
+			"exit":   execRes.Exit,
+			"ranMs":  execRes.RanMs,
+			"bytes":  execRes.Bytes,
+			"lines":  execRes.Lines,
+			"log":    execRes.Log,
+			"images": shown,
+		})
+
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "[%s] exit=%d ranMs=%d", taskID, execRes.Exit, execRes.RanMs)
+		if execRes.Log != "" {
+			fmt.Fprintf(&sb, " log=%s", execRes.Log)
+		}
+		if execRes.Tail != "" {
+			sb.WriteString("\n")
+			sb.WriteString(execRes.Tail)
+		}
+		if len(shown) > 0 {
+			sb.WriteString("\nImages:")
+			for _, img := range shown {
+				fmt.Fprintf(&sb, "\n- %s (%s, blob=%s)", img.Path, img.MediaType, img.Digest)
+			}
+		}
+		summary := sb.String()
+		if len(parts) > 0 {
+			parts = append([]protocol.ContentPart{{Type: "text", Text: summary}}, parts...)
+		}
+		return bgTaskOutcome{
+			status:     protocol.TaskDone,
+			resultJSON: resultPayload,
+			logs:       execRes.Tail,
+			text:       summary,
+			parts:      parts,
+		}
+	})
 }
 
 func (h *Harness) unsealActorEnv(ctx context.Context, actorID string) map[string]string {
@@ -1674,11 +1747,16 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 				Context:        buildBundleContext(agent, actor),
 				Host:           h.bundleHostFor(actor),
 			})
+			var parts []protocol.ContentPart
 			if callErr == nil && outcome.OK {
-				text = formatContentJSON(outcome.Value)
+				text, parts = h.parseContentParts(ctx, actor.ID, outcome.Value)
 			}
 			wrapped := fmt.Sprintf("<input type=%q at=%q>\n%s\n</input>", in.Type, ts, text)
-			raw, _ := json.Marshal(map[string]any{"type": in.Type, "text": wrapped})
+			payload := map[string]any{"type": in.Type, "text": wrapped}
+			if len(parts) > 0 {
+				payload["parts"] = parts
+			}
+			raw, _ := json.Marshal(payload)
 			_, _ = h.actors.AppendMessage(ctx, actor.ID, "input", raw)
 		}
 	}
@@ -1794,7 +1872,16 @@ func (h *Harness) buildOfferedTools(dep *DeploymentRecord, prov ModelProvider, a
 	return tools
 }
 
-func (h *Harness) buildProviderHistory(ctx context.Context, actorID string, target ModelProvider) ([]ConversationMessage, error) {
+func (h *Harness) activeConversationEntries(ctx context.Context, actorID string) ([]protocol.ConversationEntry, error) {
+	var afterSeq int64
+	if comp, err := h.store.LatestCompaction(ctx, actorID); err == nil {
+		afterSeq = comp.KeepFromSeq - 1
+	}
+	entries, _, err := h.store.ListMessages(ctx, actorID, afterSeq, 0, true, 1000)
+	return entries, err
+}
+
+func (h *Harness) buildProviderHistory(ctx context.Context, actorID string, target ModelProvider, currentFP string) ([]ConversationMessage, error) {
 	var (
 		out      []ConversationMessage
 		afterSeq int64
@@ -1816,29 +1903,36 @@ func (h *Harness) buildProviderHistory(ctx context.Context, actorID string, targ
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, h.projectMessagesForProvider(entries, target)...)
+	out = append(out, h.projectMessagesForProvider(ctx, actorID, entries, target, currentFP)...)
 	return out, nil
 }
 
 // projectMessagesForProvider converts persisted ConversationEntries into provider messages,
-// performing lossless cross-provider projection via source.Read() -> target.Encode() when switching providers.
-func (h *Harness) projectMessagesForProvider(entries []protocol.ConversationEntry, target ModelProvider) []ConversationMessage {
+// hydrating multimodal blob ContentParts, invalidating stale reasoning when promptFingerprint changes,
+// and performing lossless cross-provider projection via source.Read() -> target.Encode().
+func (h *Harness) projectMessagesForProvider(ctx context.Context, _ string, entries []protocol.ConversationEntry, target ModelProvider, currentFP string) []ConversationMessage {
 	targetID := target.Spec().ID
 	out := make([]ConversationMessage, 0, len(entries))
 	for _, e := range entries {
 		switch e.Role {
 		case "input", "notice":
 			var m struct {
-				Text string `json:"text"`
+				Text  string                 `json:"text"`
+				Parts []protocol.ContentPart `json:"parts,omitempty"`
 			}
 			_ = json.Unmarshal(e.Data, &m)
-			out = append(out, ConversationMessage{Role: "user", Text: m.Text})
+			out = append(out, ConversationMessage{
+				Role:  "user",
+				Text:  m.Text,
+				Parts: h.hydratePartsForProvider(ctx, m.Parts, target),
+			})
 		case "tool":
 			var m struct {
-				ToolCallID string `json:"toolCallId"`
-				ToolName   string `json:"toolName"`
-				Text       string `json:"text"`
-				IsError    bool   `json:"isError"`
+				ToolCallID string                 `json:"toolCallId"`
+				ToolName   string                 `json:"toolName"`
+				Text       string                 `json:"text"`
+				IsError    bool                   `json:"isError"`
+				Parts      []protocol.ContentPart `json:"parts,omitempty"`
 			}
 			_ = json.Unmarshal(e.Data, &m)
 			out = append(out, ConversationMessage{
@@ -1846,6 +1940,7 @@ func (h *Harness) projectMessagesForProvider(entries []protocol.ConversationEntr
 				ToolCallID: m.ToolCallID,
 				ToolName:   m.ToolName,
 				Text:       m.Text,
+				Parts:      h.hydratePartsForProvider(ctx, m.Parts, target),
 				IsError:    m.IsError,
 			})
 		case "assistant":
@@ -1859,6 +1954,9 @@ func (h *Harness) projectMessagesForProvider(entries []protocol.ConversationEntr
 					projected := target.Encode(view, am.Model)
 					am = projected
 				}
+			} else if am.PromptFingerprint != "" && currentFP != "" && am.PromptFingerprint != currentFP {
+				// Reasoning-binding invalidation ([HAR-023]): strip stale thinking blocks when instructions/tools changed.
+				am = target.WithoutReasoning(am)
 			}
 			msgCopy := am
 			out = append(out, ConversationMessage{Role: "assistant", Assistant: &msgCopy})

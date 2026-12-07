@@ -1,4 +1,5 @@
-// Package mcp implements a Streamable HTTP JSON-RPC 2.0 MCP client for core.MCPClient.
+// Package mcp implements a Streamable HTTP JSON-RPC 2.0 MCP client for core.MCPClient
+// with optional SSRF / private-network egress blocking at dial time ([HAR-024]).
 package mcp
 
 import (
@@ -7,11 +8,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 )
+
+// Options configures HTTP MCP transport and SSRF egress rules.
+type Options struct {
+	HTTPClient           *http.Client
+	BlockPrivateNetworks bool
+}
 
 // Client implements core.MCPClient over HTTP JSON-RPC 2.0.
 type Client struct {
@@ -20,12 +29,53 @@ type Client struct {
 
 var _ core.MCPClient = (*Client)(nil)
 
-// NewClient constructs an HTTP MCP client.
+// NewClient constructs an HTTP MCP client (for custom transports or loopback tests).
 func NewClient(httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+	return NewClientWithOptions(Options{HTTPClient: httpClient})
+}
+
+// NewClientWithOptions constructs an HTTP MCP client with optional private-network egress blocking.
+func NewClientWithOptions(opts Options) *Client {
+	hc := opts.HTTPClient
+	if hc == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if opts.BlockPrivateNetworks {
+			dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+				if err != nil {
+					return nil, err
+				}
+				for _, ip := range ips {
+					if isPrivateOrRestrictedIP(ip) {
+						return nil, fmt.Errorf("egress blocked: %s resolves to restricted address %s", host, ip.String())
+					}
+				}
+				// Dial the first validated IP directly to prevent DNS rebinding.
+				if len(ips) == 0 {
+					return nil, fmt.Errorf("egress blocked: %s resolved to no addresses", host)
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+			}
+		}
+		hc = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
-	return &Client{httpClient: httpClient}
+	return &Client{httpClient: hc}
+}
+
+func isPrivateOrRestrictedIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return !ip.IsValid() ||
+		ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified()
 }
 
 func (c *Client) ListTools(ctx context.Context, endpoint string, headers map[string]string) ([]core.MCPTool, error) {

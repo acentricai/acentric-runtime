@@ -116,12 +116,20 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	for _, m := range req.Messages {
 		switch m.Role {
 		case "user":
-			input = append(input, map[string]any{"role": "user", "content": m.Text})
+			if len(m.Parts) > 0 {
+				input = append(input, map[string]any{"role": "user", "content": encodeOpenAIParts(m.Parts)})
+			} else {
+				input = append(input, map[string]any{"role": "user", "content": m.Text})
+			}
 		case "tool":
+			var out any = m.Text
+			if len(m.Parts) > 0 {
+				out = encodeOpenAIParts(m.Parts)
+			}
 			input = append(input, map[string]any{
 				"type":    "function_call_output",
 				"call_id": m.ToolCallID,
-				"output":  m.Text,
+				"output":  out,
 			})
 		case "assistant":
 			if m.Assistant != nil {
@@ -398,4 +406,43 @@ func parseRetryAfterMs(val string) int64 {
 		return secs * 1000
 	}
 	return 0
+}
+
+func encodeOpenAIParts(parts []protocol.ContentPart) []map[string]any {
+	blocks := make([]map[string]any, 0, len(parts))
+	for _, p := range parts {
+		switch p.Type {
+		case "text":
+			blocks = append(blocks, map[string]any{"type": "input_text", "text": p.Text})
+		case "image":
+			if p.Data != "" {
+				mt := p.MediaType
+				if mt == "" {
+					mt = "image/png"
+				}
+				blocks = append(blocks, map[string]any{
+					"type":      "input_image",
+					"image_url": "data:" + mt + ";base64," + p.Data,
+				})
+			} else if p.URL != "" {
+				blocks = append(blocks, map[string]any{
+					"type":      "input_image",
+					"image_url": p.URL,
+				})
+			}
+		case "file":
+			if p.Data != "" {
+				mt := p.MediaType
+				if mt == "" {
+					mt = "application/pdf"
+				}
+				blocks = append(blocks, map[string]any{
+					"type":      "input_file",
+					"filename":  p.Filename,
+					"file_data": "data:" + mt + ";base64," + p.Data,
+				})
+			}
+		}
+	}
+	return blocks
 }

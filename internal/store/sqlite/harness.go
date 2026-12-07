@@ -265,6 +265,86 @@ func (s *Store) ListDueSchedules(ctx context.Context, nowMs int64) ([]core.TaskR
 	return out, rows.Err()
 }
 
+func (s *Store) ListRunningDetachedTasks(ctx context.Context) ([]core.TaskRecord, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, actor_id, kind, label, status, spec_json, result_json, logs, error, runs, max_runs, next_run_at, consecutive_errors, created_at, updated_at
+		 FROM actor_tasks
+		 WHERE kind IN ('bash', 'code') AND status = 'running'
+		 ORDER BY created_at ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []core.TaskRecord
+	for rows.Next() {
+		rec, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListUnfinishedActorIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM actors
+		WHERE status != 'archived' AND (
+			status = 'working'
+			OR EXISTS (SELECT 1 FROM actor_inputs i WHERE i.actor_id = actors.id AND i.status = 'pending')
+			OR EXISTS (SELECT 1 FROM actor_pending_calls p WHERE p.actor_id = actors.id)
+		)
+		ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkActorStopping(ctx context.Context, actorID string, createdAt int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO actor_stopping (actor_id, created_at) VALUES (?, ?)
+		 ON CONFLICT(actor_id) DO UPDATE SET created_at = excluded.created_at`,
+		actorID, createdAt,
+	)
+	return err
+}
+
+func (s *Store) ClearActorStopping(ctx context.Context, actorID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM actor_stopping WHERE actor_id = ?`, actorID)
+	return err
+}
+
+func (s *Store) ListStoppingActorIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT actor_id FROM actor_stopping ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // --- Compactions ---
 
 func (s *Store) CreateCompaction(ctx context.Context, c core.CompactionRecord) error {

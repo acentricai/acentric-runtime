@@ -122,14 +122,22 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	for _, m := range req.Messages {
 		switch m.Role {
 		case "user":
-			messages = append(messages, map[string]any{"role": "user", "content": m.Text})
+			if len(m.Parts) > 0 {
+				messages = append(messages, map[string]any{"role": "user", "content": encodeAnthropicParts(m.Parts)})
+			} else {
+				messages = append(messages, map[string]any{"role": "user", "content": m.Text})
+			}
 		case "tool":
+			var content any = m.Text
+			if len(m.Parts) > 0 {
+				content = encodeAnthropicParts(m.Parts)
+			}
 			messages = append(messages, map[string]any{
 				"role": "user",
 				"content": []map[string]any{{
 					"type":        "tool_result",
 					"tool_use_id": m.ToolCallID,
-					"content":     m.Text,
+					"content":     content,
 					"is_error":    m.IsError,
 				}},
 			})
@@ -383,4 +391,42 @@ func parseRetryAfterMs(val string) int64 {
 		return secs * 1000
 	}
 	return 0
+}
+
+func encodeAnthropicParts(parts []protocol.ContentPart) []map[string]any {
+	blocks := make([]map[string]any, 0, len(parts))
+	for _, p := range parts {
+		switch p.Type {
+		case "text":
+			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+		case "image":
+			if p.Data != "" {
+				blocks = append(blocks, map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": p.MediaType,
+						"data":       p.Data,
+					},
+				})
+			} else if p.URL != "" {
+				blocks = append(blocks, map[string]any{
+					"type":   "image",
+					"source": map[string]any{"type": "url", "url": p.URL},
+				})
+			}
+		case "file":
+			if p.Data != "" {
+				blocks = append(blocks, map[string]any{
+					"type": "document",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": p.MediaType,
+						"data":       p.Data,
+					},
+				})
+			}
+		}
+	}
+	return blocks
 }

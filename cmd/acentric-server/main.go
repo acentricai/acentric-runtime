@@ -42,10 +42,12 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
-	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
-		logger.Error("create data directory", "error", err)
+	dataLock, err := ops.AcquireDataLock(*dataDir)
+	if err != nil {
+		logger.Error("lock data directory", "error", err)
 		os.Exit(1)
 	}
+	defer dataLock.Release()
 
 	masterKey, err := loadOrCreateMasterKey(filepath.Join(*dataDir, "master.key"))
 	if err != nil {
@@ -95,7 +97,7 @@ func main() {
 	settingsSvc := core.NewSettingsService(store, sealer, os.Getenv, nil)
 	harnessSvc := core.NewHarness(
 		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
-		coderunner.NewNodeRunner(), mcp.NewClient(nil), search.NewClient(nil),
+		coderunner.NewNodeRunner(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: true}), search.NewClient(nil),
 		nil, core.HarnessOptions{},
 	)
 	machineHub := machine.NewHub()
@@ -146,6 +148,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if recovered, err := harnessSvc.RecoverAll(ctx); err != nil {
+		logger.Error("boot recovery failed", "error", err)
+	} else if recovered > 0 {
+		logger.Info("recovered unfinished actors on startup", "count", recovered)
+	}
+
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -165,6 +173,7 @@ func main() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
+		_ = harnessSvc.Close(shutdownCtx)
 	}()
 
 	logger.Info("acentric-server starting", "addr", *addr, "data_dir", *dataDir, "version", protocol.Version, "channel", protocol.Channel)

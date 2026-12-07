@@ -243,9 +243,10 @@ type AssistantView struct {
 
 // AssistantMessage stores a provider-native assistant turn verbatim for lossless replay.
 type AssistantMessage struct {
-	Role     string           `json:"role"`
-	Provider string           `json:"provider"`
-	API      string           `json:"api"`
-	Model    string           `json:"model"`
-	Content  []map[string]any `json:"content"`
+	Role              string           `json:"role"`
+	Provider          string           `json:"provider"`
+	API               string           `json:"api"`
+	Model             string           `json:"model"`
+	Content           []map[string]any `json:"content"`
+	PromptFingerprint string           `json:"promptFingerprint,omitempty"`
 }

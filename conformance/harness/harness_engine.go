@@ -222,6 +222,7 @@ type RecordedRequestSummary struct {
 type RecordedMessageSummary struct {
 	Role      string
 	Text      string
+	Parts     []protocol.ContentPart
 	Assistant *protocol.AssistantMessage
 }
 
@@ -237,7 +238,12 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 		}
 		msgs := make([]RecordedMessageSummary, 0, len(req.Messages))
 		for _, m := range req.Messages {
-			msgs = append(msgs, RecordedMessageSummary{Role: m.Role, Text: m.Text, Assistant: m.Assistant})
+			var partsCopy []protocol.ContentPart
+			if len(m.Parts) > 0 {
+				partsCopy = make([]protocol.ContentPart, len(m.Parts))
+				copy(partsCopy, m.Parts)
+			}
+			msgs = append(msgs, RecordedMessageSummary{Role: m.Role, Text: m.Text, Parts: partsCopy, Assistant: m.Assistant})
 		}
 		out = append(out, RecordedRequestSummary{
 			SystemPrompt: req.SystemPrompt,
