@@ -199,9 +199,33 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func (s *Store) CountAccountActors(_ context.Context, _ string) (int, error) {
-	// Populated from the actors table in Milestone 4.
-	return 0, nil
+func (s *Store) GetAccountByName(ctx context.Context, name string) (*core.AccountRecord, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, provider, name, credential, sealed_credential, base_url, signin_email, signin_signed_out, is_default, created_at
+		 FROM accounts WHERE name = ?`,
+		name,
+	)
+	return scanAccount(row)
+}
+
+func (s *Store) CountAccountActors(ctx context.Context, accountID string) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT accounts_json FROM actors WHERE status != 'archived'`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	count := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return 0, err
+		}
+		if strings.Contains(raw, `"`+accountID+`"`) {
+			count++
+		}
+	}
+	return count, rows.Err()
 }
 
 func scanAccount(row rowScanner) (*core.AccountRecord, error) {
