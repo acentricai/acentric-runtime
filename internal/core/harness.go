@@ -742,7 +742,9 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, pending []PendingToolCallRecord) {
 	for _, pc := range pending {
 		var res toolExecResult
-		if pc.RetrySafe {
+		if pc.ToolName == "code" && hasCodeMode(dep.Definition) {
+			res = h.recoverCodeCall(ctx, actor, agent, dep, code, pc)
+		} else if pc.RetrySafe {
 			res = h.executeSingleTool(ctx, actor, agent, dep, code, protocol.ToolCall{
 				ID:        pc.CallID,
 				Name:      pc.ToolName,
@@ -811,7 +813,7 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 	case "stop":
 		return h.toolStop(ctx, actor, call.Arguments)
 	case "code":
-		return h.toolCode(ctx, actor, agent, dep, code, call.Arguments)
+		return h.toolCode(ctx, actor, agent, dep, code, call.ID, call.Arguments)
 	case "bash":
 		return h.toolBash(ctx, actor, dep, call.Arguments)
 	case "web_search":
@@ -821,17 +823,20 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 	}
 }
 
-func (h *Harness) executeAgentBundleTool(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code, name string, args json.RawMessage) toolExecResult {
-	bctx := buildBundleContext(agent, actor)
-	host := h.bundleHostFor(actor)
-	outcome, err := h.executor.Call(ctx, BundleCallParams{
+// callBundleTool runs the agent's tool name in its bundle and returns the bundle's outcome as is.
+func (h *Harness) callBundleTool(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code, name string, args json.RawMessage) (protocol.CallOutcome, error) {
+	return h.executor.Call(ctx, BundleCallParams{
 		Key:            dep.Hash,
 		Code:           code,
 		AllowedSecrets: dep.Definition.Secrets,
 		Op:             protocol.BundleOp{Op: protocol.BundleOpToolExecute, Name: name, Args: args},
-		Context:        bctx,
-		Host:           host,
+		Context:        buildBundleContext(agent, actor),
+		Host:           h.bundleHostFor(actor),
 	})
+}
+
+func (h *Harness) executeAgentBundleTool(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code, name string, args json.RawMessage) toolExecResult {
+	outcome, err := h.callBundleTool(ctx, actor, agent, dep, code, name, args)
 	if err != nil {
 		return toolExecResult{text: err.Error(), isError: true}
 	}
@@ -1188,7 +1193,7 @@ func (h *Harness) toolStop(ctx context.Context, actor *ActorRecord, rawArgs json
 	return toolExecResult{text: fmt.Sprintf("no running task or subagent %q found", args.ID), isError: true}
 }
 
-func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, rawArgs json.RawMessage) toolExecResult {
+func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code, callID string, rawArgs json.RawMessage) toolExecResult {
 	if h.code == nil {
 		return toolExecResult{text: "code runner unavailable", isError: true}
 	}
@@ -1222,45 +1227,91 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *Agent
 	if args.Wait != nil {
 		waitDur = time.Duration(*args.Wait) * time.Second
 	}
-	timeoutDur := 60 * time.Second
-	if args.Timeout > 0 {
-		timeoutDur = time.Duration(args.Timeout) * time.Second
-	}
+	return h.runCodeTask(ctx, taskRec, codeScriptJob{
+		actor: actor, agent: agent, dep: dep, bundle: code,
+		key: taskID, callID: callID, script: args.Code, timeout: codeTimeoutOf(args.Timeout),
+	}, waitDur)
+}
 
-	host := &actorCodeHost{
-		h:      h,
-		actor:  actor,
-		agent:  agent,
-		dep:    dep,
-		bundle: code,
+func codeTimeoutOf(seconds int) time.Duration {
+	if seconds > 0 {
+		return time.Duration(seconds) * time.Second
 	}
-	return h.runWaitableTask(ctx, actor.ID, taskRec, waitDur, func(bgCtx context.Context) bgTaskOutcome {
-		runCtx, cancel := context.WithTimeout(bgCtx, timeoutDur)
-		defer cancel()
-		res, runErr := h.code.Run(runCtx, args.Code, host)
-		if runErr != nil {
-			return bgTaskOutcome{
-				status:  protocol.TaskFailed,
-				logs:    res.Logs,
-				errText: runErr.Error(),
-				text:    fmt.Sprintf("Script %s failed: %s", taskID, runErr.Error()),
-				isError: true,
-			}
+	return codeDefaultTimeout
+}
+
+// runCodeTask runs (or runs again, after a restart) the script of a `code` task as a waitable
+// task ([HAR-020]). Once the task has its end, the script's journal is let go.
+func (h *Harness) runCodeTask(turnCtx context.Context, taskRec TaskRecord, job codeScriptJob, waitDur time.Duration) toolExecResult {
+	return h.runWaitableTask(turnCtx, job.actor.ID, taskRec, waitDur, func(bgCtx context.Context) bgTaskOutcome {
+		e := h.runCodeScript(bgCtx, job)
+		if e.lost {
+			return bgTaskOutcome{status: protocol.TaskRunning}
 		}
-		out := string(res.Value)
-		if out == "" {
-			out = "undefined"
-		}
-		if res.Logs != "" {
-			out = fmt.Sprintf("[%s] %s\nLogs:\n%s", taskID, out, res.Logs)
-		}
-		return bgTaskOutcome{
-			status:     protocol.TaskDone,
-			resultJSON: res.Value,
-			logs:       res.Logs,
-			text:       out,
-		}
+		out := h.codeTaskOutcome(job.actor.ID, taskRec.ID, e)
+		out.onPersisted = func() { _ = h.store.EndCodeScript(context.Background(), job.actor.ID, job.key) }
+		return out
 	})
+}
+
+// resumeCodeTask runs again a `code` task whose script was running when the engine stopped: it is
+// replayed from its journal and goes on from where it was ([HAR-026]).
+func (h *Harness) resumeCodeTask(ctx context.Context, t TaskRecord, waitDur time.Duration) (toolExecResult, error) {
+	actor, agent, err := h.actors.loadActorAndAgent(ctx, t.ActorID)
+	if err != nil {
+		return toolExecResult{}, err
+	}
+	dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
+	if err != nil {
+		return toolExecResult{}, err
+	}
+	bundle, err := h.actors.loadDeploymentCode(ctx, dep)
+	if err != nil {
+		return toolExecResult{}, err
+	}
+	var spec struct {
+		Code    string `json:"code"`
+		Timeout int    `json:"timeout,omitempty"`
+	}
+	_ = json.Unmarshal(t.SpecJSON, &spec)
+	rec, err := h.store.GetCodeScript(ctx, t.ActorID, t.ID)
+	if err != nil {
+		return toolExecResult{}, err
+	}
+	return h.runCodeTask(ctx, t, codeScriptJob{
+		actor: actor, agent: agent, dep: dep, bundle: bundle,
+		key: t.ID, callID: rec.CallID, script: spec.Code, timeout: codeTimeoutOf(spec.Timeout),
+	}, waitDur), nil
+}
+
+// recoverCodeCall answers a `code` call that was owed when the engine stopped: its script is
+// continued where it was, or, when it had ended, its end is given; a script that never started is
+// started now.
+func (h *Harness) recoverCodeCall(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, pc PendingToolCallRecord) toolExecResult {
+	rec, err := h.store.FindCodeScriptByCall(ctx, actor.ID, pc.CallID)
+	if err != nil {
+		// Nothing of it ran: the script is stored before it first runs.
+		return h.toolCode(ctx, actor, agent, dep, code, pc.CallID, pc.ArgsJSON)
+	}
+	task, err := h.store.GetTask(ctx, actor.ID, rec.Key)
+	if err != nil {
+		return toolExecResult{text: fmt.Sprintf("The script of call %s is gone: %v", pc.CallID, err), isError: true}
+	}
+	if task.Status == protocol.TaskRunning {
+		res, err := h.resumeCodeTask(ctx, *task, h.opts.DefaultTaskWait)
+		if err == nil {
+			return res
+		}
+		return toolExecResult{text: fmt.Sprintf("The script %s could not be continued after the engine restarted: %v", task.ID, err), isError: true}
+	}
+	text := task.Logs
+	if len(task.ResultJSON) > 0 {
+		text = strings.TrimSpace(string(task.ResultJSON) + "\n" + task.Logs)
+	}
+	if text == "" {
+		text = "(nothing returned)"
+	}
+	return toolExecResult{text: fmt.Sprintf("[%s %s]\n%s", task.ID, task.Status, text), isError: task.Status == protocol.TaskFailed}
 }
 
 func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, rawArgs json.RawMessage) toolExecResult {
@@ -1548,20 +1599,33 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			return
 		}
 		bundle, _ := h.actors.loadDeploymentCode(ctx, dep)
-		host := &actorCodeHost{h: h, actor: actor, agent: agent, dep: dep, bundle: bundle}
-
-		res, runErr := h.code.Run(ctx, spec.Code, host)
-		task.Logs = res.Logs
+		// One run of a scheduled script is journaled as "<task>/r<run>": a run cut off by a restart
+		// is still due, and is replayed when it fires again ([HAR-026]).
+		key := fmt.Sprintf("%s/r%d", task.ID, task.Runs)
+		e := h.runCodeScript(ctx, codeScriptJob{
+			actor: actor, agent: agent, dep: dep, bundle: bundle,
+			key: key, script: spec.Code, timeout: codeDefaultTimeout,
+		})
+		if e.lost {
+			return
+		}
+		defer func() { _ = h.store.DeleteCodeScript(context.Background(), actor.ID, key) }()
+		value, logs := e.kept()
+		task.Logs = logs
 		task.UpdatedAt = now.UnixMilli()
 
-		if runErr != nil {
+		if !e.end.OK || e.diverged != "" {
+			msg := strings.Join(append(e.failure(), e.notes...), "\n")
+			if e.diverged != "" {
+				msg = "the script could not be continued after the engine restarted: " + e.diverged
+			}
 			task.ConsecutiveErrors++
-			task.Error = runErr.Error()
+			task.Error = msg
 			if !isCron || task.ConsecutiveErrors >= 3 {
 				task.Status = protocol.TaskFailed
 				task.NextRunAt = nil
 				_ = h.store.UpdateTask(ctx, task)
-				_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s failed after %d error(s): %s", task.ID, task.ConsecutiveErrors, runErr.Error()))
+				_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s failed after %d error(s): %s", task.ID, task.ConsecutiveErrors, msg))
 				h.Wake(task.ActorID)
 				return
 			}
@@ -1570,6 +1634,11 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			_ = h.store.UpdateTask(ctx, task)
 			return
 		}
+		res := struct {
+			Value   json.RawMessage
+			HasVal  bool
+			IsFalsy bool
+		}{Value: value, HasVal: value != nil, IsFalsy: value == nil || string(value) == "null" || string(value) == "false"}
 
 		// Successful run resets consecutive error counter.
 		task.ConsecutiveErrors = 0
@@ -2417,22 +2486,6 @@ func (c *actorCodeHost) StoreList(ctx context.Context) ([]string, error) {
 		keys = append(keys, it.Key)
 	}
 	return keys, nil
-}
-
-func (c *actorCodeHost) ResultOf(ctx context.Context, taskID string) (json.RawMessage, error) {
-	rec, err := c.h.store.GetTask(ctx, c.actor.ID, taskID)
-	if err != nil {
-		return nil, err
-	}
-	return rec.ResultJSON, nil
-}
-
-func (c *actorCodeHost) LogsOf(ctx context.Context, taskID string) (string, error) {
-	rec, err := c.h.store.GetTask(ctx, c.actor.ID, taskID)
-	if err != nil {
-		return "", err
-	}
-	return rec.Logs, nil
 }
 
 func (c *actorCodeHost) unsealHeaders(sealed []byte) map[string]string {

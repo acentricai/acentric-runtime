@@ -37,6 +37,8 @@ type bgTaskOutcome struct {
 	text       string
 	isError    bool
 	parts      []protocol.ContentPart
+	// onPersisted runs once the task's end is stored (or it was stopped).
+	onPersisted func()
 }
 
 func bgTaskKey(actorID, taskID string) string {
@@ -74,6 +76,18 @@ func (h *Harness) RecoverAll(ctx context.Context) (int, error) {
 		if live {
 			continue
 		}
+		// A `code` task whose script is stored is replayed and goes on in the background
+		// ([HAR-026]); one whose turn still owes its call is continued by that turn instead.
+		if t.Kind == protocol.TaskCode {
+			if rec, err := h.store.GetCodeScript(ctx, t.ActorID, t.ID); err == nil {
+				if rec.CallID != "" && h.owesCall(ctx, t.ActorID, rec.CallID) {
+					continue
+				}
+				if _, err := h.resumeCodeTask(ctx, t, 0); err == nil {
+					continue
+				}
+			}
+		}
 		t.Status = protocol.TaskLost
 		t.Error = "task lost during engine restart"
 		t.UpdatedAt = nowMs
@@ -90,6 +104,20 @@ func (h *Harness) RecoverAll(ctx context.Context) (int, error) {
 		h.wakeInternal(actorID, true)
 	}
 	return len(unfinished), nil
+}
+
+// owesCall reports whether actorID's turn still owes the tool call callID.
+func (h *Harness) owesCall(ctx context.Context, actorID, callID string) bool {
+	pending, err := h.store.ListPendingToolCalls(ctx, actorID)
+	if err != nil {
+		return false
+	}
+	for _, pc := range pending {
+		if pc.CallID == callID {
+			return true
+		}
+	}
+	return false
 }
 
 // Close prevents new turns from starting, waits up to ctx deadline for in-flight turns
@@ -238,6 +266,9 @@ func (h *Harness) runWaitableTask(
 			return
 		}
 		if handle.stopped.Load() {
+			if outcome.onPersisted != nil {
+				outcome.onPersisted()
+			}
 			stateMu.Lock()
 			finalOutcome = outcome
 			finished = true
@@ -253,6 +284,9 @@ func (h *Harness) runWaitableTask(
 		taskRec.Error = outcome.errText
 		taskRec.UpdatedAt = h.now().UnixMilli()
 		_ = h.store.UpdateTask(context.Background(), taskRec)
+		if outcome.onPersisted != nil {
+			outcome.onPersisted()
+		}
 
 		stateMu.Lock()
 		finalOutcome = outcome

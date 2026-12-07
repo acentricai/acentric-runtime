@@ -18,7 +18,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
-	"github.com/acentricai/acentric-runtime/internal/executor/coderunner"
+	"github.com/acentricai/acentric-runtime/internal/executor/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/executor/workerd"
 	"github.com/acentricai/acentric-runtime/internal/machine"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
@@ -275,7 +275,7 @@ func runServe(logger *slog.Logger, args []string) {
 	settingsSvc := core.NewSettingsService(store, sealer, os.Getenv, nil)
 	harnessSvc := core.NewHarness(
 		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
-		coderunner.NewNodeRunner(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: true}), search.NewClient(nil),
+		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: true}), search.NewClient(nil),
 		nil, core.HarnessOptions{},
 	)
 	machineHub := machine.NewHub()

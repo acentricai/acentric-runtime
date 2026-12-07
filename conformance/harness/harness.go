@@ -22,8 +22,8 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
-	"github.com/acentricai/acentric-runtime/internal/executor/coderunner"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
+	"github.com/acentricai/acentric-runtime/internal/executor/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/machine"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/ops"
@@ -305,7 +305,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	mcpClient := mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: opts.BlockPrivateMCP})
 	harnessSvc := core.NewHarness(
 		store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, actorSvc, settingsSvc,
-		coderunner.NewNodeRunner(), mcpClient, rt.searchClient,
+		quickjs.New(), mcpClient, rt.searchClient,
 		rt.Now, core.HarnessOptions{
 			MaxRetries:         3,
 			InitialBackoff:     5 * time.Millisecond,
