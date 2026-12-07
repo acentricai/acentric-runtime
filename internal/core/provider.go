@@ -50,6 +50,7 @@ type GenerateRequest struct {
 	Credential   protocol.Secret
 	BaseURL      string
 	Model        string
+	SessionID    string
 	SystemPrompt string
 	Messages     []ConversationMessage
 	Tools        []ToolSpec
@@ -96,6 +97,25 @@ type ModelProvider interface {
 	Read(msg protocol.AssistantMessage) protocol.AssistantView
 	Encode(view protocol.AssistantView, model string) protocol.AssistantMessage
 	WithoutReasoning(msg protocol.AssistantMessage) protocol.AssistantMessage
+}
+
+// SignInReauthProvider is optionally implemented by sign_in providers that reuse
+// existing account state (e.g. ChatGPT client_id/subject or Claude home dir) on re-auth.
+type SignInReauthProvider interface {
+	StartSignInAgain(ctx context.Context, existingCredential []byte) (PendingSignInData, error)
+}
+
+// CredentialRenewer is optionally implemented by sign_in providers whose access_token
+// credentials expire and must be refreshed transparently before model calls.
+type CredentialRenewer interface {
+	RenewAccount(ctx context.Context, credential []byte) (SignInCredential, error)
+}
+
+// AccessTokenEnvelope is the canonical JSON payload sealed for CredentialAccessToken accounts.
+type AccessTokenEnvelope struct {
+	AccessToken string          `json:"accessToken"`
+	ExpiresAt   int64           `json:"expiresAt,omitempty"`
+	Session     json.RawMessage `json:"session,omitempty"`
 }
 
 // ProviderRegistry stores enabled ModelProviders indexed by provider ID.
@@ -443,9 +463,10 @@ func (s *AccountService) StartSignIn(ctx context.Context, principal protocol.Pri
 	s.cleanupExpiredSignIns(ctx)
 
 	var (
-		providerID string
-		name       string
-		accountID  *string
+		providerID   string
+		name         string
+		accountID    *string
+		existingCred []byte
 	)
 	if req.Account != "" {
 		if req.Provider != "" || req.Name != "" {
@@ -459,6 +480,9 @@ func (s *AccountService) StartSignIn(ctx context.Context, principal protocol.Pri
 		name = existing.Name
 		aid := existing.ID
 		accountID = &aid
+		if raw, err := s.sealer.Open(existing.SealedCredential); err == nil {
+			existingCred = raw
+		}
 	} else {
 		providerID = req.Provider
 		name = strings.TrimSpace(req.Name)
@@ -476,7 +500,17 @@ func (s *AccountService) StartSignIn(ctx context.Context, principal protocol.Pri
 		return protocol.SignIn{}, fmt.Errorf("%w: provider %q does not use sign_in auth", ErrInvalidRequest, providerID)
 	}
 
-	started, err := prov.StartSignIn(ctx)
+	var started PendingSignInData
+	var err error
+	if accountID != nil && len(existingCred) > 0 {
+		if reauth, ok := prov.(SignInReauthProvider); ok {
+			started, err = reauth.StartSignInAgain(ctx, existingCred)
+		} else {
+			started, err = prov.StartSignIn(ctx)
+		}
+	} else {
+		started, err = prov.StartSignIn(ctx)
+	}
 	if err != nil {
 		return protocol.SignIn{}, mapProviderError(err)
 	}

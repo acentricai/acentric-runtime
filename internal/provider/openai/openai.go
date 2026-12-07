@@ -14,12 +14,73 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
 
 const (
 	defaultBaseURL = "https://api.openai.com"
 	apiFormat      = "openai-responses"
+	webSearchPrice = 0.01
 )
+
+// CatalogModels returns OpenAI's canonical model catalog (shared with the ChatGPT plan provider).
+func CatalogModels() []protocol.ProviderModel {
+	return []protocol.ProviderModel{
+		{
+			ID: "gpt-6.2-astra", Name: "GPT-6.2 Astra",
+			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 8, OutputCostPer1M: 40,
+		},
+		{
+			ID: "gpt-6.2-sol", Name: "GPT-6.2 Sol",
+			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 2, OutputCostPer1M: 10,
+		},
+		{
+			ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra",
+			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 1, OutputCostPer1M: 5,
+		},
+		{
+			ID: "gpt-6-luna", Name: "GPT-6 Luna",
+			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
+			Input: []string{"text", "image", "file"}, InputCostPer1M: 0.1, OutputCostPer1M: 0.5,
+		},
+	}
+}
+
+func longContextPricing(base, high pricing.ModelCost) *pricing.ModelPricing {
+	return &pricing.ModelPricing{
+		Base: base,
+		Tiers: []pricing.Tier{
+			{AboveInputTokens: 272_000, Cost: high},
+		},
+	}
+}
+
+// CatalogPricing maps OpenAI model IDs to their tiered pricing schedules.
+func CatalogPricing() map[string]*pricing.ModelPricing {
+	return modelPricing
+}
+
+var modelPricing = map[string]*pricing.ModelPricing{
+	"gpt-6.2-astra": longContextPricing(
+		pricing.ModelCost{Input: 8, Output: 40, CacheRead: pricing.FloatPtr(0.4), CacheWrite: pricing.FloatPtr(10)},
+		pricing.ModelCost{Input: 16, Output: 60, CacheRead: pricing.FloatPtr(0.8), CacheWrite: pricing.FloatPtr(20)},
+	),
+	"gpt-6.2-sol": longContextPricing(
+		pricing.ModelCost{Input: 2, Output: 10, CacheRead: pricing.FloatPtr(0.1), CacheWrite: pricing.FloatPtr(2.5)},
+		pricing.ModelCost{Input: 4, Output: 15, CacheRead: pricing.FloatPtr(0.2), CacheWrite: pricing.FloatPtr(5)},
+	),
+	"gpt-6.1-terra": longContextPricing(
+		pricing.ModelCost{Input: 1, Output: 5, CacheRead: pricing.FloatPtr(0.05), CacheWrite: pricing.FloatPtr(1.25)},
+		pricing.ModelCost{Input: 2, Output: 7.5, CacheRead: pricing.FloatPtr(0.1), CacheWrite: pricing.FloatPtr(2.5)},
+	),
+	"gpt-6-luna": longContextPricing(
+		pricing.ModelCost{Input: 0.1, Output: 0.5, CacheRead: pricing.FloatPtr(0.01), CacheWrite: pricing.FloatPtr(0.125)},
+		pricing.ModelCost{Input: 0.2, Output: 0.75, CacheRead: pricing.FloatPtr(0.02), CacheWrite: pricing.FloatPtr(0.25)},
+	),
+}
 
 // Provider implements core.ModelProvider for the OpenAI Responses API.
 type Provider struct {
@@ -36,23 +97,7 @@ func New(httpClient *http.Client) *Provider {
 	}
 	return &Provider{
 		httpClient: httpClient,
-		models: []protocol.ProviderModel{
-			{
-				ID: "gpt-5.4", Name: "GPT-5.4",
-				ContextWindow: 256_000, MaxOutputTokens: 64_000,
-				Input: []string{"text", "image", "file"}, InputCostPer1M: 2.5, OutputCostPer1M: 10.0,
-			},
-			{
-				ID: "gpt-5.4-mini", Name: "GPT-5.4 Mini",
-				ContextWindow: 256_000, MaxOutputTokens: 32_768,
-				Input: []string{"text", "image", "file"}, InputCostPer1M: 0.4, OutputCostPer1M: 1.6,
-			},
-			{
-				ID: "o3", Name: "o3",
-				ContextWindow: 200_000, MaxOutputTokens: 100_000,
-				Input: []string{"text", "image"}, InputCostPer1M: 2.0, OutputCostPer1M: 8.0,
-			},
-		},
+		models:     CatalogModels(),
 	}
 }
 
@@ -68,7 +113,7 @@ func (p *Provider) Spec() protocol.Provider {
 			Files:      true,
 			Compaction: protocol.CompactionAll,
 		},
-		DefaultModel: "gpt-5.4",
+		DefaultModel: "gpt-6.2-sol",
 		Models:       p.models,
 	}
 }
@@ -202,9 +247,10 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	}
 
 	var parsed struct {
-		Model  string           `json:"model"`
-		Output []map[string]any `json:"output"`
-		Usage  struct {
+		Model       string           `json:"model"`
+		ServiceTier string           `json:"service_tier"`
+		Output      []map[string]any `json:"output"`
+		Usage       struct {
 			InputTokens        int `json:"input_tokens"`
 			OutputTokens       int `json:"output_tokens"`
 			InputTokensDetails struct {
@@ -241,7 +287,13 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Reasoning:   parsed.Usage.OutputTokensDetails.ReasoningTokens,
 		WebSearches: webSearches,
 		DurationMs:  time.Since(start).Milliseconds(),
-		Cost:        p.estimateCost(model, parsed.Usage.InputTokens, parsed.Usage.OutputTokens),
+	}
+	if mult, ok := openAIServiceTierMultiplier(parsed.ServiceTier); ok {
+		usage.Cost = pricing.Estimate(usage, modelPricing[model], pricing.Options{
+			Multiplier:      mult,
+			WebSearchUSD:    webSearchPrice,
+			HasWebSearchFee: true,
+		})
 	}
 
 	return core.GenerateResult{
@@ -345,14 +397,15 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	return msg
 }
 
-func (p *Provider) estimateCost(model string, totalIn, out int) *protocol.Cost {
-	for _, m := range p.models {
-		if m.ID == model && (m.InputCostPer1M > 0 || m.OutputCostPer1M > 0) {
-			usd := (float64(totalIn)*m.InputCostPer1M + float64(out)*m.OutputCostPer1M) / 1_000_000
-			return &protocol.Cost{USD: usd, Source: protocol.CostEstimated}
-		}
+func openAIServiceTierMultiplier(tier string) (float64, bool) {
+	switch tier {
+	case "", "default":
+		return 1.0, true
+	case "flex":
+		return 0.5, true
+	default:
+		return 0, false
 	}
-	return nil
 }
 
 func mapReasoningEffort(r protocol.Reasoning) string {
@@ -361,8 +414,12 @@ func mapReasoningEffort(r protocol.Reasoning) string {
 		return "low"
 	case protocol.ReasoningMedium:
 		return "medium"
-	case protocol.ReasoningHigh, protocol.ReasoningXHigh, protocol.ReasoningMax:
+	case protocol.ReasoningHigh:
 		return "high"
+	case protocol.ReasoningXHigh:
+		return "xhigh"
+	case protocol.ReasoningMax:
+		return "max"
 	default:
 		return ""
 	}

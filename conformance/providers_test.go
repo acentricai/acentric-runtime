@@ -329,7 +329,7 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"model": "claude-sonnet-4-6",
+			"model": "claude-sonnet-5-5",
 			"content": [
 				{"type": "thinking", "thinking": "Let me inspect the order."},
 				{"type": "text", "text": "Checking order #42."},
@@ -355,7 +355,7 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 		Provider:  "anthropic",
 		APIKey:    "anth-secret",
 		BaseURL:   anthServer.URL,
-		Model:     "claude-sonnet-4-6",
+		Model:     "claude-sonnet-5-5",
 		Reasoning: protocol.ReasoningHigh,
 		WebSearch: true,
 		Messages:  []harness.TurnMessage{{Role: "user", Text: "Find order 42"}},
@@ -389,7 +389,7 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 	}
 
 	// 2. Cross-provider projection: project Anthropic turn -> OpenAI wire format!
-	projectedForOpenAI := rt.ProviderEncode(t, "openai", view, "gpt-5.4")
+	projectedForOpenAI := rt.ProviderEncode(t, "openai", view, "gpt-6.2-sol")
 	oaiReadBack := rt.ProviderRead(t, "openai", projectedForOpenAI)
 	if oaiReadBack.Reasoning != "" || oaiReadBack.Text != "Checking order #42." || len(oaiReadBack.ToolCalls) != 1 || oaiReadBack.ToolCalls[0].ID != "tu_1" {
 		t.Fatalf("cross-provider projection anthropic->openai lost fields or kept reasoning: %+v", oaiReadBack)
@@ -408,12 +408,12 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 		}
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if rMap, ok := req["reasoning"].(map[string]any); !ok || rMap["effort"] != "high" {
-			t.Errorf("expected reasoning.effort=high for xhigh on openai, got %#v", req["reasoning"])
+		if rMap, ok := req["reasoning"].(map[string]any); !ok || rMap["effort"] != "xhigh" {
+			t.Errorf("expected reasoning.effort=xhigh for xhigh on openai, got %#v", req["reasoning"])
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"model": "gpt-5.4",
+			"model": "gpt-6.2-sol",
 			"output": [
 				{"type": "reasoning", "summary": [{"type": "summary_text", "text": "Reasoning on oai."}]},
 				{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Order #42 shipped."}]},
@@ -433,7 +433,7 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 		Provider:  "openai",
 		APIKey:    "oai-secret",
 		BaseURL:   oaiServer.URL,
-		Model:     "gpt-5.4",
+		Model:     "gpt-6.2-sol",
 		Reasoning: protocol.ReasoningXHigh,
 		WebSearch: true,
 		Messages: []harness.TurnMessage{

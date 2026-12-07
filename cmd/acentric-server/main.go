@@ -25,6 +25,9 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
+	"github.com/acentricai/acentric-runtime/internal/provider/claude"
+	"github.com/acentricai/acentric-runtime/internal/provider/fireworks"
 	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 	"github.com/acentricai/acentric-runtime/internal/provider/search"
@@ -38,9 +41,30 @@ func main() {
 	publicURL := flag.String("public-url", "http://127.0.0.1:8080", "Public server URL used for sandbox provisioning")
 	downloadsDir := flag.String("downloads-dir", "", "Optional directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
 	releaseFeedURL := flag.String("release-feed", "", "Optional JSON release feed URL for /v1/updates")
+	defaultBackend := os.Getenv("ACENTRIC_STORAGE_BACKEND")
+	if defaultBackend == "" {
+		defaultBackend = string(core.StorageSQLite)
+	}
+	storageBackend := flag.String("storage-backend", defaultBackend, "Storage backend mode (sqlite; subscription providers require single-node sqlite)")
+	enableChatGPT := flag.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
+	enableClaude := flag.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
+	claudeSDKDir := flag.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	if err := core.ValidateSubscriptionConfig(core.SubscriptionConfig{
+		StorageBackend: core.StorageBackend(*storageBackend),
+		EnableChatGPT:  *enableChatGPT,
+		EnableClaude:   *enableClaude,
+	}); err != nil {
+		logger.Error("invalid subscription provider configuration", "error", err)
+		os.Exit(1)
+	}
+	if core.StorageBackend(*storageBackend) != core.StorageSQLite {
+		logger.Error("unsupported storage backend", "backend", *storageBackend)
+		os.Exit(1)
+	}
 
 	dataLock, err := ops.AcquireDataLock(*dataDir)
 	if err != nil {
@@ -73,10 +97,28 @@ func main() {
 		os.Exit(1)
 	}
 
-	registry := core.NewProviderRegistry(
+	providers := []core.ModelProvider{
 		anthropic.New(nil),
 		openai.New(nil),
-	)
+		fireworks.New(nil),
+	}
+	if *enableChatGPT {
+		providers = append(providers, chatgpt.New(chatgpt.Options{}))
+		logger.Info("subscription provider enabled", "provider", "chatgpt")
+	}
+	if *enableClaude {
+		claudeProv, err := claude.Bootstrap(context.Background(), claude.BootstrapOptions{
+			DataDir:        *dataDir,
+			SDKDirOverride: *claudeSDKDir,
+		})
+		if err != nil {
+			logger.Error("bootstrap claude plan provider", "error", err)
+			os.Exit(1)
+		}
+		providers = append(providers, claudeProv)
+		logger.Info("subscription provider enabled", "provider", "claude", "sdk_version", claude.SDKVersion)
+	}
+	registry := core.NewProviderRegistry(providers...)
 	accountSvc := core.NewAccountService(store, sealer, registry, store, nil)
 
 	blobStore, err := blob.OpenFS(filepath.Join(*dataDir, "blobs"))
