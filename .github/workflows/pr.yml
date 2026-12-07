@@ -33,22 +33,22 @@ jobs:
         run: |
           go run ./tools/ci pr-gate \
             --base="origin/${{ github.base_ref }}" \
-            --report-out=/tmp/pr-report.md
+            --report-out=.pr-report.md
 
       - name: Publish PR Spec & Impact Report
-        if: always() && hashFiles('/tmp/pr-report.md') != ''
+        if: always() && hashFiles('.pr-report.md') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          cat /tmp/pr-report.md >> "$GITHUB_STEP_SUMMARY"
+          cat .pr-report.md >> "$GITHUB_STEP_SUMMARY"
           EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
             --jq '.[] | select(.body | contains("<!-- acentric-pr-report -->")) | .id' \
             | head -n 1 || true)
           if [ -n "${EXISTING_ID}" ]; then
             gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" \
-              -F body=@/tmp/pr-report.md >/dev/null
+              -F body=@.pr-report.md >/dev/null
           else
-            gh pr comment "${PR_NUMBER}" --body-file /tmp/pr-report.md >/dev/null
+            gh pr comment "${PR_NUMBER}" --body-file .pr-report.md >/dev/null
           fi
