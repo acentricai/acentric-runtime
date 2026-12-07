@@ -832,3 +832,48 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		t.Fatalf("delete sandbox account: %d", resp.StatusCode)
 	}
 }
+
+// A sandbox's daemon may enrol and connect while the engine is still making the sandbox: neither
+// what the daemon wrote of its machine, nor what the engine wrote once the provider answered, is
+// lost, and the sandbox stops and starts as any other.
+func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
+	harness.Spec(t, "MACH-011")
+
+	rt := harness.Start(t)
+	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
+	rt.EnableAutoSandboxDaemonsConnectedAtCreate(t)
+
+	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
+		Provider: "fake-cloud", Name: "early-cloud", APIKey: "sb-valid-key",
+	}, "", nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected the sandbox account to be added, got %d", resp.StatusCode)
+	}
+	if base := rt.WaitSandboxTemplate(t, "early-cloud", "base"); base.Status != "ready" {
+		t.Fatalf("expected the base template to be built, got %+v", base)
+	}
+
+	var sb protocol.Machine
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Account: "early-cloud", Name: "sb-early", Size: protocol.SandboxSizeSpec{Preset: "small"}, Wait: 10,
+	}, "", &sb)
+	if resp.StatusCode != http.StatusCreated || !sb.Enrolled || !sb.Online || sb.Sandbox == nil || sb.Sandbox.State != protocol.SandboxRunning {
+		t.Fatalf("expected an enrolled, online, running sandbox, got %d %+v", resp.StatusCode, sb)
+	}
+	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/machines/sb-early", nil, "", &sb)
+	if resp.StatusCode != http.StatusOK || !sb.Enrolled || sb.Sandbox == nil || sb.Sandbox.State != protocol.SandboxRunning {
+		t.Fatalf("expected the sandbox kept as enrolled and running, got %d %+v", resp.StatusCode, sb)
+	}
+
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/sb-early/stop", nil, "", &sb)
+	if resp.StatusCode != http.StatusOK || sb.Online || sb.Sandbox.State != protocol.SandboxStopped {
+		t.Fatalf("expected a stopped, offline sandbox, got %d %+v", resp.StatusCode, sb)
+	}
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/sb-early/start", protocol.StartSandboxRequest{Wait: 10}, "", &sb)
+	if resp.StatusCode != http.StatusOK || sb.Sandbox.State != protocol.SandboxRunning {
+		t.Fatalf("expected the sandbox started again, got %d %+v", resp.StatusCode, sb)
+	}
+	if _, stops, _ := rt.FakeSandboxStats(); stops != 1 {
+		t.Fatalf("expected the provider to be asked to stop it once, got %d", stops)
+	}
+}

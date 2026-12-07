@@ -179,6 +179,19 @@ func (r *Runtime) FakeSandboxStats() (starts, stops, deletes int) {
 // its persisted Ed25519 identity directory (simulating real cloud sandbox sleep/wake!).
 func (r *Runtime) EnableAutoSandboxDaemons(t *testing.T) {
 	t.Helper()
+	r.enableAutoSandboxDaemons(t, false)
+}
+
+// EnableAutoSandboxDaemonsConnectedAtCreate is EnableAutoSandboxDaemons, with each new sandbox's
+// daemon enrolled and connected before the provider answers its create: what the daemon writes of
+// its machine is written while the engine is still making it.
+func (r *Runtime) EnableAutoSandboxDaemonsConnectedAtCreate(t *testing.T) {
+	t.Helper()
+	r.enableAutoSandboxDaemons(t, true)
+}
+
+func (r *Runtime) enableAutoSandboxDaemons(t *testing.T, atCreate bool) {
+	t.Helper()
 	bin := MachineBinaryPath(t)
 
 	type sbEntry struct {
@@ -199,7 +212,7 @@ func (r *Runtime) EnableAutoSandboxDaemons(t *testing.T) {
 		}
 	})
 
-	startFrom := func(e *sbEntry, prov *daemon.Provision) {
+	startFrom := func(e *sbEntry, prov *daemon.Provision) *daemon.Daemon {
 		ctx, cancel := context.WithCancel(context.Background())
 		d, err := daemon.Start(ctx, daemon.Options{
 			StateDir:   e.stateDir,
@@ -208,11 +221,12 @@ func (r *Runtime) EnableAutoSandboxDaemons(t *testing.T) {
 		})
 		if err != nil {
 			cancel()
-			return
+			return nil
 		}
 		mu.Lock()
 		e.ld = &LoopbackDaemon{StateDir: e.stateDir, d: d, cancel: cancel}
 		mu.Unlock()
+		return d
 	}
 
 	r.fakeSandbox.SetHooks(
@@ -232,7 +246,15 @@ func (r *Runtime) EnableAutoSandboxDaemons(t *testing.T) {
 				MachineID: params.Provision.MachineID,
 				Token:     params.Provision.Token,
 			}
-			go startFrom(e, prov)
+			if !atCreate {
+				go startFrom(e, prov)
+				return
+			}
+			if d := startFrom(e, prov); d != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = d.WaitConnected(ctx)
+				cancel()
+			}
 		},
 		func(provID string) {
 			mu.Lock()
@@ -241,7 +263,7 @@ func (r *Runtime) EnableAutoSandboxDaemons(t *testing.T) {
 			if e == nil {
 				return
 			}
-			go startFrom(e, nil)
+			go func() { _ = startFrom(e, nil) }()
 		},
 		func(provID string) {
 			mu.Lock()
