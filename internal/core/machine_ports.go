@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
@@ -47,7 +48,10 @@ type MachineTransport interface {
 	WriteFile(ctx context.Context, machineID, path string, from int64, data []byte) (int64, error)
 	Upgrade(ctx context.Context, machineID, targetVersion, downloadURL, sha256Hex string) (newVersion string, err error)
 	Disconnect(machineID string)
-	WaitOnline(ctx context.Context, machineID string) error
+	// OnlineSince is when the machine's current connection was made, false when it has none.
+	OnlineSince(machineID string) (time.Time, bool)
+	// WaitOnline waits for a connection made at since or later (any, for the zero time).
+	WaitOnline(ctx context.Context, machineID string, since time.Time) error
 }
 
 // SandboxProvisionPayload carries the one-time enrollment details passed into a new sandbox.
@@ -111,6 +115,12 @@ type SandboxProvider interface {
 	Delete(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) error
 	BuildTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, name string, src protocol.SandboxTemplateSource) (providerTemplateID string, output string, err error)
 	DeleteTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerTemplateID string) error
+}
+
+// SandboxLister is implemented by SandboxProviders that can list the sandboxes of an account by
+// a label the engine gave them: what a build or a create that was never answered left there.
+type SandboxLister interface {
+	List(ctx context.Context, apiKey protocol.Secret, config map[string]string, label, value string) ([]ProviderSandbox, error)
 }
 
 // SandboxProviderRegistry holds enabled SandboxProviders indexed by ID.

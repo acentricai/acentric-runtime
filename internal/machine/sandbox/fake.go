@@ -14,6 +14,7 @@ import (
 type FakeProvider struct {
 	mu          sync.Mutex
 	sandboxes   map[string]protocol.SandboxState
+	labels      map[string]map[string]string
 	templates   map[string]bool
 	startCalls  int
 	stopCalls   int
@@ -23,11 +24,15 @@ type FakeProvider struct {
 	onStop      func(providerSandboxID string)
 }
 
-var _ core.SandboxProvider = (*FakeProvider)(nil)
+var (
+	_ core.SandboxProvider = (*FakeProvider)(nil)
+	_ core.SandboxLister   = (*FakeProvider)(nil)
+)
 
 func NewFakeProvider() *FakeProvider {
 	return &FakeProvider{
 		sandboxes: make(map[string]protocol.SandboxState),
+		labels:    make(map[string]map[string]string),
 		templates: make(map[string]bool),
 	}
 }
@@ -75,6 +80,7 @@ func (f *FakeProvider) Create(_ context.Context, params core.SandboxCreateParams
 	f.mu.Lock()
 	id := "psb_" + params.MachineID
 	f.sandboxes[id] = protocol.SandboxRunning
+	f.labels[id] = params.Labels
 	hook := f.onProvision
 	f.mu.Unlock()
 	if hook != nil {
@@ -126,7 +132,21 @@ func (f *FakeProvider) Delete(_ context.Context, _ protocol.Secret, _ map[string
 	defer f.mu.Unlock()
 	f.deleteCalls++
 	delete(f.sandboxes, id)
+	delete(f.labels, id)
 	return nil
+}
+
+// List is the sandboxes it has with a label.
+func (f *FakeProvider) List(_ context.Context, _ protocol.Secret, _ map[string]string, label, value string) ([]core.ProviderSandbox, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var found []core.ProviderSandbox
+	for id, st := range f.sandboxes {
+		if f.labels[id][label] == value {
+			found = append(found, core.ProviderSandbox{ID: id, State: st, Labels: f.labels[id]})
+		}
+	}
+	return found, nil
 }
 
 func (f *FakeProvider) BuildTemplate(_ context.Context, _ protocol.Secret, _ map[string]string, name string, src protocol.SandboxTemplateSource) (string, string, error) {

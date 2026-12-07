@@ -711,7 +711,11 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		t.Fatalf("unexpected sandbox account: %d %+v", resp.StatusCode, sbAcc)
 	}
 
-	// [MACH-010] Verify base template was auto-built and create a custom script template (202 Accepted).
+	// [MACH-010] The base template is built in the background, and a custom script template is
+	// answered while it builds (202 Accepted).
+	if base := rt.WaitSandboxTemplate(t, "acme-cloud", "base"); base.Status != "ready" || !base.Base {
+		t.Fatalf("expected the base template to be built, got %+v", base)
+	}
 	var tplList protocol.SandboxTemplateListResponse
 	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-accounts/acme-cloud/templates", nil, "", &tplList)
 	if resp.StatusCode != http.StatusOK || len(tplList.Items) != 1 || !tplList.Items[0].Base || tplList.Items[0].Status != "ready" {
@@ -722,8 +726,11 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		Name:   "python-ml",
 		Script: "apt-get install -y python3",
 	}, "", &customTpl)
-	if resp.StatusCode != http.StatusAccepted || customTpl.Status != "ready" || customTpl.Base {
-		t.Fatalf("expected 202 custom template, got %d %+v", resp.StatusCode, customTpl)
+	if resp.StatusCode != http.StatusAccepted || customTpl.Status != "building" || customTpl.Base {
+		t.Fatalf("expected 202 custom template building, got %d %+v", resp.StatusCode, customTpl)
+	}
+	if built := rt.WaitSandboxTemplate(t, "acme-cloud", "python-ml"); built.Status != "ready" || built.ProviderTemplateID == nil {
+		t.Fatalf("expected the custom template to be built, got %+v", built)
 	}
 
 	// [MACH-009] Account cannot be deleted while custom template exists (409 conflict).

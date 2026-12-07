@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -31,10 +32,10 @@ type MachineService struct {
 	serverURL string
 	now       func() time.Time
 
-	wakeMu   sync.Mutex
-	waking   map[string]chan error
-	wakeWait time.Duration
-	stateMu  sync.Mutex
+	wakeMu  sync.Mutex
+	waking  map[string]chan error
+	stateMu sync.Mutex
+	life    *sandboxLife
 }
 
 // NewMachineService constructs a MachineService.
@@ -60,7 +61,7 @@ func NewMachineService(
 		serverURL: serverURL,
 		now:       now,
 		waking:    make(map[string]chan error),
-		wakeWait:  15 * time.Second,
+		life:      newSandboxLife(),
 	}
 }
 
@@ -291,10 +292,12 @@ func (s *MachineService) DeleteMachine(ctx context.Context, p protocol.Principal
 	if err != nil {
 		return err
 	}
-	if rec.Kind == protocol.MachineSandbox && rec.Sandbox != nil && rec.Sandbox.ProviderSandboxID != nil {
-		if err := s.destroySandboxCompute(ctx, rec.Sandbox); err != nil && !force {
-			return fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
+	if rec.Kind == protocol.MachineSandbox && rec.Sandbox != nil {
+		err := s.exclusive(rec.ID, func() error { return s.destroySandboxCompute(ctx, rec) })
+		if err != nil && !force {
+			return err
 		}
+		s.forgetSandbox(rec.ID)
 	}
 	if s.transport != nil {
 		s.transport.Disconnect(rec.ID)
@@ -556,9 +559,12 @@ func (s *MachineService) ExecOnMachine(ctx context.Context, idOrName string, req
 	if err != nil {
 		return MachineExecResult{}, err
 	}
-	s.touchMachineActivity(ctx, rec)
+	// Counted while it runs: a sandbox's idle time is put off until it ends ([MACH-011]).
+	s.commandStarted(rec.ID)
+	defer s.commandEnded(rec.ID)
+	s.touchMachineActivity(ctx, rec.ID)
 	res, err := s.transport.RunCommand(ctx, rec.ID, req)
-	s.touchMachineActivity(ctx, rec)
+	s.touchMachineActivity(ctx, rec.ID)
 	return res, err
 }
 
@@ -587,7 +593,9 @@ func (s *MachineService) ReadFileInternal(ctx context.Context, idOrName, path st
 	if err != nil {
 		return nil, 0, err
 	}
-	s.touchMachineActivity(ctx, rec)
+	s.commandStarted(rec.ID)
+	defer s.commandEnded(rec.ID)
+	s.touchMachineActivity(ctx, rec.ID)
 	return s.transport.ReadFile(ctx, rec.ID, path, from, max)
 }
 
@@ -602,7 +610,9 @@ func (s *MachineService) WriteFileInternal(ctx context.Context, idOrName, path s
 	if err != nil {
 		return 0, err
 	}
-	s.touchMachineActivity(ctx, rec)
+	s.commandStarted(rec.ID)
+	defer s.commandEnded(rec.ID)
+	s.touchMachineActivity(ctx, rec.ID)
 	return s.transport.WriteFile(ctx, rec.ID, path, from, data)
 }
 
@@ -668,9 +678,12 @@ func (s *MachineService) CreateSandboxAccount(ctx context.Context, p protocol.Pr
 		return protocol.SandboxAccount{}, err
 	}
 
-	// For snapshot providers, automatically build the `base` template!
-	if spec.Templates == "snapshot" {
-		_, _ = s.createAndBuildTemplate(ctx, prov, rec, "base", true, protocol.SandboxTemplateSource{Type: "script", Script: ""})
+	// Its base, built in the background while it is new ([MACH-010]). One that cannot be built
+	// yet is built when a sandbox asks for it.
+	if buildsTemplates(prov) && s.canBuild(prov) {
+		if _, err := s.startTemplateBuild(ctx, prov, rec, baseTemplateName, true, protocol.SandboxTemplateSource{Type: "script"}); err != nil {
+			slog.Warn("the base template of a new sandbox account could not be started", "account", rec.ID, "error", err)
+		}
 	}
 	return s.toSandboxAccountDTO(ctx, rec)
 }
@@ -787,11 +800,14 @@ func (s *MachineService) DeleteSandboxAccount(ctx context.Context, p protocol.Pr
 		}
 	}
 	if prov, ok := s.sandboxes.Get(rec.Provider); ok {
-		key := s.openSandboxKey(rec.SealedAPIKey)
-		for _, tpl := range tpls {
-			if tpl.Base && tpl.ProviderTemplateID != nil && *tpl.ProviderTemplateID != "" {
-				_ = prov.DeleteTemplate(ctx, key, rec.Config, *tpl.ProviderTemplateID)
+		for i := range tpls {
+			if err := s.removeTemplate(ctx, prov, *rec, &tpls[i]); err != nil {
+				return err
 			}
+		}
+	} else {
+		for i := range tpls {
+			s.stopTemplateBuild(tpls[i].ID)
 		}
 	}
 	return s.store.DeleteSandboxAccount(ctx, rec.ID)
@@ -841,7 +857,14 @@ func (s *MachineService) CreateSandboxTemplate(ctx context.Context, p protocol.P
 	default:
 		return protocol.SandboxTemplate{}, fmt.Errorf("%w: specify exactly one of script or image", ErrInvalidRequest)
 	}
-	rec, err := s.createAndBuildTemplate(ctx, prov, *acc, name, false, src)
+	if !buildsTemplates(prov) {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: this server builds no templates at %s", ErrInvalidRequest, prov.Spec().Name)
+	}
+	if !s.canBuild(prov) {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
+	}
+	// Built after this call: it is answered with the template as it is building ([MACH-010]).
+	rec, err := s.startTemplateBuild(ctx, prov, *acc, name, false, src)
 	if err != nil {
 		return protocol.SandboxTemplate{}, err
 	}
@@ -875,16 +898,16 @@ func (s *MachineService) DeleteSandboxTemplate(ctx context.Context, p protocol.P
 	if err != nil {
 		return err
 	}
-	if tpl.ProviderTemplateID != nil {
-		if prov, ok := s.sandboxes.Get(acc.Provider); ok {
-			key := s.openSandboxKey(acc.SealedAPIKey)
-			if err := prov.DeleteTemplate(ctx, key, acc.Config, *tpl.ProviderTemplateID); err != nil {
-				return fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
-			}
+	// A build under way is stopped first ([MACH-010]).
+	if prov, ok := s.sandboxes.Get(acc.Provider); ok {
+		if err := s.removeTemplate(ctx, prov, *acc, tpl); err != nil {
+			return err
 		}
-	}
-	if err := s.store.DeleteSandboxTemplate(ctx, acc.ID, tpl.ID); err != nil {
-		return err
+	} else {
+		s.stopTemplateBuild(tpl.ID)
+		if err := s.store.DeleteSandboxTemplate(ctx, acc.ID, tpl.ID); err != nil {
+			return err
+		}
 	}
 	if s.audit != nil {
 		s.audit.RecordAudit(ctx, p, "sandbox_template.delete", "sandbox_template", tpl.ID, tpl.Name, map[string]any{"account": acc.ID})
@@ -910,35 +933,30 @@ func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.
 		return protocol.SandboxTemplate{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
 	}
 
-	oldProvID := tpl.ProviderTemplateID
+	if !buildsTemplates(prov) {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: this server builds no templates at %s", ErrInvalidRequest, prov.Spec().Name)
+	}
+	if !s.canBuild(prov) {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
+	}
+	s.life.mu.Lock()
+	_, under := s.life.building[tpl.ID]
+	s.life.mu.Unlock()
+	if under || tpl.Status == "building" {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: the template %s is being built", ErrConflict, tpl.Name)
+	}
+	// Rebuilt after this call. Its snapshot is kept, and sandboxes are made from it, until the
+	// new one is saved.
 	tpl.Status = "building"
 	tpl.Error = nil
-	_ = s.store.UpdateSandboxTemplate(ctx, *tpl)
-
-	newProvID, output, buildErr := s.runTemplateBuild(ctx, prov, *acc, *tpl, true)
-	finMs := s.now().UnixMilli()
-	tpl.FinishedAt = &finMs
-	tpl.Output = output
-	if buildErr != nil {
-		errMsg := buildErr.Error()
-		tpl.Status = "failed"
-		tpl.Error = &errMsg
-	} else {
-		tpl.Status = "ready"
-		if newProvID != "" {
-			tpl.ProviderTemplateID = &newProvID
-		}
-		if oldProvID != nil && *oldProvID != "" && *oldProvID != newProvID {
-			_ = prov.DeleteTemplate(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, *oldProvID)
-		}
-	}
+	tpl.FinishedAt = nil
 	if err := s.store.UpdateSandboxTemplate(ctx, *tpl); err != nil {
 		return protocol.SandboxTemplate{}, err
 	}
+	s.runBuildInBackground(prov, *acc, *tpl, true)
 	if s.audit != nil {
 		s.audit.RecordAudit(ctx, p, "sandbox_template.rebuild", "sandbox_template", tpl.ID, tpl.Name, map[string]any{
 			"account": acc.ID,
-			"status":  tpl.Status,
 			"version": protocol.Version,
 		})
 	}
@@ -980,22 +998,25 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		if err != nil {
 			return protocol.Machine{}, err
 		}
-		if tpl.Status != "ready" {
-			return protocol.Machine{}, fmt.Errorf("%w: template %q is not ready (status=%s)", ErrConflict, tpl.Name, tpl.Status)
+		// One being rebuilt still has the snapshot it had.
+		if tpl.ProviderTemplateID == nil || (tpl.Status != "ready" && tpl.Status != "building") {
+			if tpl.Status == "building" {
+				return protocol.Machine{}, fmt.Errorf("%w: the template %s is still being built", ErrConflict, tpl.Name)
+			}
+			return protocol.Machine{}, fmt.Errorf("%w: the template %s failed to build: build it again", ErrConflict, tpl.Name)
 		}
 		id := tpl.ID
 		tplID = &id
-		if tpl.ProviderTemplateID != nil {
-			provTplID = *tpl.ProviderTemplateID
+		provTplID = *tpl.ProviderTemplateID
+	} else if buildsTemplates(prov) {
+		// What it is made from has the daemon in it: the account's base.
+		base, err := s.baseTemplate(ctx, prov, *acc)
+		if err != nil {
+			return protocol.Machine{}, err
 		}
-	} else if prov.Spec().Templates == "snapshot" {
-		if baseTpl, err := s.store.GetSandboxTemplate(ctx, acc.ID, "base"); err == nil && baseTpl.Status == "ready" {
-			id := baseTpl.ID
-			tplID = &id
-			if baseTpl.ProviderTemplateID != nil {
-				provTplID = *baseTpl.ProviderTemplateID
-			}
-		}
+		id := base.ID
+		tplID = &id
+		provTplID = *base.ProviderTemplateID
 	}
 
 	idleTimeout := req.IdleTimeoutSeconds
@@ -1027,6 +1048,8 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		return protocol.Machine{}, err
 	}
 
+	// Its idle time starts when the provider handles the create: one counted from before is never later.
+	asked := s.now()
 	provSandboxID, err := prov.Create(ctx, SandboxCreateParams{
 		MachineID:          machineID,
 		AccountID:          acc.ID,
@@ -1036,8 +1059,8 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		IdleTimeoutSeconds: idleTimeout,
 		IdempotencyKey:     machineID,
 		Labels: map[string]string{
-			"acentric.machine": machineID,
-			"acentric.account": acc.ID,
+			LabelMachine: machineID,
+			LabelAccount: acc.ID,
 		},
 		Provision: SandboxProvisionPayload{
 			ServerURL: s.serverURL,
@@ -1048,18 +1071,35 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		Config: acc.Config,
 	})
 	if err != nil {
+		// The machine never had a sandbox. If the provider made one all the same, and its answer
+		// was lost, it is found by its label and deleted; nothing can enrol as it either way: what
+		// it would enrol with goes with the machine.
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		s.deleteLeftovers(cleanCtx, prov, *acc, s.openSandboxKey(acc.SealedAPIKey), LabelMachine, machineID)
+		cancel()
 		_ = s.store.DeleteMachine(ctx, machineID)
 		return protocol.Machine{}, fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
 	}
 
-	rec.Sandbox.ProviderSandboxID = &provSandboxID
-	rec.Sandbox.State = protocol.SandboxRunning
-	_ = s.store.UpdateMachine(ctx, rec)
+	// One removed while it was being made has its sandbox deleted with it.
+	s.stateMu.Lock()
+	_, gone := s.store.GetMachine(ctx, machineID)
+	if gone == nil {
+		rec.Sandbox.ProviderSandboxID = &provSandboxID
+		rec.Sandbox.State = protocol.SandboxRunning
+		_ = s.store.UpdateMachine(ctx, rec)
+	}
+	s.stateMu.Unlock()
+	if errors.Is(gone, ErrNotFound) {
+		_ = prov.Delete(context.WithoutCancel(ctx), s.openSandboxKey(acc.SealedAPIKey), acc.Config, provSandboxID)
+		return protocol.Machine{}, fmt.Errorf("%w: the sandbox was removed while it was being made", ErrNotFound)
+	}
+	s.setDeadline(machineID, asked.Add(time.Duration(idleTimeout)*time.Second))
 
 	if req.Wait > 0 && s.transport != nil {
 		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(min(req.Wait, 120))*time.Second)
 		defer cancel()
-		_ = s.transport.WaitOnline(waitCtx, machineID)
+		_ = s.transport.WaitOnline(waitCtx, machineID, time.Time{})
 	}
 	if refreshed, err := s.store.GetMachine(ctx, machineID); err == nil {
 		rec = *refreshed
@@ -1077,6 +1117,9 @@ func (s *MachineService) StartSandbox(ctx context.Context, p protocol.Principal,
 	}
 	if rec.Kind != protocol.MachineSandbox || rec.Sandbox == nil {
 		return protocol.Machine{}, fmt.Errorf("%w: start is only supported for sandbox machines", ErrConflict)
+	}
+	if rec.Sandbox.ProviderSandboxID == nil {
+		return protocol.Machine{}, fmt.Errorf("%w: the sandbox is still being made", ErrConflict)
 	}
 	if err := s.wakeSandbox(ctx, rec); err != nil {
 		return protocol.Machine{}, err
@@ -1099,38 +1142,21 @@ func (s *MachineService) StopSandbox(ctx context.Context, p protocol.Principal, 
 	if rec.Kind != protocol.MachineSandbox || rec.Sandbox == nil {
 		return protocol.Machine{}, fmt.Errorf("%w: stop is only supported for sandbox machines", ErrConflict)
 	}
-	if err := s.stopSandboxInternal(ctx, rec); err != nil {
-		return protocol.Machine{}, err
+	if rec.Sandbox.ProviderSandboxID != nil {
+		prov, acc, key, err := s.sandboxAccount(ctx, rec.Sandbox.Account)
+		if err != nil {
+			return protocol.Machine{}, err
+		}
+		err = s.exclusive(rec.ID, func() error { return s.stopSandboxLocked(ctx, prov, acc, key, rec) })
+		if err != nil && !errors.Is(err, ErrSandboxGone) {
+			return protocol.Machine{}, fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
+		}
 	}
 	refreshed, _ := s.store.GetMachine(ctx, rec.ID)
 	if refreshed != nil {
 		rec = refreshed
 	}
 	return s.toMachineDTO(*rec), nil
-}
-
-// SweepIdleSandboxes puts `idle: "engine"` sandboxes to sleep once idle past IdleTimeoutSeconds.
-func (s *MachineService) SweepIdleSandboxes(ctx context.Context) error {
-	machines, err := s.store.ListMachines(ctx, "", string(protocol.MachineSandbox), "")
-	if err != nil {
-		return err
-	}
-	nowMs := s.now().UnixMilli()
-	for i := range machines {
-		m := &machines[i]
-		if m.Sandbox == nil || m.Sandbox.State != protocol.SandboxRunning {
-			continue
-		}
-		prov, ok := s.sandboxes.Get(m.Sandbox.Provider)
-		if !ok || prov.Spec().Idle != "engine" {
-			continue
-		}
-		idleMs := int64(m.Sandbox.IdleTimeoutSeconds) * 1000
-		if idleMs > 0 && nowMs-m.LastActivityAt >= idleMs {
-			_ = s.stopSandboxInternal(ctx, m)
-		}
-	}
-	return nil
 }
 
 // --- Internal helpers ---
@@ -1140,20 +1166,25 @@ func (s *MachineService) ensureOnline(ctx context.Context, idOrName string) (*Ma
 	if err != nil {
 		return nil, err
 	}
-	if s.transport != nil && s.transport.IsOnline(rec.ID) {
-		return rec, nil
-	}
-	if rec.Kind == protocol.MachineSandbox && rec.Sandbox != nil {
+	// A sandbox that is not connected, or whose idle time is close to running out, is woken
+	// first, and kept up ([MACH-011]). One that is connected, with an idle time far from
+	// running out, is used as it is.
+	if s.needsWake(rec) {
 		if err := s.wakeSandbox(ctx, rec); err != nil {
 			return nil, err
 		}
-		if s.transport != nil && s.transport.IsOnline(rec.ID) {
-			return rec, nil
-		}
+	}
+	if s.transport != nil && s.transport.IsOnline(rec.ID) {
+		return rec, nil
+	}
+	if rec.Kind == protocol.MachineSandbox && rec.Sandbox != nil && rec.Sandbox.ProviderSandboxID == nil {
+		return nil, asleepError(rec.Name, "is a sandbox that is still being made: nothing was run. Try again shortly.")
 	}
 	return nil, fmt.Errorf("%w: machine %q is offline", ErrMachineOffline, rec.Name)
 }
 
+// wakeSandbox wakes a sandbox once for every command that asks at the same time, in its turn
+// with whatever else is asked of its provider.
 func (s *MachineService) wakeSandbox(ctx context.Context, rec *MachineRecord) error {
 	s.wakeMu.Lock()
 	if ch, inFlight := s.waking[rec.ID]; inFlight {
@@ -1169,7 +1200,7 @@ func (s *MachineService) wakeSandbox(ctx context.Context, rec *MachineRecord) er
 	s.waking[rec.ID] = doneCh
 	s.wakeMu.Unlock()
 
-	err := s.doWakeSandbox(ctx, rec)
+	err := s.exclusive(rec.ID, func() error { return s.doWakeSandbox(ctx, rec) })
 
 	s.wakeMu.Lock()
 	delete(s.waking, rec.ID)
@@ -1179,155 +1210,79 @@ func (s *MachineService) wakeSandbox(ctx context.Context, rec *MachineRecord) er
 	return err
 }
 
-func (s *MachineService) doWakeSandbox(ctx context.Context, rec *MachineRecord) error {
-	if rec.Sandbox == nil || rec.Sandbox.ProviderSandboxID == nil {
-		return fmt.Errorf("%w: sandbox has no providerSandboxId", ErrConflict)
+// destroySandboxCompute deletes a sandbox at its provider, disk included. One whose create was
+// never answered, though the provider may have made it, is found by its label. When the
+// provider cannot be asked nothing is removed, to be deleted again; one whose account's
+// credential the provider refuses is left at the provider.
+func (s *MachineService) destroySandboxCompute(ctx context.Context, rec *MachineRecord) error {
+	prov, acc, key, err := s.sandboxAccount(ctx, rec.Sandbox.Account)
+	if errors.Is(err, ErrNotFound) {
+		return nil
 	}
-	acc, err := s.store.GetSandboxAccount(ctx, rec.Sandbox.Account)
 	if err != nil {
 		return err
 	}
-	prov, ok := s.sandboxes.Get(rec.Sandbox.Provider)
-	if !ok {
-		return fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+	var ids []string
+	if rec.Sandbox.ProviderSandboxID != nil {
+		ids = []string{*rec.Sandbox.ProviderSandboxID}
+	} else if lister, ok := prov.(SandboxLister); ok {
+		found, err := lister.List(ctx, key, acc.Config, LabelMachine, rec.ID)
+		if err != nil && !errors.Is(err, ErrSandboxCredential) {
+			return fmt.Errorf("%w: the sandbox could not be deleted at %s, and nothing was removed: try again (%v)", ErrSandboxProviderError, prov.Spec().Name, err)
+		}
+		for _, sb := range found {
+			if sb.Labels == nil || sb.Labels[LabelMachine] == rec.ID {
+				ids = append(ids, sb.ID)
+			}
+		}
 	}
-	if err := prov.Start(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, *rec.Sandbox.ProviderSandboxID, rec.Sandbox.IdleTimeoutSeconds); err != nil {
-		return fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
-	}
-	rec.Sandbox.State = protocol.SandboxRunning
-	rec.LastActivityAt = s.now().UnixMilli()
-	_ = s.store.UpdateMachine(ctx, *rec)
-
-	if s.transport != nil && !s.transport.IsOnline(rec.ID) {
-		waitCtx, cancel := context.WithTimeout(ctx, s.wakeWait)
-		defer cancel()
-		_ = s.transport.WaitOnline(waitCtx, rec.ID)
+	for _, id := range ids {
+		if err := prov.Delete(ctx, key, acc.Config, id); err != nil && !errors.Is(err, ErrSandboxGone) {
+			if errors.Is(err, ErrSandboxCredential) {
+				slog.Warn("a sandbox was left at its provider: it refused the account's credential", "machine", rec.ID)
+				continue
+			}
+			return fmt.Errorf("%w: the sandbox could not be deleted at %s, and nothing was removed: try again (%v)", ErrSandboxProviderError, prov.Spec().Name, err)
+		}
 	}
 	return nil
 }
 
-func (s *MachineService) stopSandboxInternal(ctx context.Context, rec *MachineRecord) error {
-	if rec.Sandbox == nil || rec.Sandbox.ProviderSandboxID == nil {
-		return nil
-	}
-	acc, err := s.store.GetSandboxAccount(ctx, rec.Sandbox.Account)
-	if err != nil {
-		return err
-	}
-	prov, ok := s.sandboxes.Get(rec.Sandbox.Provider)
-	if !ok {
-		return fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
-	}
-	if err := prov.Stop(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, *rec.Sandbox.ProviderSandboxID); err != nil {
-		return fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
-	}
-	if s.transport != nil {
-		s.transport.Disconnect(rec.ID)
-	}
-	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	latest, err := s.store.GetMachine(ctx, rec.ID)
-	if err != nil {
-		return err
-	}
-	latest.Online = false
-	if latest.Sandbox != nil {
-		latest.Sandbox.State = protocol.SandboxStopped
-	}
-	return s.store.UpdateMachine(ctx, *latest)
-}
-
-func (s *MachineService) destroySandboxCompute(ctx context.Context, sb *protocol.SandboxDetails) error {
-	acc, err := s.store.GetSandboxAccount(ctx, sb.Account)
-	if err != nil {
-		return err
-	}
-	prov, ok := s.sandboxes.Get(sb.Provider)
-	if !ok {
-		return errors.New("sandbox provider not registered")
-	}
-	return prov.Delete(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, *sb.ProviderSandboxID)
-}
-
-func (s *MachineService) createAndBuildTemplate(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, name string, base bool, src protocol.SandboxTemplateSource) (SandboxTemplateRecord, error) {
-	idHex, _ := randomHex(13)
-	nowMs := s.now().UnixMilli()
-	rec := SandboxTemplateRecord{
-		ID:        "tpl_" + idHex,
-		AccountID: acc.ID,
-		Name:      name,
-		Base:      base,
-		Source:    src,
-		Status:    "building",
-		CreatedAt: nowMs,
-	}
-	if err := s.store.CreateSandboxTemplate(ctx, rec); err != nil {
-		return SandboxTemplateRecord{}, err
-	}
-
-	provTplID, output, err := s.runTemplateBuild(ctx, prov, acc, rec, false)
-	finMs := s.now().UnixMilli()
-	rec.FinishedAt = &finMs
-	rec.Output = output
-	if err != nil {
-		errMsg := err.Error()
-		rec.Status = "failed"
-		rec.Error = &errMsg
-	} else {
-		rec.Status = "ready"
-		if provTplID != "" {
-			rec.ProviderTemplateID = &provTplID
-		}
-	}
-	_ = s.store.UpdateSandboxTemplate(ctx, rec)
-	return rec, nil
-}
-
-func (s *MachineService) runTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, rec SandboxTemplateRecord, isRebuild bool) (string, string, error) {
+func (s *MachineService) runTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, rec SandboxTemplateRecord, snapName string, onOutput func(string)) (string, string, error) {
 	key := s.openSandboxKey(acc.SealedAPIKey)
 	if rb, ok := prov.(RichTemplateBuilder); ok {
-		suffixHex, _ := randomHex(4)
-		snapName := fmt.Sprintf("acentric-%s-%s", acc.ID, rec.ID)
-		if isRebuild {
-			snapName = fmt.Sprintf("acentric-%s-%s-%s", acc.ID, rec.ID, suffixHex)
-		}
-		idemKey := rec.ID
-		if isRebuild {
-			idemKey = rec.ID + "-" + suffixHex
-		}
+		tryKey, _ := randomHex(6)
 		return rb.BuildTemplateWithParams(ctx, TemplateBuildParams{
-			APIKey:         key,
-			Config:         acc.Config,
-			AccountID:      acc.ID,
-			TemplateID:     rec.ID,
-			Name:           rec.Name,
-			SnapshotName:   snapName,
-			Source:         rec.Source,
-			IdempotencyKey: idemKey,
+			APIKey:       key,
+			Config:       acc.Config,
+			AccountID:    acc.ID,
+			TemplateID:   rec.ID,
+			Name:         rec.Name,
+			SnapshotName: snapName,
+			Source:       rec.Source,
+			// One of its own for each try: nothing of a try that failed is taken for this one.
+			IdempotencyKey: snapName + "-" + tryKey,
 			Labels: map[string]string{
-				"acentric.account":  acc.ID,
-				"acentric.template": rec.ID,
+				LabelAccount:  acc.ID,
+				LabelTemplate: rec.ID,
 			},
 			Binaries: s.binaries,
-			OnOutput: func(out string) {
-				rec.Output = out
-				_ = s.store.UpdateSandboxTemplate(ctx, rec)
-			},
+			OnOutput: onOutput,
 		})
 	}
 	return prov.BuildTemplate(ctx, key, acc.Config, rec.Name, rec.Source)
 }
 
-func (s *MachineService) touchMachineActivity(ctx context.Context, rec *MachineRecord) {
-	rec.LastActivityAt = s.now().UnixMilli()
-	_ = s.store.UpdateMachine(ctx, *rec)
-	if rec.Sandbox != nil && rec.Sandbox.ProviderSandboxID != nil {
-		if prov, ok := s.sandboxes.Get(rec.Sandbox.Provider); ok && prov.Spec().Idle == "provider" {
-			if acc, err := s.store.GetSandboxAccount(ctx, rec.Sandbox.Account); err == nil {
-				_ = prov.KeepFor(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, *rec.Sandbox.ProviderSandboxID, rec.Sandbox.IdleTimeoutSeconds)
-			}
-		}
+// touchMachineActivity writes down that the machine was just used.
+func (s *MachineService) touchMachineActivity(ctx context.Context, machineID string) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	latest, err := s.store.GetMachine(ctx, machineID)
+	if err != nil {
+		return
 	}
+	latest.LastActivityAt = s.now().UnixMilli()
+	_ = s.store.UpdateMachine(ctx, *latest)
 }
 
 func (s *MachineService) openSandboxKey(sealed []byte) protocol.Secret {

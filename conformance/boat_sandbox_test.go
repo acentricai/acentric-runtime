@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,24 +22,32 @@ import (
 type fakeBoatServer struct {
 	srv *httptest.Server
 
-	mu              sync.Mutex
-	validKey        string
-	arch            string
-	nextID          int
-	nextPID         int
-	sandboxes       map[string]*fakeBoatBox
-	snapshots       map[string]*fakeBoatSnap
-	processes       map[string]*fakeBoatProc
-	deletedBuilders []string
-	confirmDeletes  map[string]string
-	idempotencyKeys []string
-	resumingOnce    bool
-	patchTTLs       map[string][]int
-	resumeCalls     map[string]int
-	scriptExitCode  int
-	snapSavePolls   int
-	onSandboxCreate func(box *fakeBoatBox)
-	onSandboxResume func(box *fakeBoatBox)
+	mu               sync.Mutex
+	validKey         string
+	arch             string
+	nextID           int
+	nextPID          int
+	sandboxes        map[string]*fakeBoatBox
+	snapshots        map[string]*fakeBoatSnap
+	processes        map[string]*fakeBoatProc
+	deletedBuilders  []string
+	confirmDeletes   map[string]string
+	idempotencyKeys  []string
+	resumingOnce     bool
+	stoppingOnce     bool
+	patchTTLs        map[string][]int
+	resumeCalls      map[string]int
+	scriptExitCode   int
+	snapSavePolls    int
+	onSandboxCreate  func(box *fakeBoatBox)
+	onSandboxResume  func(box *fakeBoatBox)
+	onSandboxArchive func(box *fakeBoatBox)
+	onSandboxDelete  func(box *fakeBoatBox)
+	// scriptPolls is how many polls a template's script runs for.
+	scriptPolls int
+	// createGate, when set, holds a create's answer until it is closed.
+	createGate chan struct{}
+	listCalls  int
 }
 
 type fakeBoatBox struct {
@@ -79,6 +89,7 @@ func newFakeBoatServer(t *testing.T) *fakeBoatServer {
 		patchTTLs:      make(map[string][]int),
 		resumeCalls:    make(map[string]int),
 		snapSavePolls:  1,
+		scriptPolls:    1,
 	}
 	fb.srv = httptest.NewServer(http.HandlerFunc(fb.handle))
 	t.Cleanup(fb.srv.Close)
@@ -168,6 +179,7 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		fb.sandboxes[id] = box
 		hook := fb.onSandboxCreate
+		gate := fb.createGate
 		fb.mu.Unlock()
 
 		// Transition asynchronously to running (just like real Boat provisioning).
@@ -183,10 +195,43 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 
+		if gate != nil && !body.NoEnv {
+			<-gate
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"sandbox": map[string]any{"id": id, "state": "provisioning", "type": body.Type, "labels": body.Labels},
 		})
+		return
+
+	// GET /sandboxes?label=k=v: a page at a time, two to a page.
+	case r.Method == http.MethodGet && r.URL.Path == "/sandboxes":
+		k, v, _ := strings.Cut(r.URL.Query().Get("label"), "=")
+		fb.mu.Lock()
+		fb.listCalls++
+		var ids []string
+		for id, box := range fb.sandboxes {
+			if box.Labels[k] == v {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		start := 0
+		if c := r.URL.Query().Get("cursor"); c != "" {
+			start, _ = strconv.Atoi(c)
+		}
+		end := min(start+2, len(ids))
+		page := []map[string]any{}
+		for _, id := range ids[min(start, len(ids)):end] {
+			box := fb.sandboxes[id]
+			page = append(page, map[string]any{"id": id, "state": box.State, "labels": box.Labels})
+		}
+		fb.mu.Unlock()
+		info := map[string]any{"hasMore": end < len(ids)}
+		if end < len(ids) {
+			info["nextCursor"] = strconv.Itoa(end)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"sandboxes": page, "pageInfo": info})
 		return
 
 	case r.Method == http.MethodPost && r.URL.Path == "/saved-snapshots":
@@ -261,10 +306,15 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			box.TTLSeconds = body.TTLSeconds
 			fb.patchTTLs[id] = append(fb.patchTTLs[id], body.TTLSeconds)
+			var archived func(*fakeBoatBox)
 			if body.TTLSeconds == 1 {
 				box.State = "archived"
+				archived = fb.onSandboxArchive
 			}
 			fb.mu.Unlock()
+			if archived != nil {
+				archived(box)
+			}
 			_, _ = w.Write([]byte(`{"sandbox":{"id":"` + id + `"}}`))
 			return
 		}
@@ -275,13 +325,24 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 				fb.deletedBuilders = append(fb.deletedBuilders, id)
 			}
 			delete(fb.sandboxes, id)
+			deleted := fb.onSandboxDelete
 			fb.mu.Unlock()
+			if deleted != nil {
+				deleted(box)
+			}
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
 		// POST /sandboxes/{id}/resume
 		if len(segs) == 2 && segs[1] == "resume" && r.Method == http.MethodPost {
 			fb.resumeCalls[id]++
+			if fb.stoppingOnce {
+				fb.stoppingOnce = false
+				fb.mu.Unlock()
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"sandbox_stopping","message":"still archiving"}}`))
+				return
+			}
 			if fb.resumingOnce {
 				fb.resumingOnce = false
 				fb.mu.Unlock()
@@ -337,7 +398,7 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 			if body.Detached {
 				fb.nextPID++
 				pid := fmt.Sprintf("p%d", fb.nextPID)
-				fb.processes[pid] = &fakeBoatProc{BoxID: id, PollsLeft: 1, ExitCode: fb.scriptExitCode}
+				fb.processes[pid] = &fakeBoatProc{BoxID: id, PollsLeft: fb.scriptPolls, ExitCode: fb.scriptExitCode}
 				box.Files["/tmp/acentric-template/output.log"] = "installed custom packages\n"
 				fb.mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]any{"processId": pid})
@@ -492,12 +553,11 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 		t.Fatalf("create boat account: %d", resp.StatusCode)
 	}
 
-	var tpls protocol.SandboxTemplateListResponse
-	rt.GetJSON(t, "/v1/sandbox-accounts/"+acc.ID+"/templates", &tpls)
-	if len(tpls.Items) != 1 || !tpls.Items[0].Base || tpls.Items[0].Status != "ready" || tpls.Items[0].ProviderTemplateID == nil {
-		t.Fatalf("expected ready base Boat snapshot template, got %+v", tpls.Items)
+	base := rt.WaitSandboxTemplate(t, acc.ID, "base")
+	if !base.Base || base.Status != "ready" || base.ProviderTemplateID == nil {
+		t.Fatalf("expected ready base Boat snapshot template, got %+v", base)
 	}
-	baseSnapName := *tpls.Items[0].ProviderTemplateID
+	baseSnapName := *base.ProviderTemplateID
 
 	// Verify temporary builder sandbox was deleted in cleanup!
 	fb.mu.Lock()
@@ -513,8 +573,12 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 		Name:   "python-ml",
 		Script: "apt-get update && apt-get install -y python3",
 	}, "", &customTpl)
-	if resp.StatusCode != http.StatusAccepted || customTpl.Status != "ready" || customTpl.ProviderTemplateID == nil {
-		t.Fatalf("expected ready custom Boat template, got %d %+v", resp.StatusCode, customTpl)
+	if resp.StatusCode != http.StatusAccepted || customTpl.Status != "building" {
+		t.Fatalf("expected a custom Boat template building, got %d %+v", resp.StatusCode, customTpl)
+	}
+	customTpl = rt.WaitSandboxTemplate(t, acc.ID, customTpl.ID)
+	if customTpl.Status != "ready" || customTpl.ProviderTemplateID == nil {
+		t.Fatalf("expected ready custom Boat template, got %+v", customTpl)
 	}
 	if !strings.Contains(customTpl.Output, "installed custom packages") || !strings.Contains(customTpl.Output, "acentric-machine 0.1.0") {
 		t.Fatalf("expected script + install logs in template output, got %q", customTpl.Output)
@@ -574,6 +638,8 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(cmdRes.Tail, "boat-live-ok") {
 		t.Fatalf("run command on Boat sandbox: %d %+v", resp.StatusCode, cmdRes)
 	}
+	// Its idle time is put off once the command has run, at Boat's timer.
+	rt.SweepIdleSandboxes(t)
 	fb.mu.Lock()
 	ttls := append([]int(nil), fb.patchTTLs[provID]...)
 	fb.mu.Unlock()

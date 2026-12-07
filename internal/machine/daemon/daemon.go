@@ -39,7 +39,34 @@ const (
 	maxImageBytes    = 5 << 20 // 5 MiB
 	maxTailBytes     = 16 << 10
 	defaultTimeoutMs = 60_000
+
+	// StateDirName is the daemon's folder in its user's home: its identity, lock, logs and actors.
+	StateDirName = ".acentric-machine"
+	// IdentityFileName is the file in the daemon's folder that holds what it enrolled as.
+	IdentityFileName = "identity.json"
+	// ProvisionFileName is the file in its user's home that an engine puts in a sandbox it
+	// makes, with what the sandbox's daemon enrols with.
+	ProvisionFileName = ".acentric-provision.json"
+
+	// DefaultPingInterval is how often the daemon tells the engine it is there.
+	DefaultPingInterval = 15 * time.Second
+	// DefaultSilenceTimeout is how long a connection the engine has said nothing on is kept.
+	DefaultSilenceTimeout = 45 * time.Second
+	// handshakeTimeout bounds connecting and authenticating.
+	handshakeTimeout = 15 * time.Second
 )
+
+// DefaultStateDir is the daemon's folder in the home of the user it runs as.
+func DefaultStateDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, StateDirName)
+}
+
+// DefaultProvisionFile is where a sandbox's provision file is, in the home of the user the daemon runs as.
+func DefaultProvisionFile() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ProvisionFileName)
+}
 
 // Provision holds the one-time enrollment payload read from ACENTRIC_PROVISION or file.
 type Provision struct {
@@ -63,6 +90,10 @@ type Options struct {
 	Provision     *Provision // Optional direct provision payload (overrides env/file)
 	ProvisionFile string     // Defaults to ~/.acentric-provision.json
 	HTTPClient    *http.Client
+	// PingInterval and SilenceTimeout keep the connection honest: the daemon pings the engine,
+	// and gives up a connection the engine has been silent on, as after the sandbox slept.
+	PingInterval   time.Duration
+	SilenceTimeout time.Duration
 }
 
 type runningCmd struct {
@@ -102,11 +133,16 @@ type Daemon struct {
 // Start enrolls (if needed), acquires OS flock, launches local IPC, and connects outbound WS.
 func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	if opts.StateDir == "" {
-		home, _ := os.UserHomeDir()
-		opts.StateDir = filepath.Join(home, ".acentric-machine")
+		opts.StateDir = DefaultStateDir()
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	if opts.PingInterval <= 0 {
+		opts.PingInterval = DefaultPingInterval
+	}
+	if opts.SilenceTimeout <= 0 {
+		opts.SilenceTimeout = DefaultSilenceTimeout
 	}
 	if err := os.MkdirAll(opts.StateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
@@ -198,27 +234,78 @@ func (d *Daemon) Close() error {
 }
 
 func (d *Daemon) ensureIdentity(ctx context.Context) error {
-	idPath := filepath.Join(d.opts.StateDir, "identity.json")
-	if raw, err := os.ReadFile(idPath); err == nil {
-		var id Identity
-		if err := json.Unmarshal(raw, &id); err == nil && id.MachineID != "" && id.PrivateKey != "" {
-			priv, err := base64.StdEncoding.DecodeString(id.PrivateKey)
-			if err == nil && len(priv) == ed25519.PrivateKeySize {
-				d.identity = id
-				d.privKey = ed25519.PrivateKey(priv)
-				return nil
-			}
-		}
+	if id, priv, ok := readIdentity(d.opts.StateDir); ok {
+		d.identity, d.privKey = id, priv
+		return nil
 	}
-
 	prov, provFileUsed, err := d.loadProvision()
 	if err != nil {
 		return err
 	}
-
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	id, priv, err := enrol(ctx, d.opts.StateDir, prov, d.httpClient)
 	if err != nil {
 		return err
+	}
+	// Its token works once, and is of no use to anyone who finds the file.
+	if provFileUsed != "" {
+		_ = os.Remove(provFileUsed)
+	}
+	d.identity, d.privKey = id, priv
+	return nil
+}
+
+// Enrolled says whether a daemon in stateDir has enrolled: it connects with what it kept.
+func Enrolled(stateDir string) bool {
+	_, _, ok := readIdentity(stateDir)
+	return ok
+}
+
+func readIdentity(stateDir string) (Identity, ed25519.PrivateKey, bool) {
+	raw, err := os.ReadFile(filepath.Join(stateDir, IdentityFileName))
+	if err != nil {
+		return Identity{}, nil, false
+	}
+	var id Identity
+	if json.Unmarshal(raw, &id) != nil || id.MachineID == "" || id.PrivateKey == "" {
+		return Identity{}, nil, false
+	}
+	priv, err := base64.StdEncoding.DecodeString(id.PrivateKey)
+	if err != nil || len(priv) != ed25519.PrivateKeySize {
+		return Identity{}, nil, false
+	}
+	return id, ed25519.PrivateKey(priv), true
+}
+
+// Enrol joins this machine to an engine with a one-time provision, and keeps what it enrolled
+// as in stateDir: from then on the daemon only connects.
+func Enrol(ctx context.Context, stateDir string, prov Provision, client *http.Client) error {
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return fmt.Errorf("create state dir: %w", err)
+	}
+	_, _, err := enrol(ctx, stateDir, prov, client)
+	return err
+}
+
+// ReadProvisionFile reads a provision file: { serverUrl, machineId, token }.
+func ReadProvisionFile(path string) (Provision, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Provision{}, err
+	}
+	var p Provision
+	if err := json.Unmarshal(raw, &p); err != nil || p.ServerURL == "" || p.MachineID == "" || p.Token == "" {
+		return Provision{}, fmt.Errorf("%s is not a file to enrol from", path)
+	}
+	return p, nil
+}
+
+func enrol(ctx context.Context, stateDir string, prov Provision, client *http.Client) (Identity, ed25519.PrivateKey, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return Identity{}, nil, err
 	}
 	enrolBody, _ := json.Marshal(protocol.EnrolMachineRequest{
 		Token:     prov.Token,
@@ -227,34 +314,34 @@ func (d *Daemon) ensureIdentity(ctx context.Context) error {
 	enrolURL := strings.TrimRight(prov.ServerURL, "/") + "/v1/machines/" + prov.MachineID + "/enrol"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, enrolURL, bytes.NewReader(enrolBody))
 	if err != nil {
-		return err
+		return Identity{}, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("enrol request: %w", err)
+		return Identity{}, nil, fmt.Errorf("enrol request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("enrol HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return Identity{}, nil, fmt.Errorf("enrol HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-
 	id := Identity{
 		ServerURL:  strings.TrimRight(prov.ServerURL, "/"),
 		MachineID:  prov.MachineID,
 		PrivateKey: base64.StdEncoding.EncodeToString(priv),
 	}
 	rawID, _ := json.MarshalIndent(id, "", "  ")
-	if err := os.WriteFile(idPath, rawID, 0o600); err != nil {
-		return err
+	// Written whole or not at all: a daemon that stops part way is not left with half an identity.
+	idPath := filepath.Join(stateDir, IdentityFileName)
+	tmp := idPath + ".new"
+	if err := os.WriteFile(tmp, rawID, 0o600); err != nil {
+		return Identity{}, nil, err
 	}
-	if provFileUsed != "" {
-		_ = os.Remove(provFileUsed)
+	if err := os.Rename(tmp, idPath); err != nil {
+		return Identity{}, nil, err
 	}
-	d.identity = id
-	d.privKey = priv
-	return nil
+	return id, priv, nil
 }
 
 func (d *Daemon) loadProvision() (Provision, string, error) {
@@ -276,8 +363,7 @@ func (d *Daemon) loadProvision() (Provision, string, error) {
 	}
 	pf := d.opts.ProvisionFile
 	if pf == "" {
-		home, _ := os.UserHomeDir()
-		pf = filepath.Join(home, ".acentric-provision.json")
+		pf = DefaultProvisionFile()
 	}
 	raw, err := os.ReadFile(pf)
 	if err != nil {
@@ -480,16 +566,18 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
 	wsURL += "/v1/machines/" + d.identity.MachineID + "/connect"
 
-	ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPClient: d.httpClient})
+	hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer hsCancel()
+	ws, _, err := websocket.Dial(hsCtx, wsURL, &websocket.DialOptions{HTTPClient: d.httpClient})
 	if err != nil {
 		return err
 	}
 	ws.SetReadLimit(32 << 20)
 
 	// 1. Read challenge nonce.
-	_, raw, err := ws.Read(ctx)
+	_, raw, err := ws.Read(hsCtx)
 	if err != nil {
-		_ = ws.Close(websocket.StatusInternalError, "read challenge")
+		_ = ws.CloseNow()
 		return err
 	}
 	var chal protocol.DaemonFrame
@@ -517,15 +605,15 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 		},
 	}
 	b, _ := json.Marshal(authFrame)
-	if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
+	if err := ws.Write(hsCtx, websocket.MessageText, b); err != nil {
 		_ = ws.Close(websocket.StatusInternalError, "write auth")
 		return err
 	}
 
 	// 3. Wait for ready.
-	_, raw, err = ws.Read(ctx)
+	_, raw, err = ws.Read(hsCtx)
 	if err != nil {
-		_ = ws.Close(websocket.StatusInternalError, "read ready")
+		_ = ws.CloseNow()
 		return err
 	}
 	var ready protocol.DaemonFrame
@@ -548,11 +636,20 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 		_ = ws.Close(websocket.StatusNormalClosure, "closed")
 	}()
 
+	// The engine answers every ping: a connection it says nothing on for the silence timeout is
+	// dead, as one from before the sandbox slept is, and is given up so that a new one is made.
+	var heard atomic.Int64
+	heard.Store(time.Now().UnixNano())
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go d.watchConnection(watchCtx, ws, &heard)
+
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
 			return err
 		}
+		heard.Store(time.Now().UnixNano())
 		var f protocol.DaemonFrame
 		if err := json.Unmarshal(data, &f); err != nil {
 			continue
@@ -575,6 +672,32 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 			d.proxyMu.Unlock()
 			if ch != nil {
 				ch <- f
+			}
+		}
+	}
+}
+
+// watchConnection pings the engine, and closes the connection once the engine has been silent
+// on it for the silence timeout.
+func (d *Daemon) watchConnection(ctx context.Context, ws *websocket.Conn, heard *atomic.Int64) {
+	tick := min(d.opts.PingInterval, d.opts.SilenceTimeout/3)
+	ticker := time.NewTicker(max(tick, 10*time.Millisecond))
+	defer ticker.Stop()
+	pinged := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if now.Sub(time.Unix(0, heard.Load())) > d.opts.SilenceTimeout {
+				_ = ws.CloseNow() // the engine would not answer a close
+				return
+			}
+			if now.Sub(pinged) >= d.opts.PingInterval {
+				pinged = now
+				pingCtx, cancel := context.WithTimeout(ctx, d.opts.SilenceTimeout)
+				_ = d.sendWS(pingCtx, protocol.DaemonFrame{Type: "ping"})
+				cancel()
 			}
 		}
 	}
