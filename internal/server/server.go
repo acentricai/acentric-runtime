@@ -10,12 +10,14 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-const maxJSONBodyBytes = 1 << 20 // 1 MiB
+const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON framing)
 
 // Deps supplies core services to the HTTP server without coupling server to concrete adapters.
 type Deps struct {
 	Auth     *core.AuthService
 	Accounts *core.AccountService
+	Agents   *core.AgentService
+	Actors   *core.ActorService
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -69,6 +71,43 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sign-ins/{signIn}", s.requireAuth(s.handleGetSignIn))
 	s.mux.HandleFunc("POST /v1/sign-ins/{signIn}/complete", s.requireAuth(s.handleCompleteSignIn))
 	s.mux.HandleFunc("DELETE /v1/sign-ins/{signIn}", s.requireAuth(s.handleCancelSignIn))
+
+	// Deployments, Agents & Agent Secrets
+	s.mux.HandleFunc("POST /v1/deployments", s.requireAuth(s.handleDeploy))
+	s.mux.HandleFunc("GET /v1/agents", s.requireAuth(s.handleListAgents))
+	s.mux.HandleFunc("GET /v1/agents/{agent}", s.requireAuth(s.handleGetAgent))
+	s.mux.HandleFunc("PATCH /v1/agents/{agent}", s.requireAuth(s.handleUpdateAgent))
+	s.mux.HandleFunc("DELETE /v1/agents/{agent}", s.requireAuth(s.handleDeleteAgent))
+	s.mux.HandleFunc("GET /v1/agents/{agent}/deployments", s.requireAuth(s.handleListDeployments))
+	s.mux.HandleFunc("GET /v1/agents/{agent}/deployments/{deployment}", s.requireAuth(s.handleGetDeployment))
+	s.mux.HandleFunc("GET /v1/agents/{agent}/deployments/{deployment}/code", s.requireAuth(s.handleGetDeploymentCode))
+	s.mux.HandleFunc("GET /v1/agents/{agent}/secrets", s.requireAuth(s.handleListAgentSecrets))
+	s.mux.HandleFunc("PUT /v1/agents/{agent}/secrets/{name}", s.requireAuth(s.handleSetAgentSecret))
+	s.mux.HandleFunc("DELETE /v1/agents/{agent}/secrets/{name}", s.requireAuth(s.handleDeleteAgentSecret))
+
+	// Actors, Sealed Sub-Resources, Lifecycle & Interaction
+	s.mux.HandleFunc("POST /v1/agents/{agent}/actors", s.requireAuth(s.handleCreateActor))
+	s.mux.HandleFunc("GET /v1/actors", s.requireAuth(s.handleListActors))
+	s.mux.HandleFunc("GET /v1/actors/{actor}", s.requireAuth(s.handleGetActor))
+	s.mux.HandleFunc("PATCH /v1/actors/{actor}", s.requireAuth(s.handleUpdateActor))
+	s.mux.HandleFunc("DELETE /v1/actors/{actor}", s.requireAuth(s.handleDeleteActor))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/archive", s.requireAuth(s.handleArchiveActor))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/unarchive", s.requireAuth(s.handleUnarchiveActor))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/secrets", s.requireAuth(s.handleListActorSecrets))
+	s.mux.HandleFunc("PUT /v1/actors/{actor}/secrets/{name}", s.requireAuth(s.handleSetActorSecret))
+	s.mux.HandleFunc("DELETE /v1/actors/{actor}/secrets/{name}", s.requireAuth(s.handleDeleteActorSecret))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/mcps", s.requireAuth(s.handleListActorMCPs))
+	s.mux.HandleFunc("PUT /v1/actors/{actor}/mcps/{name}", s.requireAuth(s.handleUpsertActorMCP))
+	s.mux.HandleFunc("DELETE /v1/actors/{actor}/mcps/{name}", s.requireAuth(s.handleDeleteActorMCP))
+	s.mux.HandleFunc("PUT /v1/actors/{actor}/env/{name}", s.requireAuth(s.handleSetActorEnv))
+	s.mux.HandleFunc("DELETE /v1/actors/{actor}/env/{name}", s.requireAuth(s.handleDeleteActorEnv))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/inputs", s.requireAuth(s.handleSendInput))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/inputs", s.requireAuth(s.handleListInputs))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/messages", s.requireAuth(s.handleListMessages))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/events", s.requireAuth(s.handleActorEvents))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/store", s.requireAuth(s.handleListActorStore))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/subagents", s.requireAuth(s.handleListActorSubagents))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/blobs/{digest}", s.requireAuth(s.handleGetActorBlob))
 
 	s.mux.HandleFunc("/", s.handleNotFound)
 }
@@ -134,6 +173,22 @@ func writeCoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, protocol.ErrProviderFailed, err.Error(), nil)
 	case errors.Is(err, core.ErrUnavailable):
 		writeError(w, http.StatusServiceUnavailable, protocol.ErrUnavailable, err.Error(), nil)
+	case errors.Is(err, core.ErrUnsupportedProtocol):
+		writeError(w, http.StatusBadRequest, protocol.ErrUnsupportedProtocol, err.Error(), nil)
+	case errors.Is(err, core.ErrInvalidAgent):
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidAgent, err.Error(), nil)
+	case errors.Is(err, core.ErrUnsupportedFeature):
+		writeError(w, http.StatusBadRequest, protocol.ErrUnsupportedFeature, err.Error(), nil)
+	case errors.Is(err, core.ErrInvalidConfiguration):
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidConfiguration, err.Error(), nil)
+	case errors.Is(err, core.ErrActorBusy):
+		writeError(w, http.StatusConflict, protocol.ErrActorBusy, err.Error(), nil)
+	case errors.Is(err, core.ErrActorArchived):
+		writeError(w, http.StatusConflict, protocol.ErrActorArchived, err.Error(), nil)
+	case errors.Is(err, core.ErrUnknownInput):
+		writeError(w, http.StatusBadRequest, protocol.ErrUnknownInput, err.Error(), nil)
+	case errors.Is(err, core.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidInput, err.Error(), nil)
 	default:
 		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "internal server error", nil)
 	}

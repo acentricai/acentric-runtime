@@ -3,18 +3,26 @@
 package harness
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/blob"
+	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
+	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
@@ -77,24 +85,33 @@ type GenerateParams struct {
 }
 
 type actorRefOverride struct {
+	store  core.Store
 	mu     sync.Mutex
 	counts map[string]int
 }
 
-func (a *actorRefOverride) CountAccountActors(_ context.Context, accountID string) (int, error) {
+func (a *actorRefOverride) CountAccountActors(ctx context.Context, accountID string) (int, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.counts[accountID], nil
+	override, has := a.counts[accountID]
+	a.mu.Unlock()
+	if has {
+		return override, nil
+	}
+	return a.store.CountAccountActors(ctx, accountID)
 }
 
 func (a *actorRefOverride) Set(accountID string, count int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if count < 0 {
+		delete(a.counts, accountID)
+		return
+	}
 	a.counts[accountID] = count
 }
 
 // Runtime represents an isolated black-box test instance of acentric-server backed by
-// real in-memory SQLite and a deterministic controllable clock.
+// real in-memory SQLite, in-memory BlobStore/EventBus, fake executor, and deterministic clock.
 type Runtime struct {
 	BaseURL    string
 	Client     *http.Client
@@ -102,7 +119,11 @@ type Runtime struct {
 
 	ts         *httptest.Server
 	store      *sqlite.Store
+	blobs      *blob.MemoryStore
+	bus        *bus.MemoryBus
+	fakeExec   *fakeexec.Executor
 	registry   *core.ProviderRegistry
+	actorSvc   *core.ActorService
 	fakeAPI    *fake.Provider
 	fakeStrict *fake.Provider
 	fakePlan   *fake.Provider
@@ -129,8 +150,11 @@ func Start(t *testing.T) *Runtime {
 
 	rt := &Runtime{
 		store:     store,
+		blobs:     blob.NewMemory(),
+		bus:       bus.NewMemory(),
+		fakeExec:  fakeexec.New(),
 		now:       time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
-		actorRefs: &actorRefOverride{counts: make(map[string]int)},
+		actorRefs: &actorRefOverride{store: store, counts: make(map[string]int)},
 	}
 
 	rt.fakeAPI = fake.NewAPIKeyProvider("fake", true, rt.Now)
@@ -150,10 +174,15 @@ func Start(t *testing.T) *Runtime {
 		t.Fatalf("init auth service: %v", err)
 	}
 	accountSvc := core.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
+	agentSvc := core.NewAgentService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
+	actorSvc := core.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
+	rt.actorSvc = actorSvc
 
 	ts := httptest.NewServer(server.New(server.Deps{
 		Auth:     authSvc,
 		Accounts: accountSvc,
+		Agents:   agentSvc,
+		Actors:   actorSvc,
 	}))
 	t.Cleanup(ts.Close)
 
@@ -162,6 +191,194 @@ func Start(t *testing.T) *Runtime {
 	rt.ts = ts
 	rt.Client = rt.NewClient(t)
 	return rt
+}
+
+// RegisterFakeBundle registers a fake agent bundle by its exact code string (and SHA-256 hash).
+// Automatically handles configuration.validate and instructions.make cleanly.
+func (r *Runtime) RegisterFakeBundle(code string, def protocol.AgentDefinition, validateConfig func(raw json.RawMessage) protocol.CallOutcome) {
+	sum := sha256.Sum256([]byte(code))
+	hash := hex.EncodeToString(sum[:])
+	bundle := fakeexec.Bundle{
+		Definition: def,
+		Handle: func(_ context.Context, op protocol.BundleOp, bctx protocol.BundleContext, _ core.BundleHost) (protocol.CallOutcome, error) {
+			switch op.Op {
+			case protocol.BundleOpConfigValidate:
+				if validateConfig != nil {
+					return validateConfig(op.Value), nil
+				}
+				if len(op.Value) == 0 || string(op.Value) == "null" {
+					return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{}`)}, nil
+				}
+				return protocol.CallOutcome{OK: true, Value: op.Value}, nil
+			case protocol.BundleOpInstructionsMake:
+				shop := ""
+				if bctx.Configuration != nil {
+					if s, ok := bctx.Configuration["shop"].(string); ok {
+						shop = s
+					}
+				}
+				b, _ := json.Marshal("dynamic:" + shop + ":" + bctx.Model.ID)
+				return protocol.CallOutcome{OK: true, Value: b}, nil
+			default:
+				return protocol.CallOutcome{OK: true, Value: json.RawMessage(`"ok"`)}, nil
+			}
+		},
+	}
+	r.fakeExec.Register(hash, bundle)
+	r.fakeExec.Register(code, bundle)
+}
+
+// SetActorWorking transitions an actor to working (or back to idle) for mutability/SSE tests, returning new epoch.
+func (r *Runtime) SetActorStatus(t *testing.T, actorID string, status protocol.ActorStatus, lastTurn *protocol.TurnEnd) int64 {
+	t.Helper()
+	rec, err := r.store.GetActor(context.Background(), actorID)
+	if err != nil {
+		t.Fatalf("GetActor: %v", err)
+	}
+	saved, err := r.actorSvc.TransitionStatus(context.Background(), actorID, rec.Epoch, status, lastTurn)
+	if err != nil {
+		t.Fatalf("TransitionStatus: %v", err)
+	}
+	return saved.Epoch
+}
+
+// TryStaleEpochCommit attempts to commit a status change with a stale epoch and returns whether ErrConflict occurred.
+func (r *Runtime) TryStaleEpochCommit(actorID string, staleEpoch int64) bool {
+	_, err := r.actorSvc.TransitionStatus(context.Background(), actorID, staleEpoch, protocol.ActorWorking, nil)
+	return errors.Is(err, core.ErrConflict)
+}
+
+// ResolveActorSecret verifies `actor secret ?? agent secret` resolution.
+func (r *Runtime) ResolveActorSecret(t *testing.T, actorID, name string) (string, bool) {
+	t.Helper()
+	v, ok, err := r.actorSvc.ResolveSecret(context.Background(), actorID, name)
+	if err != nil {
+		t.Fatalf("ResolveSecret: %v", err)
+	}
+	return v, ok
+}
+
+// AppendActorMessage persists a conversation entry and emits it onto the live SSE bus.
+func (r *Runtime) AppendActorMessage(t *testing.T, actorID, role string, data any) protocol.ConversationEntry {
+	t.Helper()
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatalf("marshal message: %v", err)
+	}
+	entry, err := r.actorSvc.AppendMessage(context.Background(), actorID, role, raw)
+	if err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	return entry
+}
+
+// PutActorStore writes a KV entry to an actor's durable code-mode store.
+func (r *Runtime) PutActorStore(t *testing.T, actorID, key string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal store value: %v", err)
+	}
+	if err := r.actorSvc.PutStoreKV(context.Background(), actorID, key, raw); err != nil {
+		t.Fatalf("PutStoreKV: %v", err)
+	}
+}
+
+// PutActorBlob stores raw bytes and links them to actorID.
+func (r *Runtime) PutActorBlob(t *testing.T, actorID, mediaType string, data []byte) string {
+	t.Helper()
+	digest, err := r.actorSvc.PutActorBlob(context.Background(), actorID, mediaType, data)
+	if err != nil {
+		t.Fatalf("PutActorBlob: %v", err)
+	}
+	return digest
+}
+
+// CreateChildActor inserts a direct subagent child actor for subagent-listing / cascade tests.
+func (r *Runtime) CreateChildActor(t *testing.T, parentID, parentName, agentID, depID string) string {
+	t.Helper()
+	childID := "act_child_" + strings.ReplaceAll(parentID, "act_", "")[:8]
+	rec, err := r.store.CreateActor(context.Background(), core.ActorRecord{
+		ID:                childID,
+		AgentID:           agentID,
+		DeploymentID:      depID,
+		DeploymentVersion: 1,
+		Model:             protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},
+		Accounts:          map[string]string{},
+		ParentID:          &parentID,
+		ParentName:        &parentName,
+		Status:            protocol.ActorIdle,
+		Epoch:             1,
+		CreatedAt:         r.Now().UnixMilli(),
+	}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChildActor: %v", err)
+	}
+	return rec.ID
+}
+
+// SSEFrame represents one parsed Server-Sent Event frame.
+type SSEFrame struct {
+	ID    string
+	Event string
+	Data  string
+}
+
+// OpenSSE opens an SSE stream to path and returns a channel of parsed frames + cancel func.
+func (r *Runtime) OpenSSE(t *testing.T, client *http.Client, path, bearer, lastEventID string) (<-chan SSEFrame, context.CancelFunc) {
+	t.Helper()
+	if client == nil {
+		client = r.Client
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.BaseURL+path, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("new SSE request: %v", err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET SSE %s: %v", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		_ = resp.Body.Close()
+		t.Fatalf("expected 200 on SSE %s, got %d", path, resp.StatusCode)
+	}
+
+	ch := make(chan SSEFrame, 32)
+	go func() {
+		defer resp.Body.Close()
+		defer close(ch)
+		scanner := bufio.NewScanner(resp.Body)
+		var cur SSEFrame
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == "" {
+				if cur.Event != "" || cur.Data != "" {
+					ch <- cur
+					cur = SSEFrame{}
+				}
+				continue
+			}
+			switch {
+			case strings.HasPrefix(line, "id: "):
+				cur.ID = strings.TrimPrefix(line, "id: ")
+			case strings.HasPrefix(line, "event: "):
+				cur.Event = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				cur.Data = strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}()
+	return ch, cancel
 }
 
 // SetAccountActors sets the simulated active actor count referencing accountID.
@@ -334,6 +551,31 @@ func (r *Runtime) DoJSON(t *testing.T, client *http.Client, method, path string,
 		}
 	}
 	return resp
+}
+
+// GetRaw performs a GET request and returns raw response bytes and HTTP response.
+func (r *Runtime) GetRaw(t *testing.T, client *http.Client, path, bearer string) (*http.Response, []byte) {
+	t.Helper()
+	if client == nil {
+		client = r.Client
+	}
+	req, err := http.NewRequest(http.MethodGet, r.BaseURL+path, nil)
+	if err != nil {
+		t.Fatalf("new GET %s: %v", path, err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read GET %s: %v", path, err)
+	}
+	return resp, b
 }
 
 // SetupOwner runs POST /v1/setup on r.Client and asserts 201 Created.

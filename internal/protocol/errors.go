@@ -4,15 +4,23 @@ package protocol
 type ErrorCode string
 
 const (
-	ErrInvalidRequest ErrorCode = "invalid_request"
-	ErrUnauthorized   ErrorCode = "unauthorized"
-	ErrForbidden      ErrorCode = "forbidden"
-	ErrNotFound       ErrorCode = "not_found"
-	ErrConflict       ErrorCode = "conflict"
-	ErrNameTaken      ErrorCode = "name_taken"
-	ErrProviderFailed ErrorCode = "provider_failed"
-	ErrUnavailable    ErrorCode = "unavailable"
-	ErrInternal       ErrorCode = "internal_error"
+	ErrInvalidRequest       ErrorCode = "invalid_request"
+	ErrUnauthorized         ErrorCode = "unauthorized"
+	ErrForbidden            ErrorCode = "forbidden"
+	ErrNotFound             ErrorCode = "not_found"
+	ErrConflict             ErrorCode = "conflict"
+	ErrNameTaken            ErrorCode = "name_taken"
+	ErrProviderFailed       ErrorCode = "provider_failed"
+	ErrUnavailable          ErrorCode = "unavailable"
+	ErrUnsupportedProtocol  ErrorCode = "unsupported_protocol"
+	ErrInvalidAgent         ErrorCode = "invalid_agent"
+	ErrUnsupportedFeature   ErrorCode = "unsupported_feature"
+	ErrInvalidConfiguration ErrorCode = "invalid_configuration"
+	ErrActorBusy            ErrorCode = "actor_busy"
+	ErrActorArchived        ErrorCode = "actor_archived"
+	ErrUnknownInput         ErrorCode = "unknown_input"
+	ErrInvalidInput         ErrorCode = "invalid_input"
+	ErrInternal             ErrorCode = "internal_error"
 )
 
 // ErrorBody is the inner payload of all /v1 JSON error responses.

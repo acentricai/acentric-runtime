@@ -15,7 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/blob"
+	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executor/workerd"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
@@ -65,13 +68,34 @@ func main() {
 	)
 	accountSvc := core.NewAccountService(store, sealer, registry, store, nil)
 
+	blobStore, err := blob.OpenFS(filepath.Join(*dataDir, "blobs"))
+	if err != nil {
+		logger.Error("open blob store", "error", err)
+		os.Exit(1)
+	}
+	eventBus := bus.NewMemory()
+	execSvc, err := workerd.New(workerd.Options{})
+	if err != nil {
+		logger.Error("initialize workerd executor", "error", err)
+		os.Exit(1)
+	}
+	defer execSvc.Close()
+
+	agentSvc := core.NewAgentService(store, blobStore, sealer, execSvc, nil)
+	actorSvc := core.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
+
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
 	}
 
 	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           server.New(server.Deps{Auth: authSvc, Accounts: accountSvc}),
+		Addr: *addr,
+		Handler: server.New(server.Deps{
+			Auth:     authSvc,
+			Accounts: accountSvc,
+			Agents:   agentSvc,
+			Actors:   actorSvc,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

@@ -1,0 +1,489 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+
+	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+// --- Deployments, Agents & Agent Secrets ---
+
+func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.DeployRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	res, err := s.deps.Agents.Deploy(r.Context(), p, req)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if !res.Created {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.deps.Agents.ListAgents(r.Context(), p, r.URL.Query().Get("name"), limit, r.URL.Query().Get("cursor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	ag, err := s.deps.Agents.GetAgent(r.Context(), p, r.PathValue("agent"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ag)
+}
+
+func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.UpdateAgentRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	ag, err := s.deps.Agents.SetActiveVersion(r.Context(), p, r.PathValue("agent"), req.ActiveVersion)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ag)
+}
+
+func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	force := r.URL.Query().Get("force") == "true"
+	if err := s.deps.Agents.DeleteAgent(r.Context(), p, r.PathValue("agent"), force); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.deps.Agents.ListDeployments(r.Context(), p, r.PathValue("agent"), limit, r.URL.Query().Get("cursor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	dep, err := s.deps.Agents.GetDeployment(r.Context(), p, r.PathValue("agent"), r.PathValue("deployment"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dep)
+}
+
+func (s *Server) handleGetDeploymentCode(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	code, err := s.deps.Agents.GetDeploymentCode(r.Context(), p, r.PathValue("agent"), r.PathValue("deployment"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.DeploymentCodeResponse{Code: code})
+}
+
+func (s *Server) handleListAgentSecrets(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	res, err := s.deps.Agents.ListSecrets(r.Context(), p, r.PathValue("agent"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSetAgentSecret(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.SetSecretRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.deps.Agents.SetSecret(r.Context(), p, r.PathValue("agent"), r.PathValue("name"), req.Value); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDeleteAgentSecret(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	if err := s.deps.Agents.DeleteSecret(r.Context(), p, r.PathValue("agent"), r.PathValue("name")); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Actors, Sealed Sub-Resources & Lifecycle ---
+
+func (s *Server) handleCreateActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.CreateActorRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	res, err := s.deps.Actors.CreateActor(r.Context(), p, r.PathValue("agent"), req)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if !res.Created {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handleListActors(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	res, err := s.deps.Actors.ListActors(r.Context(), p, core.ActorListFilter{
+		AgentID:    q.Get("agent"),
+		Provider:   q.Get("provider"),
+		Status:     q.Get("status"),
+		Name:       q.Get("name"),
+		ExternalID: q.Get("externalId"),
+		ParentID:   q.Get("parent"),
+	}, limit, q.Get("cursor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	actor, err := s.deps.Actors.GetActor(r.Context(), p, r.PathValue("actor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, actor)
+}
+
+func (s *Server) handleUpdateActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.UpdateActorRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	actor, err := s.deps.Actors.UpdateActor(r.Context(), p, r.PathValue("actor"), req)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, actor)
+}
+
+func (s *Server) handleDeleteActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	force := r.URL.Query().Get("force") == "true"
+	if err := s.deps.Actors.DeleteActor(r.Context(), p, r.PathValue("actor"), force); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleArchiveActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	actor, err := s.deps.Actors.ArchiveActor(r.Context(), p, r.PathValue("actor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, actor)
+}
+
+func (s *Server) handleUnarchiveActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	actor, err := s.deps.Actors.UnarchiveActor(r.Context(), p, r.PathValue("actor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, actor)
+}
+
+func (s *Server) handleListActorSecrets(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	res, err := s.deps.Actors.ListActorSecrets(r.Context(), p, r.PathValue("actor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSetActorSecret(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.SetSecretRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.deps.Actors.SetActorSecret(r.Context(), p, r.PathValue("actor"), r.PathValue("name"), req.Value); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDeleteActorSecret(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	if err := s.deps.Actors.DeleteActorSecret(r.Context(), p, r.PathValue("actor"), r.PathValue("name")); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListActorMCPs(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	res, err := s.deps.Actors.ListActorMCPs(r.Context(), p, r.PathValue("actor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleUpsertActorMCP(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.UpsertMCPRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	mcp, err := s.deps.Actors.UpsertActorMCP(r.Context(), p, r.PathValue("actor"), r.PathValue("name"), req)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mcp)
+}
+
+func (s *Server) handleDeleteActorMCP(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	if err := s.deps.Actors.DeleteActorMCP(r.Context(), p, r.PathValue("actor"), r.PathValue("name")); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSetActorEnv(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.SetSecretRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.deps.Actors.SetActorEnv(r.Context(), p, r.PathValue("actor"), r.PathValue("name"), req.Value); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDeleteActorEnv(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	if err := s.deps.Actors.DeleteActorEnv(r.Context(), p, r.PathValue("actor"), r.PathValue("name")); err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Inputs, Messages, Store, Blobs, Subagents & Whole-Message SSE ---
+
+func (s *Server) handleSendInput(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var req protocol.SendInputRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	res, err := s.deps.Actors.SendInput(r.Context(), p, r.PathValue("actor"), req)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, res)
+}
+
+func (s *Server) handleListInputs(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	pendingOnly := r.URL.Query().Get("pending") == "true"
+	res, err := s.deps.Actors.ListInputs(r.Context(), p, r.PathValue("actor"), pendingOnly, limit, r.URL.Query().Get("cursor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	var afterSeq, beforeSeq int64
+	if raw := q.Get("after"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "after must be a non-negative integer", nil)
+			return
+		}
+		afterSeq = n
+	}
+	if raw := q.Get("before"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "before must be a positive integer", nil)
+			return
+		}
+		beforeSeq = n
+	}
+	asc := q.Get("order") != "desc"
+	res, err := s.deps.Actors.ListMessages(r.Context(), p, r.PathValue("actor"), afterSeq, beforeSeq, asc, limit)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	var afterSeq int64
+	rawAfter := r.Header.Get("Last-Event-ID")
+	if rawAfter == "" {
+		rawAfter = r.URL.Query().Get("after")
+	}
+	if rawAfter != "" {
+		n, err := strconv.ParseInt(rawAfter, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "after / Last-Event-ID must be a non-negative integer", nil)
+			return
+		}
+		afterSeq = n
+	}
+
+	replay, liveCh, unsub, err := s.deps.Actors.SubscribeEvents(r.Context(), p, r.PathValue("actor"), afterSeq)
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	defer unsub()
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "streaming unsupported", nil)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	var lastSeq = afterSeq
+	writeEvent := func(ev protocol.ActorEvent) bool {
+		if ev.Type == "message" && ev.Entry != nil {
+			if ev.Entry.Seq <= lastSeq {
+				return true
+			}
+			lastSeq = ev.Entry.Seq
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return false
+		}
+		if ev.Type == "message" && ev.Entry != nil {
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", ev.Entry.Seq, raw); err != nil {
+				return false
+			}
+		} else {
+			if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", raw); err != nil {
+				return false
+			}
+		}
+		flusher.Flush()
+		return true
+	}
+
+	for _, ev := range replay {
+		if !writeEvent(ev) {
+			return
+		}
+	}
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case raw, open := <-liveCh:
+			if !open {
+				return
+			}
+			var ev protocol.ActorEvent
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				continue
+			}
+			if !writeEvent(ev) {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleListActorStore(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	res, err := s.deps.Actors.ListStore(r.Context(), p, r.PathValue("actor"), r.URL.Query().Get("key"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListActorSubagents(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	res, err := s.deps.Actors.ListSubagents(r.Context(), p, r.PathValue("actor"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetActorBlob(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	data, mediaType, err := s.deps.Actors.GetActorBlob(r.Context(), p, r.PathValue("actor"), r.PathValue("digest"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func parseLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return 50, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "limit must be a positive integer", nil)
+		return 0, false
+	}
+	return n, true
+}
