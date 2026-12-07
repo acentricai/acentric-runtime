@@ -30,8 +30,12 @@ type AgentService struct {
 	blobs    BlobStore
 	sealer   Sealer
 	executor Executor
+	audit    AuditRecorder
 	now      func() time.Time
 }
+
+// SetAudit attaches an immutable audit recorder for deploy/agent/secret mutations.
+func (s *AgentService) SetAudit(audit AuditRecorder) { s.audit = audit }
 
 // NewAgentService constructs an AgentService.
 func NewAgentService(store Store, blobs BlobStore, sealer Sealer, executor Executor, now func() time.Time) *AgentService {
@@ -175,6 +179,13 @@ func (s *AgentService) Deploy(ctx context.Context, p protocol.Principal, req pro
 	if err != nil {
 		return protocol.DeployResponse{}, err
 	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "deployment.create", "agent", agentRec.ID, agentRec.Name, map[string]any{
+			"deployment": depRec.ID,
+			"version":    depRec.Version,
+			"activate":   activate,
+		})
+	}
 	return protocol.DeployResponse{
 		Agent:        toAgentDTO(agentRec),
 		Deployment:   toDeploymentDTO(depRec),
@@ -245,6 +256,9 @@ func (s *AgentService) SetActiveVersion(ctx context.Context, p protocol.Principa
 	if err != nil {
 		return protocol.Agent{}, err
 	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "agent.update", "agent", updated.ID, updated.Name, map[string]any{"activeVersion": version})
+	}
 	return toAgentDTO(updated), nil
 }
 
@@ -257,7 +271,13 @@ func (s *AgentService) DeleteAgent(ctx context.Context, p protocol.Principal, id
 	if !canAgentByIDOrName(p, protocol.PermAgentsDeploy, rec.ID, rec.Name) {
 		return fmt.Errorf("%w: requires agents:deploy permission", ErrForbidden)
 	}
-	return s.store.DeleteAgent(ctx, rec.ID, force)
+	if err := s.store.DeleteAgent(ctx, rec.ID, force); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "agent.delete", "agent", rec.ID, rec.Name, map[string]any{"force": force})
+	}
+	return nil
 }
 
 // ListDeployments lists immutable deployments for an agent, newest first.
@@ -353,11 +373,17 @@ func (s *AgentService) SetSecret(ctx context.Context, p protocol.Principal, idOr
 	if err != nil {
 		return err
 	}
-	return s.store.SetAgentSecret(ctx, rec.ID, SealedSecretRecord{
+	if err := s.store.SetAgentSecret(ctx, rec.ID, SealedSecretRecord{
 		Name:        name,
 		SealedValue: sealed,
 		UpdatedAt:   s.now().UnixMilli(),
-	})
+	}); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "agent.secret.set", "agent", rec.ID, rec.Name, map[string]any{"secret": name})
+	}
+	return nil
 }
 
 // DeleteSecret removes an agent-level secret.
@@ -369,7 +395,13 @@ func (s *AgentService) DeleteSecret(ctx context.Context, p protocol.Principal, i
 	if !canAgentByIDOrName(p, protocol.PermSecretsWrite, rec.ID, rec.Name) {
 		return fmt.Errorf("%w: requires secrets:write permission", ErrForbidden)
 	}
-	return s.store.DeleteAgentSecret(ctx, rec.ID, name)
+	if err := s.store.DeleteAgentSecret(ctx, rec.ID, name); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "agent.secret.delete", "agent", rec.ID, rec.Name, map[string]any{"secret": name})
+	}
+	return nil
 }
 
 func (s *AgentService) computeUnsetSecrets(ctx context.Context, agentID string, declared []string) ([]string, error) {

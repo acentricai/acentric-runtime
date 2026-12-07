@@ -40,6 +40,8 @@ type Harness struct {
 	actors   *ActorService
 	settings *SettingsService
 	machines *MachineService
+	usage    UsageRecorder
+	audit    AuditRecorder
 	code     CodeRunner
 	mcp      MCPClient
 	search   SearchClient
@@ -55,6 +57,12 @@ var _ ToolProxyHandler = (*Harness)(nil)
 // SetMachines attaches the MachineService used by machine:true actors for bash, scheduled bash, and isolate file bridging.
 func (h *Harness) SetMachines(m *MachineService) {
 	h.machines = m
+}
+
+// SetOps attaches usage and audit recorders for immutable model-call metering and control-plane auditing.
+func (h *Harness) SetOps(usage UsageRecorder, audit AuditRecorder) {
+	h.usage = usage
+	h.audit = audit
 }
 
 type activeTurn struct {
@@ -259,6 +267,13 @@ func (h *Harness) Abort(ctx context.Context, p protocol.Principal, actorID strin
 
 	// Mark waiting mailbox inputs quiet
 	_, _ = h.store.MarkPendingInputsQuiet(ctx, actor.ID)
+	if h.audit != nil {
+		h.audit.RecordAudit(ctx, p, "actor.abort", "actor", actor.ID, derefStr(actor.Name), map[string]any{
+			"interrupted": interrupted,
+			"tasks":       len(runningTasks),
+			"agents":      stoppedAgents,
+		})
+	}
 
 	dto, err := h.actors.GetActor(ctx, p, actor.ID)
 	if err != nil {
@@ -352,15 +367,17 @@ func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID str
 
 	summaryText := fmt.Sprintf("Compacted %d conversation entries (up to seq %d).", len(msgs), lastSeq)
 	if prov != nil {
-		if cred, baseURL, err := h.resolveActorProviderCredential(ctx, actor); err == nil {
+		if rc, err := h.resolveActorProviderCredential(ctx, actor); err == nil {
+			start := h.now()
 			res, genErr := prov.Generate(ctx, GenerateRequest{
-				Credential:   cred,
-				BaseURL:      baseURL,
+				Credential:   rc.Secret,
+				BaseURL:      rc.BaseURL,
 				Model:        actor.Model.ID,
 				SystemPrompt: "Summarize the conversation concisely, preserving key facts, decisions, and pending work.",
 				Messages:     h.projectMessagesForProvider(msgs, prov),
 				Reasoning:    protocol.ReasoningLow,
 			})
+			h.recordModelUsage(context.Background(), actor, rc, "compaction", res, genErr, h.now().Sub(start).Milliseconds())
 			if genErr == nil {
 				view := prov.Read(res.Message)
 				if strings.TrimSpace(view.Text) != "" {
@@ -599,7 +616,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
-		cred, baseURL, err := h.resolveActorProviderCredential(ctx, actor)
+		rc, err := h.resolveActorProviderCredential(ctx, actor)
 		if err != nil {
 			endTurn("failed", err.Error())
 			return
@@ -613,9 +630,10 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
+		callStart := h.now()
 		genRes, err := h.generateWithRetry(ctx, prov, GenerateRequest{
-			Credential:   cred,
-			BaseURL:      baseURL,
+			Credential:   rc.Secret,
+			BaseURL:      rc.BaseURL,
 			Model:        actor.Model.ID,
 			SystemPrompt: systemPrompt,
 			Messages:     history,
@@ -623,6 +641,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			Reasoning:    actor.Model.Reasoning,
 			WebSearch:    dep.Definition.WebSearch && prov.Spec().Capabilities.WebSearch,
 		})
+		h.recordModelUsage(context.Background(), actor, rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
 		if err != nil {
 			if ctx.Err() != nil || at.interrupted {
 				endTurn("interrupted", "turn interrupted")
@@ -1877,18 +1896,25 @@ func (h *Harness) generateWithRetry(ctx context.Context, prov ModelProvider, req
 	return GenerateResult{}, lastErr
 }
 
-func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *ActorRecord) (protocol.Secret, string, error) {
+type resolvedCredential struct {
+	Secret    protocol.Secret
+	BaseURL   string
+	AccountID string
+	CredKind  protocol.CredentialKind
+}
+
+func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *ActorRecord) (resolvedCredential, error) {
 	var rec *AccountRecord
 	if accID, ok := actor.Accounts[actor.Model.Provider]; ok && accID != "" {
 		var err error
 		rec, err = h.store.GetAccount(ctx, accID)
 		if err != nil {
-			return protocol.Secret{}, "", fmt.Errorf("configured account %q not found", accID)
+			return resolvedCredential{}, fmt.Errorf("configured account %q not found", accID)
 		}
 	} else {
 		accs, _, err := h.store.ListAccounts(ctx, actor.Model.Provider, 50, "")
 		if err != nil {
-			return protocol.Secret{}, "", err
+			return resolvedCredential{}, err
 		}
 		for i := range accs {
 			if accs[i].Default {
@@ -1901,23 +1927,81 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 		}
 	}
 	if rec == nil {
-		return protocol.Secret{}, "", fmt.Errorf("no account configured for provider %q", actor.Model.Provider)
+		return resolvedCredential{}, fmt.Errorf("no account configured for provider %q", actor.Model.Provider)
 	}
 	raw, err := h.sealer.Open(rec.SealedCredential)
 	if err != nil {
-		return protocol.Secret{}, "", err
+		return resolvedCredential{}, err
 	}
 	baseURL := ""
 	if rec.BaseURL != nil {
 		baseURL = *rec.BaseURL
 	}
+	sec := protocol.NewSecret(string(raw))
 	if rec.Credential == protocol.CredentialAPIKey {
 		var payload sealedAPIKeyPayload
 		if err := json.Unmarshal(raw, &payload); err == nil && payload.APIKey != "" {
-			return protocol.NewSecret(payload.APIKey), baseURL, nil
+			sec = protocol.NewSecret(payload.APIKey)
 		}
 	}
-	return protocol.NewSecret(string(raw)), baseURL, nil
+	return resolvedCredential{
+		Secret:    sec,
+		BaseURL:   baseURL,
+		AccountID: rec.ID,
+		CredKind:  rec.Credential,
+	}, nil
+}
+
+func (h *Harness) recordModelUsage(ctx context.Context, actor *ActorRecord, rc resolvedCredential, kind string, res GenerateResult, genErr error, elapsedMs int64) {
+	if h.usage == nil || actor == nil {
+		return
+	}
+	rootID := actor.ID
+	cur := actor
+	for depth := 0; depth < 16 && cur != nil && cur.ParentID != nil && *cur.ParentID != ""; depth++ {
+		parent, err := h.store.GetActor(ctx, *cur.ParentID)
+		if err != nil {
+			rootID = *cur.ParentID
+			break
+		}
+		rootID = parent.ID
+		cur = parent
+	}
+	dur := res.Usage.DurationMs
+	if dur <= 0 && elapsedMs > 0 {
+		dur = elapsedMs
+	}
+	rec := UsageCallRecord{
+		ActorID:     actor.ID,
+		RootActorID: rootID,
+		AgentID:     actor.AgentID,
+		Version:     actor.DeploymentVersion,
+		AccountID:   rc.AccountID,
+		Provider:    actor.Model.Provider,
+		Model:       actor.Model.ID,
+		Kind:        kind,
+		DurationMs:  dur,
+		At:          h.now().UnixMilli(),
+	}
+	if genErr != nil {
+		rec.Failed = true
+		fk := protocol.FailureOther
+		var pErr *ProviderError
+		if errors.As(genErr, &pErr) && pErr.Kind != "" {
+			fk = pErr.Kind
+		}
+		rec.Failure = &fk
+	} else {
+		rec.TotalInput = int64(res.Usage.TotalInput)
+		rec.Input = int64(res.Usage.Input)
+		rec.CachedInput = int64(res.Usage.CacheRead)
+		rec.CacheWrite = int64(res.Usage.CacheWrite)
+		rec.Output = int64(res.Usage.Output)
+		rec.Reasoning = int64(res.Usage.Reasoning)
+		rec.WebSearches = res.Usage.WebSearches
+		rec.Cost, rec.CostSource = EstimateModelCost(actor.Model.ID, res.Usage, rc.CredKind)
+	}
+	_ = h.usage.RecordUsage(ctx, rec)
 }
 
 func (h *Harness) buildPostCompactionNotice(ctx context.Context, actor *ActorRecord) string {

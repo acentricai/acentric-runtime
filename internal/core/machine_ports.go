@@ -45,6 +45,7 @@ type MachineTransport interface {
 	StopCommand(ctx context.Context, machineID, cmdID string) error
 	ReadFile(ctx context.Context, machineID, path string, from, max int64) (data []byte, totalSize int64, err error)
 	WriteFile(ctx context.Context, machineID, path string, from int64, data []byte) (int64, error)
+	Upgrade(ctx context.Context, machineID, targetVersion, downloadURL, sha256Hex string) (newVersion string, err error)
 	Disconnect(machineID string)
 	WaitOnline(ctx context.Context, machineID string) error
 }

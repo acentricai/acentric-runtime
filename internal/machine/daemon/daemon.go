@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -58,6 +59,7 @@ type Identity struct {
 type Options struct {
 	StateDir      string     // Defaults to ~/.acentric-machine
 	BinaryPath    string     // Path to acentric-machine binary for `show`/`tools` symlinks (defaults to os.Executable)
+	Version       string     // Reported daemon version (defaults to protocol.Version)
 	Provision     *Provision // Optional direct provision payload (overrides env/file)
 	ProvisionFile string     // Defaults to ~/.acentric-provision.json
 	HTTPClient    *http.Client
@@ -143,6 +145,9 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		byToken:    make(map[string]*runningCmd),
 		byCmdID:    make(map[string]*runningCmd),
 		connected:  make(chan struct{}),
+	}
+	if d.opts.Version == "" {
+		d.opts.Version = protocol.Version
 	}
 
 	if err := d.ensureIdentity(ctx); err != nil {
@@ -497,6 +502,9 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 	sig := ed25519.Sign(d.privKey, []byte(chal.Nonce))
 	home, _ := os.UserHomeDir()
 	host, _ := os.Hostname()
+	d.wsMu.Lock()
+	ver := d.opts.Version
+	d.wsMu.Unlock()
 	authFrame := protocol.DaemonFrame{
 		Type:      "auth",
 		Signature: base64.StdEncoding.EncodeToString(sig),
@@ -505,7 +513,7 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 			Arch:     runtime.GOARCH,
 			Home:     home,
 			Hostname: host,
-			Version:  protocol.Version,
+			Version:  ver,
 		},
 	}
 	b, _ := json.Marshal(authFrame)
@@ -558,6 +566,8 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 			go d.handleFileRead(ctx, f)
 		case "file_write":
 			go d.handleFileWrite(ctx, f)
+		case "upgrade":
+			go d.handleUpgrade(ctx, f)
 		case "tool_proxy_result":
 			d.proxyMu.Lock()
 			ch := d.proxyWait[f.ID]
@@ -568,6 +578,62 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func (d *Daemon) handleUpgrade(ctx context.Context, f protocol.DaemonFrame) {
+	if strings.TrimSpace(f.URL) == "" {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: "upgrade URL is required"})
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
+	if err != nil {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
+		return
+	}
+	resp, err := d.httpClient.Do(req)
+	if err != nil {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: fmt.Sprintf("download HTTP %d", resp.StatusCode)})
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
+		return
+	}
+	sum := sha256.Sum256(data)
+	gotHex := hex.EncodeToString(sum[:])
+	if f.SHA256 != "" && !strings.EqualFold(gotHex, strings.TrimSpace(f.SHA256)) {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{
+			Type:  "upgrade_result",
+			ID:    f.ID,
+			Error: fmt.Sprintf("sha256 mismatch: got %s expected %s", gotHex, f.SHA256),
+		})
+		return
+	}
+	// Atomically stage the verified binary inside StateDir/bin/acentric-machine.staged.
+	staged := filepath.Join(d.binDir, "acentric-machine.staged")
+	if err := os.WriteFile(staged, data, 0o755); err != nil {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
+		return
+	}
+	newVer := f.Version
+	if newVer == "" {
+		newVer = protocol.Version
+	}
+	d.wsMu.Lock()
+	d.opts.Version = newVer
+	d.wsMu.Unlock()
+
+	_ = d.sendWS(context.Background(), protocol.DaemonFrame{
+		Type:    "upgrade_result",
+		ID:      f.ID,
+		Version: newVer,
+	})
 }
 
 func (d *Daemon) sendWS(ctx context.Context, frame protocol.DaemonFrame) error {

@@ -22,6 +22,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/executor/workerd"
 	"github.com/acentricai/acentric-runtime/internal/machine"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
@@ -35,6 +36,8 @@ func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	dataDir := flag.String("data-dir", ".acentric", "Directory for SQLite database and master key")
 	publicURL := flag.String("public-url", "http://127.0.0.1:8080", "Public server URL used for sandbox provisioning")
+	downloadsDir := flag.String("downloads-dir", "", "Optional directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
+	releaseFeedURL := flag.String("release-feed", "", "Optional JSON release feed URL for /v1/updates")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -101,6 +104,25 @@ func main() {
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
+	var binProv core.MachineBinaryProvider
+	if *downloadsDir != "" {
+		binProv = &ops.DirBinaryProvider{Dir: *downloadsDir}
+	}
+	opsSvc := core.NewOpsService(
+		store, sealer, machineHub,
+		ops.NewBackupExecutor(store, filepath.Join(*dataDir, "blobs")),
+		&ops.HTTPReleaseFeed{URL: *releaseFeedURL},
+		binProv,
+		nil,
+	)
+	authSvc.SetAudit(opsSvc)
+	accountSvc.SetAudit(opsSvc)
+	agentSvc.SetAudit(opsSvc)
+	actorSvc.SetAudit(opsSvc)
+	settingsSvc.SetAudit(opsSvc)
+	harnessSvc.SetOps(opsSvc, opsSvc)
+	machineSvc.SetOps(opsSvc, binProv)
+
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
 	}
@@ -116,6 +138,7 @@ func main() {
 			Settings:  settingsSvc,
 			Machines:  machineSvc,
 			MachineWS: machineHub,
+			Ops:       opsSvc,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

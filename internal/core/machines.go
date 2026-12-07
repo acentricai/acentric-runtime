@@ -26,6 +26,8 @@ type MachineService struct {
 	sealer    Sealer
 	transport MachineTransport
 	sandboxes *SandboxProviderRegistry
+	binaries  MachineBinaryProvider
+	audit     AuditRecorder
 	serverURL string
 	now       func() time.Time
 
@@ -65,6 +67,12 @@ func NewMachineService(
 // SetServerURL sets the external URL embedded in sandbox provision payloads.
 func (s *MachineService) SetServerURL(u string) { s.serverURL = strings.TrimRight(u, "/") }
 
+// SetOps attaches audit logging and bundled machine binary downloads for daemon upgrades.
+func (s *MachineService) SetOps(audit AuditRecorder, binaries MachineBinaryProvider) {
+	s.audit = audit
+	s.binaries = binaries
+}
+
 // --- Connected Machines & Enrollment ---
 
 func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal, req protocol.CreateMachineRequest) (protocol.MachineTokenResponse, error) {
@@ -96,6 +104,9 @@ func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal
 	}
 	if err := s.store.CreateMachine(ctx, rec); err != nil {
 		return protocol.MachineTokenResponse{}, err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "machine.create", "machine", rec.ID, rec.Name, map[string]any{"kind": rec.Kind})
 	}
 	return protocol.MachineTokenResponse{
 		Machine:   s.toMachineDTO(rec),
@@ -288,7 +299,114 @@ func (s *MachineService) DeleteMachine(ctx context.Context, p protocol.Principal
 	if s.transport != nil {
 		s.transport.Disconnect(rec.ID)
 	}
-	return s.store.DeleteMachine(ctx, rec.ID)
+	if err := s.store.DeleteMachine(ctx, rec.ID); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "machine.delete", "machine", rec.ID, rec.Name, map[string]any{"kind": rec.Kind, "force": force})
+	}
+	return nil
+}
+
+// UpgradeMachine upgrades a single online machine daemon to the server's current version ([SRV-023]).
+func (s *MachineService) UpgradeMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineUpdate, error) {
+	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
+		return protocol.MachineUpdate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
+	}
+	rec, err := s.store.GetMachine(ctx, idOrName)
+	if err != nil {
+		return protocol.MachineUpdate{}, err
+	}
+	if s.transport == nil || !s.transport.IsOnline(rec.ID) {
+		return protocol.MachineUpdate{}, fmt.Errorf("%w: machine %q is offline", ErrMachineOffline, rec.Name)
+	}
+	upd := s.upgradeOneOnline(ctx, p, rec)
+	return upd, nil
+}
+
+// BulkUpgradeMachines upgrades all outdated online machines to the server's current version ([SRV-023]).
+func (s *MachineService) BulkUpgradeMachines(ctx context.Context, p protocol.Principal) (protocol.BulkMachineUpgradeResponse, error) {
+	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
+		return protocol.BulkMachineUpgradeResponse{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
+	}
+	recs, err := s.store.ListMachines(ctx, "", "", "")
+	if err != nil {
+		return protocol.BulkMachineUpgradeResponse{}, err
+	}
+	items := make([]protocol.MachineUpdate, 0)
+	for i := range recs {
+		r := &recs[i]
+		if s.transport == nil || !s.transport.IsOnline(r.ID) {
+			continue
+		}
+		if r.Version != nil && *r.Version == protocol.Version {
+			continue
+		}
+		items = append(items, s.upgradeOneOnline(ctx, p, r))
+	}
+	return protocol.BulkMachineUpgradeResponse{Items: items}, nil
+}
+
+func (s *MachineService) upgradeOneOnline(ctx context.Context, p protocol.Principal, rec *MachineRecord) protocol.MachineUpdate {
+	fromVer := derefStr(rec.Version)
+	upd := protocol.MachineUpdate{
+		Machine:     rec.ID,
+		Name:        rec.Name,
+		FromVersion: fromVer,
+		ToVersion:   protocol.Version,
+	}
+	if fromVer == protocol.Version {
+		upd.Status = "current"
+		return upd
+	}
+	osName := derefStr(rec.OS)
+	arch := derefStr(rec.Arch)
+	if osName == "" || arch == "" {
+		msg := "machine did not report os/arch"
+		upd.Status = "failed"
+		upd.Error = &msg
+		return upd
+	}
+	if s.binaries == nil {
+		msg := "machine binary downloads not configured on server"
+		upd.Status = "failed"
+		upd.Error = &msg
+		return upd
+	}
+	_, shaHex, err := s.binaries.GetBinary(osName, arch)
+	if err != nil {
+		msg := err.Error()
+		upd.Status = "failed"
+		upd.Error = &msg
+		return upd
+	}
+	dlURL := strings.TrimRight(s.serverURL, "/") + "/downloads/machine/" + osName + "/" + arch + "/acentric-machine"
+	newVer, err := s.transport.Upgrade(ctx, rec.ID, protocol.Version, dlURL, shaHex)
+	if err != nil {
+		msg := err.Error()
+		upd.Status = "failed"
+		upd.Error = &msg
+		return upd
+	}
+	if newVer == "" {
+		newVer = protocol.Version
+	}
+	s.stateMu.Lock()
+	if latest, gErr := s.store.GetMachine(ctx, rec.ID); gErr == nil {
+		latest.Version = &newVer
+		_ = s.store.UpdateMachine(ctx, *latest)
+	}
+	s.stateMu.Unlock()
+
+	upd.ToVersion = newVer
+	upd.Status = "upgraded"
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "machine.upgrade", "machine", rec.ID, rec.Name, map[string]any{
+			"fromVersion": fromVer,
+			"toVersion":   newVer,
+		})
+	}
+	return upd
 }
 
 // --- Direct Commands & Chunked Files ---
@@ -757,7 +875,66 @@ func (s *MachineService) DeleteSandboxTemplate(ctx context.Context, p protocol.P
 			}
 		}
 	}
-	return s.store.DeleteSandboxTemplate(ctx, acc.ID, tpl.ID)
+	if err := s.store.DeleteSandboxTemplate(ctx, acc.ID, tpl.ID); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "sandbox_template.delete", "sandbox_template", tpl.ID, tpl.Name, map[string]any{"account": acc.ID})
+	}
+	return nil
+}
+
+// RebuildSandboxTemplate rebuilds an existing snapshot template with the server's current daemon ([SRV-024]).
+func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, tplIDOrName string) (protocol.SandboxTemplate, error) {
+	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
+	}
+	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
+	if err != nil {
+		return protocol.SandboxTemplate{}, err
+	}
+	tpl, err := s.store.GetSandboxTemplate(ctx, acc.ID, tplIDOrName)
+	if err != nil {
+		return protocol.SandboxTemplate{}, err
+	}
+	prov, ok := s.sandboxes.Get(acc.Provider)
+	if !ok {
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+	}
+
+	oldProvID := tpl.ProviderTemplateID
+	tpl.Status = "building"
+	tpl.Error = nil
+	_ = s.store.UpdateSandboxTemplate(ctx, *tpl)
+
+	newProvID, output, buildErr := prov.BuildTemplate(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, tpl.Name, tpl.Source)
+	finMs := s.now().UnixMilli()
+	tpl.FinishedAt = &finMs
+	tpl.Output = output
+	if buildErr != nil {
+		errMsg := buildErr.Error()
+		tpl.Status = "failed"
+		tpl.Error = &errMsg
+	} else {
+		tpl.Status = "ready"
+		if newProvID != "" {
+			tpl.ProviderTemplateID = &newProvID
+		}
+		if oldProvID != nil && *oldProvID != "" && *oldProvID != newProvID {
+			_ = prov.DeleteTemplate(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, *oldProvID)
+		}
+	}
+	if err := s.store.UpdateSandboxTemplate(ctx, *tpl); err != nil {
+		return protocol.SandboxTemplate{}, err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "sandbox_template.rebuild", "sandbox_template", tpl.ID, tpl.Name, map[string]any{
+			"account": acc.ID,
+			"status":  tpl.Status,
+			"version": protocol.Version,
+		})
+	}
+	return toSandboxTemplateDTO(*tpl), nil
 }
 
 func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxRequest) (protocol.Machine, error) {
