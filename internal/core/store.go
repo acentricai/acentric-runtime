@@ -408,4 +408,12 @@ type Store interface {
 	ListBackups(ctx context.Context, limit int) ([]BackupRecord, error)
 	GetUpdateState(ctx context.Context) (*UpdateStateRecord, error)
 	PutUpdateState(ctx context.Context, rec UpdateStateRecord) error
+
+	// Retention & master key rotation ([SRV-026], [SRV-027])
+	DeleteExpiredSessions(ctx context.Context, nowMs int64) (int, error)
+	ListArchivedActorsBefore(ctx context.Context, beforeMs int64, limit int) ([]string, error)
+	PruneAuditEventsBefore(ctx context.Context, beforeMs int64, limit int) (int, error)
+	PruneUsageCallsBefore(ctx context.Context, beforeMs int64, limit int) (int, error)
+	ReclaimSpace(ctx context.Context) error
+	ResealAll(ctx context.Context, oldSealer, newSealer Sealer) (int, error)
 }

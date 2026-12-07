@@ -36,23 +36,116 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", ":8080", "HTTP listen address")
-	dataDir := flag.String("data-dir", ".acentric", "Directory for SQLite database and master key")
-	publicURL := flag.String("public-url", "http://127.0.0.1:8080", "Public server URL used for sandbox provisioning")
-	downloadsDir := flag.String("downloads-dir", "", "Optional directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
-	releaseFeedURL := flag.String("release-feed", "", "Optional JSON release feed URL for /v1/updates")
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "restore":
+			runRestoreSubcommand(logger, os.Args[2:])
+			return
+		case "reseal":
+			runResealSubcommand(logger, os.Args[2:])
+			return
+		case "serve":
+			runServe(logger, os.Args[2:])
+			return
+		}
+	}
+	runServe(logger, os.Args[1:])
+}
+
+func runRestoreSubcommand(logger *slog.Logger, args []string) {
+	fs := flag.NewFlagSet("restore", flag.ExitOnError)
+	archive := fs.String("archive", "", "Path to backup .tar.gz archive")
+	dataDir := fs.String("data-dir", ".acentric", "Target data directory to restore into")
+	shaHex := fs.String("sha256", "", "Optional expected SHA-256 hex digest of archive")
+	force := fs.Bool("force", false, "Allow restoring into a non-empty target directory")
+	_ = fs.Parse(args)
+
+	res, err := ops.RestoreArchive(*archive, *dataDir, ops.RestoreOptions{
+		ExpectedSHA256: *shaHex,
+		Force:          *force,
+	})
+	if err != nil {
+		logger.Error("restore failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("backup restored",
+		"backup_id", res.BackupID,
+		"version", res.Version,
+		"db_bytes", res.DBBytes,
+		"blobs", res.BlobCount,
+		"sha256", res.SHA256,
+		"data_dir", *dataDir,
+	)
+}
+
+func runResealSubcommand(logger *slog.Logger, args []string) {
+	fs := flag.NewFlagSet("reseal", flag.ExitOnError)
+	dataDir := fs.String("data-dir", ".acentric", "Directory containing acentric.db and master.key")
+	newKeyHex := fs.String("new-key", "", "Optional 64-char hex 32-byte master key (generated randomly if omitted)")
+	oldKeysCSV := fs.String("old-keys", os.Getenv("ACENTRIC_OLD_MASTER_KEYS"), "Optional comma-separated legacy master keys (hex)")
+	_ = fs.Parse(args)
+
+	dataLock, err := ops.AcquireDataLock(*dataDir)
+	if err != nil {
+		logger.Error("lock data directory for reseal", "error", err)
+		os.Exit(1)
+	}
+	defer dataLock.Release()
+
+	targetKey := strings.TrimSpace(*newKeyHex)
+	if targetKey == "" {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			logger.Error("generate new master key", "error", err)
+			os.Exit(1)
+		}
+		targetKey = hex.EncodeToString(raw)
+	}
+
+	store, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
+	if err != nil {
+		logger.Error("open sqlite store", "error", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+
+	var oldKeys []string
+	if strings.TrimSpace(*oldKeysCSV) != "" {
+		oldKeys = strings.Split(*oldKeysCSV, ",")
+	}
+	count, err := ops.ResealMasterKey(context.Background(), store, filepath.Join(*dataDir, "master.key"), targetKey, oldKeys...)
+	if err != nil {
+		logger.Error("reseal failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("master key rotated and values resealed", "resealed_rows", count, "data_dir", *dataDir)
+}
+
+func runServe(logger *slog.Logger, args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	addr := fs.String("addr", ":8080", "HTTP listen address")
+	metricsAddr := fs.String("metrics-addr", os.Getenv("ACENTRIC_METRICS_ADDR"), "Optional internal Prometheus /metrics listen address (e.g. 127.0.0.1:9090)")
+	dataDir := fs.String("data-dir", ".acentric", "Directory for SQLite database and master key")
+	publicURL := fs.String("public-url", "http://127.0.0.1:8080", "Public server URL used for sandbox provisioning")
+	downloadsDir := fs.String("downloads-dir", "", "Optional directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
+	releaseFeedURL := fs.String("release-feed", "", "Optional JSON release feed URL for /v1/updates")
+	updaterDir := fs.String("updater-dir", os.Getenv("ACENTRIC_UPDATER_DIR"), "Optional shared updater sidecar directory")
+	oldMasterKeysCSV := fs.String("old-master-keys", os.Getenv("ACENTRIC_OLD_MASTER_KEYS"), "Optional comma-separated legacy 32-byte hex master keys for decrypt fallback")
+	retainArchived := fs.Duration("retain-archived", parseEnvDuration("ACENTRIC_RETAIN_ARCHIVED"), "Retention TTL for archived actors (0 disables)")
+	retainAudit := fs.Duration("retain-audit", parseEnvDuration("ACENTRIC_RETAIN_AUDIT"), "Retention TTL for audit events (0 disables)")
+	retainUsage := fs.Duration("retain-usage", parseEnvDuration("ACENTRIC_RETAIN_USAGE"), "Retention TTL for usage records (0 disables)")
 	defaultBackend := os.Getenv("ACENTRIC_STORAGE_BACKEND")
 	if defaultBackend == "" {
 		defaultBackend = string(core.StorageSQLite)
 	}
-	storageBackend := flag.String("storage-backend", defaultBackend, "Storage backend mode (sqlite; subscription providers require single-node sqlite)")
-	enableChatGPT := flag.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
-	enableClaude := flag.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
-	claudeSDKDir := flag.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
-	boatURL := flag.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
-	flag.Parse()
-
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	storageBackend := fs.String("storage-backend", defaultBackend, "Storage backend mode (sqlite; subscription providers require single-node sqlite)")
+	enableChatGPT := fs.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
+	enableClaude := fs.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
+	claudeSDKDir := fs.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
+	boatURL := fs.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
+	_ = fs.Parse(args)
 
 	if err := core.ValidateSubscriptionConfig(core.SubscriptionConfig{
 		StorageBackend: core.StorageBackend(*storageBackend),
@@ -79,7 +172,12 @@ func main() {
 		logger.Error("load master key", "error", err)
 		os.Exit(1)
 	}
-	sealer, err := core.NewAESGCMSealer(masterKey)
+	oldKeys, err := parseHexKeys(*oldMasterKeysCSV)
+	if err != nil {
+		logger.Error("parse old master keys", "error", err)
+		os.Exit(1)
+	}
+	sealer, err := core.NewMultiKeySealer(masterKey, oldKeys...)
 	if err != nil {
 		logger.Error("initialize sealer", "error", err)
 		os.Exit(1)
@@ -162,6 +260,19 @@ func main() {
 		binProv,
 		nil,
 	)
+	opsSvc.SetActorDeleter(func(ctx context.Context, actorID string) error {
+		return actorSvc.DeleteActor(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, actorID, true)
+	})
+	if strings.TrimSpace(*updaterDir) != "" {
+		opsSvc.SetUpdater(ops.NewUpdaterFolder(*updaterDir, nil))
+		logger.Info("updater sidecar folder attached", "dir", *updaterDir)
+	}
+
+	metricsReg := ops.NewMetrics(func(ctx context.Context) (protocol.EngineStats, error) {
+		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
+	})
+	opsSvc.SetModelUsageHook(metricsReg.ObserveModelCall)
+
 	authSvc.SetAudit(opsSvc)
 	accountSvc.SetAudit(opsSvc)
 	agentSvc.SetAudit(opsSvc)
@@ -177,17 +288,33 @@ func main() {
 	srv := &http.Server{
 		Addr: *addr,
 		Handler: server.New(server.Deps{
-			Auth:      authSvc,
-			Accounts:  accountSvc,
-			Agents:    agentSvc,
-			Actors:    actorSvc,
-			Harness:   harnessSvc,
-			Settings:  settingsSvc,
-			Machines:  machineSvc,
-			MachineWS: machineHub,
-			Ops:       opsSvc,
+			Auth:          authSvc,
+			Accounts:      accountSvc,
+			Agents:        agentSvc,
+			Actors:        actorSvc,
+			Harness:       harnessSvc,
+			Settings:      settingsSvc,
+			Machines:      machineSvc,
+			MachineWS:     machineHub,
+			Ops:           opsSvc,
+			OnHTTPRequest: metricsReg.ObserveHTTPRequest,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	var metricsSrv *http.Server
+	if strings.TrimSpace(*metricsAddr) != "" {
+		metricsSrv = &http.Server{
+			Addr:              *metricsAddr,
+			Handler:           metricsReg.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			logger.Info("prometheus metrics server listening", "addr", *metricsAddr)
+			if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("metrics server error", "error", err)
+			}
+		}()
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -199,16 +326,30 @@ func main() {
 		logger.Info("recovered unfinished actors on startup", "count", recovered)
 	}
 
+	retentionPolicy := core.RetentionPolicy{
+		ArchivedActorTTL: *retainArchived,
+		AuditTTL:         *retainAudit,
+		UsageTTL:         *retainUsage,
+	}
+
 	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
+		secTicker := time.NewTicker(time.Second)
+		backupTicker := time.NewTicker(30 * time.Second)
+		retentionTicker := time.NewTicker(time.Hour)
+		defer secTicker.Stop()
+		defer backupTicker.Stop()
+		defer retentionTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-secTicker.C:
 				_ = harnessSvc.TickSchedules(ctx)
 				_ = machineSvc.SweepIdleSandboxes(ctx)
+			case <-backupTicker.C:
+				_, _ = opsSvc.TickScheduledBackups(ctx)
+			case <-retentionTicker.C:
+				_, _ = opsSvc.SweepRetention(ctx, retentionPolicy)
 			}
 		}
 	}()
@@ -218,6 +359,9 @@ func main() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
+		if metricsSrv != nil {
+			_ = metricsSrv.Shutdown(shutdownCtx)
+		}
 		_ = harnessSvc.Close(shutdownCtx)
 	}()
 
@@ -247,4 +391,35 @@ func loadOrCreateMasterKey(path string) ([]byte, error) {
 		return nil, err
 	}
 	return key, nil
+}
+
+func parseHexKeys(csv string) ([][]byte, error) {
+	if strings.TrimSpace(csv) == "" {
+		return nil, nil
+	}
+	var out [][]byte
+	for _, part := range strings.Split(csv, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		raw, err := hex.DecodeString(part)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func parseEnvDuration(name string) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
 }

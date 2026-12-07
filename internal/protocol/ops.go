@@ -220,6 +220,15 @@ type UpdateRequestRecord struct {
 	Status      string `json:"status"` // "pending" | "applying"
 }
 
+// UpdaterStatus reports live state written by the external updater sidecar ([SRV-029]).
+type UpdaterStatus struct {
+	State     string  `json:"state"` // idle | downloading | downloaded | waiting | updating | done | failed | cancelled
+	Version   *string `json:"version"`
+	At        *int64  `json:"at"`
+	Error     *string `json:"error"`
+	ChangedAt *int64  `json:"changedAt"`
+}
+
 // UpdatesResponse is returned by GET /v1/updates, POST /v1/updates/request, and DELETE /v1/updates/request.
 type UpdatesResponse struct {
 	Version   string               `json:"version"`
@@ -227,6 +236,7 @@ type UpdatesResponse struct {
 	CheckedAt *int64               `json:"checkedAt"`
 	Releases  []ReleaseInfo        `json:"releases"`
 	Request   *UpdateRequestRecord `json:"request"`
+	Updater   *UpdaterStatus       `json:"updater,omitempty"`
 }
 
 // RequestUpdateBody is the body of POST /v1/updates/request.
