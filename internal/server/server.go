@@ -1,10 +1,13 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -14,15 +17,16 @@ const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON 
 
 // Deps supplies core services to the HTTP server without coupling server to concrete adapters.
 type Deps struct {
-	Auth      *core.AuthService
-	Accounts  *core.AccountService
-	Agents    *core.AgentService
-	Actors    *core.ActorService
-	Harness   *core.Harness
-	Settings  *core.SettingsService
-	Machines  *core.MachineService
-	MachineWS MachineConnector
-	Ops       *core.OpsService
+	Auth          *core.AuthService
+	Accounts      *core.AccountService
+	Agents        *core.AgentService
+	Actors        *core.ActorService
+	Harness       *core.Harness
+	Settings      *core.SettingsService
+	Machines      *core.MachineService
+	MachineWS     MachineConnector
+	Ops           *core.OpsService
+	OnHTTPRequest func(method, route string, status int, dur time.Duration)
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -43,8 +47,45 @@ func New(deps Deps) *Server {
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	if s.deps.OnHTTPRequest == nil {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	s.mux.ServeHTTP(rec, r)
+	route := r.Pattern
+	if route == "" {
+		route = r.URL.Path
+	}
+	s.deps.OnHTTPRequest(r.Method, route, rec.status, time.Since(start))
 }
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := r.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("hijacking not supported")
+	}
+	return h.Hijack()
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)

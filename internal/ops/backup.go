@@ -26,21 +26,26 @@ type DBSnapshooter interface {
 }
 
 // LocalBackupExecutor writes consistent SQLite + blob tar.gz archives to a local directory
-// (and supports an injectable S3Verifier/Uploader seam for S3-compatible buckets).
+// or any S3-compatible bucket via AWS Signature Version 4 ([SRV-025]).
 type LocalBackupExecutor struct {
 	snapshooter DBSnapshooter
 	blobDir     string
+	s3          *S3Client
 	s3Verify    func(ctx context.Context, dest core.BackupDestConfig) error
 	s3Upload    func(ctx context.Context, dest core.BackupDestConfig, key string, archive []byte, shaHex string) (string, error)
 }
 
-var _ core.BackupExecutor = (*LocalBackupExecutor)(nil)
+var (
+	_ core.BackupExecutor = (*LocalBackupExecutor)(nil)
+	_ core.BackupDeleter  = (*LocalBackupExecutor)(nil)
+)
 
-// NewBackupExecutor constructs a LocalBackupExecutor.
+// NewBackupExecutor constructs a LocalBackupExecutor with built-in S3 SigV4 support.
 func NewBackupExecutor(snapshooter DBSnapshooter, blobDir string) *LocalBackupExecutor {
 	return &LocalBackupExecutor{
 		snapshooter: snapshooter,
 		blobDir:     blobDir,
+		s3:          NewS3Client(nil),
 	}
 }
 
@@ -73,10 +78,7 @@ func (e *LocalBackupExecutor) Verify(ctx context.Context, dest core.BackupDestCo
 		if e.s3Verify != nil {
 			return e.s3Verify(ctx, dest)
 		}
-		if dest.S3Bucket == "" || dest.S3SecretKey.Expose() == "" {
-			return errors.New("s3 bucket and secretAccessKey are required")
-		}
-		return errors.New("s3 endpoint unreachable or not configured")
+		return e.s3.VerifyProbe(ctx, dest)
 	default:
 		return fmt.Errorf("unsupported destination %q", dest.Destination)
 	}
@@ -111,14 +113,14 @@ func (e *LocalBackupExecutor) Run(ctx context.Context, backupID string, dest cor
 			SHA256:    shaHex,
 		}, nil
 	case "s3":
-		if e.s3Upload == nil {
-			return core.BackupArtifact{}, errors.New("s3 uploader not configured")
+		key := joinS3Key(dest.S3Prefix, backupID+".tar.gz")
+		var loc string
+		var err error
+		if e.s3Upload != nil {
+			loc, err = e.s3Upload(ctx, dest, key, archiveBytes, shaHex)
+		} else {
+			loc, err = e.s3.PutObject(ctx, dest, key, archiveBytes, shaHex)
 		}
-		key := backupID + ".tar.gz"
-		if dest.S3Prefix != "" {
-			key = dest.S3Prefix + "/" + key
-		}
-		loc, err := e.s3Upload(ctx, dest, key, archiveBytes, shaHex)
 		if err != nil {
 			return core.BackupArtifact{}, err
 		}
@@ -206,6 +208,25 @@ func (e *LocalBackupExecutor) buildArchive(ctx context.Context, backupID string)
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// Delete removes an old backup archive from local disk or S3 for retention pruning ([SRV-025]).
+func (e *LocalBackupExecutor) Delete(ctx context.Context, dest core.BackupDestConfig, location string) error {
+	if location == "" {
+		return nil
+	}
+	switch dest.Destination {
+	case "local":
+		err := os.Remove(location)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	case "s3":
+		return e.s3.DeleteObject(ctx, dest, location)
+	default:
+		return nil
+	}
 }
 
 func writeTarBytes(tw *tar.Writer, name string, data []byte) error {

@@ -1,0 +1,27 @@
+[Unit]
+Description=Acentric Durable Agent Runtime Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=acentric
+Group=acentric
+StateDirectory=acentric
+Environment=ACENTRIC_METRICS_ADDR=127.0.0.1:9090
+Environment=ACENTRIC_UPDATER_DIR=/var/lib/acentric/updater
+EnvironmentFile=-/etc/acentric/server.env
+ExecStart=/usr/local/bin/acentric-server serve \
+  --addr=:8080 \
+  --data-dir=/var/lib/acentric \
+  --downloads-dir=/usr/local/share/acentric/downloads
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/acentric
+
+[Install]
+WantedBy=multi-user.target

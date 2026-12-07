@@ -68,3 +68,43 @@ func (s *AESGCMSealer) Open(ciphertext []byte) ([]byte, error) {
 	}
 	return plaintext, nil
 }
+
+// MultiKeySealer encrypts new values with the current key while transparently
+// decrypting legacy ciphertexts sealed under any rotated old keys ([SRV-027]).
+type MultiKeySealer struct {
+	current *AESGCMSealer
+	old     []*AESGCMSealer
+}
+
+// NewMultiKeySealer constructs a Sealer with currentKey for Seal/Open and optional oldKeys for Open fallback.
+func NewMultiKeySealer(currentKey []byte, oldKeys ...[]byte) (*MultiKeySealer, error) {
+	cur, err := NewAESGCMSealer(currentKey)
+	if err != nil {
+		return nil, fmt.Errorf("current sealer key: %w", err)
+	}
+	olds := make([]*AESGCMSealer, 0, len(oldKeys))
+	for i, k := range oldKeys {
+		s, err := NewAESGCMSealer(k)
+		if err != nil {
+			return nil, fmt.Errorf("old sealer key[%d]: %w", i, err)
+		}
+		olds = append(olds, s)
+	}
+	return &MultiKeySealer{current: cur, old: olds}, nil
+}
+
+func (m *MultiKeySealer) Seal(plaintext []byte) ([]byte, error) {
+	return m.current.Seal(plaintext)
+}
+
+func (m *MultiKeySealer) Open(ciphertext []byte) ([]byte, error) {
+	if pt, err := m.current.Open(ciphertext); err == nil {
+		return pt, nil
+	}
+	for _, s := range m.old {
+		if pt, err := s.Open(ciphertext); err == nil {
+			return pt, nil
+		}
+	}
+	return nil, errors.New("ciphertext authentication failed")
+}

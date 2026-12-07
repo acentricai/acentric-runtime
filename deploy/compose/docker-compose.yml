@@ -1,0 +1,25 @@
+services:
+  acentric-server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ghcr.io/acentricai/acentric-server:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ACENTRIC_METRICS_ADDR: "127.0.0.1:9090"
+      ACENTRIC_RETAIN_ARCHIVED: "720h"
+      ACENTRIC_RETAIN_AUDIT: "2160h"
+      ACENTRIC_RETAIN_USAGE: "2160h"
+    volumes:
+      - acentric_data:/var/lib/acentric
+    command:
+      - serve
+      - --addr=:8080
+      - --data-dir=/var/lib/acentric
+      - --downloads-dir=/usr/local/share/acentric/downloads
+      - --public-url=${ACENTRIC_PUBLIC_URL:-http://127.0.0.1:8080}
+
+volumes:
+  acentric_data:

@@ -128,6 +128,11 @@ type BackupExecutor interface {
 	Run(ctx context.Context, backupID string, dest BackupDestConfig) (BackupArtifact, error)
 }
 
+// BackupDeleter is optionally implemented by BackupExecutor to prune excess archives beyond retention.
+type BackupDeleter interface {
+	Delete(ctx context.Context, dest BackupDestConfig, location string) error
+}
+
 // ReleaseFeed fetches available server releases for a release channel.
 type ReleaseFeed interface {
 	Fetch(ctx context.Context, channel string) ([]protocol.ReleaseInfo, error)

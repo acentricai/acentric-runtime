@@ -14,17 +14,53 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-// OpsService implements Usage & Stats, Immutable Audit Logging, Backups, and Self-Updates.
-type OpsService struct {
-	store     Store
-	sealer    Sealer
-	transport MachineTransport
-	backups   BackupExecutor
-	releases  ReleaseFeed
-	binaries  MachineBinaryProvider
-	startedAt time.Time
-	now       func() time.Time
+// UpdaterBridge coordinates update requests and live status with an external updater sidecar ([SRV-029]).
+type UpdaterBridge interface {
+	Status() *protocol.UpdaterStatus
+	WriteRequest(req protocol.UpdateRequestRecord) error
+	CancelRequest() error
 }
+
+// RetentionPolicy defines how long archived actors, audit events, and usage calls are kept ([SRV-026]).
+type RetentionPolicy struct {
+	ArchivedActorTTL time.Duration
+	AuditTTL         time.Duration
+	UsageTTL         time.Duration
+}
+
+// RetentionResult reports how many rows each retention pass removed.
+type RetentionResult struct {
+	ExpiredSessions int `json:"expiredSessions"`
+	ArchivedActors  int `json:"archivedActors"`
+	AuditEvents     int `json:"auditEvents"`
+	UsageCalls      int `json:"usageCalls"`
+}
+
+// OpsService implements Usage & Stats, Immutable Audit Logging, Backups, Retention, and Self-Updates.
+type OpsService struct {
+	store        Store
+	sealer       Sealer
+	transport    MachineTransport
+	backups      BackupExecutor
+	releases     ReleaseFeed
+	binaries     MachineBinaryProvider
+	updater      UpdaterBridge
+	deleteActor  func(ctx context.Context, actorID string) error
+	onModelUsage func(rec UsageCallRecord)
+	startedAt    time.Time
+	now          func() time.Time
+}
+
+// SetUpdater attaches an external updater sidecar folder bridge ([SRV-029]).
+func (s *OpsService) SetUpdater(u UpdaterBridge) { s.updater = u }
+
+// SetActorDeleter attaches the actor deletion callback used by data retention sweeps ([SRV-026]).
+func (s *OpsService) SetActorDeleter(fn func(ctx context.Context, actorID string) error) {
+	s.deleteActor = fn
+}
+
+// SetModelUsageHook registers an optional metrics callback invoked on every recorded model call ([SRV-028]).
+func (s *OpsService) SetModelUsageHook(fn func(rec UsageCallRecord)) { s.onModelUsage = fn }
 
 var (
 	_ AuditRecorder = (*OpsService)(nil)
@@ -127,6 +163,9 @@ func (s *OpsService) RecordUsage(ctx context.Context, rec UsageCallRecord) error
 	}
 	if rec.At == 0 {
 		rec.At = s.now().UnixMilli()
+	}
+	if s.onModelUsage != nil {
+		s.onModelUsage(rec)
 	}
 	return s.store.RecordUsageCall(ctx, rec)
 }
@@ -522,7 +561,53 @@ func (s *OpsService) TriggerBackup(ctx context.Context, p protocol.Principal) (p
 	if runErr != nil {
 		return protocol.Backup{}, fmt.Errorf("%w: backup failed: %v", ErrProviderFailed, runErr)
 	}
+
+	// Prune excess archives beyond settings.Retention ([SRV-025]).
+	if settings.Retention > 0 {
+		if deleter, ok := s.backups.(BackupDeleter); ok {
+			if history, lErr := s.store.ListBackups(ctx, 500); lErr == nil {
+				kept := 0
+				for _, b := range history {
+					if b.Status != "ok" || b.Destination != settings.Destination {
+						continue
+					}
+					kept++
+					if kept > settings.Retention && b.Location != "" {
+						_ = deleter.Delete(ctx, destCfg, b.Location)
+					}
+				}
+			}
+		}
+	}
+
 	return toBackupDTO(rec), nil
+}
+
+// TickScheduledBackups checks configured backup cron/tz and executes a backup when due ([SRV-025]).
+func (s *OpsService) TickScheduledBackups(ctx context.Context) (bool, error) {
+	settings, err := s.store.GetBackupSettings(ctx)
+	if err != nil || settings == nil || settings.Destination == "none" || strings.TrimSpace(settings.Cron) == "" {
+		return false, nil
+	}
+	now := s.now()
+	ref := time.UnixMilli(settings.UpdatedAt)
+	if history, err := s.store.ListBackups(ctx, 1); err == nil && len(history) > 0 {
+		if history[0].StartedAt > settings.UpdatedAt {
+			ref = time.UnixMilli(history[0].StartedAt)
+		}
+	}
+	nextDue, err := NextCronRun(settings.Cron, settings.TZ, ref)
+	if err != nil {
+		return false, err
+	}
+	if nextDue.After(now) {
+		return false, nil
+	}
+	_, err = s.TriggerBackup(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *OpsService) ListBackups(ctx context.Context, p protocol.Principal) (protocol.BackupsResponse, error) {
@@ -571,12 +656,21 @@ func (s *OpsService) GetUpdates(ctx context.Context, p protocol.Principal, refre
 			return protocol.UpdatesResponse{}, err
 		}
 	}
-	return toUpdatesDTO(*state), nil
+	res := toUpdatesDTO(*state)
+	if s.updater != nil {
+		res.Updater = s.updater.Status()
+	}
+	return res, nil
 }
 
 func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, req protocol.RequestUpdateBody) (protocol.UpdatesResponse, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
 		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+	}
+	if s.updater != nil {
+		if st := s.updater.Status(); st != nil && st.State == "updating" {
+			return protocol.UpdatesResponse{}, fmt.Errorf("%w: updater is currently applying an update", ErrConflict)
+		}
 	}
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
@@ -606,24 +700,40 @@ func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, re
 	if !found {
 		return protocol.UpdatesResponse{}, fmt.Errorf("%w: release %q not found in channel %q", ErrNotFound, version, protocol.Channel)
 	}
-	state.Request = &protocol.UpdateRequestRecord{
+	rec := protocol.UpdateRequestRecord{
 		Version:     version,
 		RequestedAt: s.now().UnixMilli(),
 		ScheduledAt: req.ScheduledAt,
 		Status:      "pending",
 	}
+	if s.updater != nil {
+		if err := s.updater.WriteRequest(rec); err != nil {
+			return protocol.UpdatesResponse{}, fmt.Errorf("%w: write updater request: %v", ErrUnavailable, err)
+		}
+	}
+	state.Request = &rec
 	if err := s.store.PutUpdateState(ctx, *state); err != nil {
 		return protocol.UpdatesResponse{}, err
 	}
 	s.RecordAudit(ctx, p, "updates.request", "server", version, version, map[string]any{
 		"scheduledAt": req.ScheduledAt,
 	})
-	return toUpdatesDTO(*state), nil
+	res := toUpdatesDTO(*state)
+	if s.updater != nil {
+		res.Updater = s.updater.Status()
+	}
+	return res, nil
 }
 
 func (s *OpsService) CancelUpdate(ctx context.Context, p protocol.Principal) (protocol.UpdatesResponse, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
 		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+	}
+	if s.updater != nil {
+		if st := s.updater.Status(); st != nil && st.State == "updating" {
+			return protocol.UpdatesResponse{}, fmt.Errorf("%w: updater is currently applying an update", ErrConflict)
+		}
+		_ = s.updater.CancelRequest()
 	}
 	state, err := s.store.GetUpdateState(ctx)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -641,7 +751,89 @@ func (s *OpsService) CancelUpdate(ctx context.Context, p protocol.Principal) (pr
 		return protocol.UpdatesResponse{}, err
 	}
 	s.RecordAudit(ctx, p, "updates.cancel", "server", prevVer, prevVer, nil)
-	return toUpdatesDTO(*state), nil
+	res := toUpdatesDTO(*state)
+	if s.updater != nil {
+		res.Updater = s.updater.Status()
+	}
+	return res, nil
+}
+
+// SweepRetention deletes expired sessions and prunes archived actors, audit events, and usage calls
+// older than the configured policy TTLs, then reclaims SQLite space ([SRV-026]).
+func (s *OpsService) SweepRetention(ctx context.Context, policy RetentionPolicy) (RetentionResult, error) {
+	nowMs := s.now().UnixMilli()
+	var res RetentionResult
+
+	expired, err := s.store.DeleteExpiredSessions(ctx, nowMs)
+	if err != nil {
+		return res, err
+	}
+	res.ExpiredSessions = expired
+
+	const batchSize = 500
+	const maxPerRun = 50_000
+
+	if policy.ArchivedActorTTL > 0 {
+		cutoff := nowMs - policy.ArchivedActorTTL.Milliseconds()
+		for seen := 0; seen < maxPerRun; {
+			ids, err := s.store.ListArchivedActorsBefore(ctx, cutoff, batchSize)
+			if err != nil {
+				return res, err
+			}
+			for _, id := range ids {
+				if s.deleteActor != nil {
+					if err := s.deleteActor(ctx, id); err == nil {
+						res.ArchivedActors++
+					}
+				} else if err := s.store.DeleteActor(ctx, id); err == nil {
+					res.ArchivedActors++
+				}
+			}
+			seen += len(ids)
+			if len(ids) < batchSize {
+				break
+			}
+		}
+	}
+
+	if policy.AuditTTL > 0 {
+		cutoff := nowMs - policy.AuditTTL.Milliseconds()
+		for res.AuditEvents < maxPerRun {
+			n, err := s.store.PruneAuditEventsBefore(ctx, cutoff, batchSize)
+			if err != nil {
+				return res, err
+			}
+			res.AuditEvents += n
+			if n < batchSize {
+				break
+			}
+		}
+	}
+
+	if policy.UsageTTL > 0 {
+		cutoff := nowMs - policy.UsageTTL.Milliseconds()
+		for res.UsageCalls < maxPerRun {
+			n, err := s.store.PruneUsageCallsBefore(ctx, cutoff, batchSize)
+			if err != nil {
+				return res, err
+			}
+			res.UsageCalls += n
+			if n < batchSize {
+				break
+			}
+		}
+	}
+
+	_ = s.store.ReclaimSpace(ctx)
+
+	if res.ArchivedActors+res.AuditEvents+res.UsageCalls > 0 {
+		s.RecordAudit(ctx, protocol.Principal{Kind: protocol.PrincipalOwner, Email: "system"}, "retention.removed", "server", "retention", "retention", map[string]any{
+			"archivedActors": res.ArchivedActors,
+			"auditEvents":    res.AuditEvents,
+			"usageCalls":     res.UsageCalls,
+		})
+	}
+	return res, nil
 }
 
 func (s *OpsService) GetMachineBinary(osName, arch string) ([]byte, string, error) {

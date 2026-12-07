@@ -127,6 +127,8 @@ type Runtime struct {
 	SetupToken string
 
 	ts           *httptest.Server
+	metricsTS    *httptest.Server
+	MetricsURL   string
 	store        *sqlite.Store
 	blobs        core.BlobStore
 	bus          *bus.MemoryBus
@@ -174,12 +176,15 @@ type ClaudeOptions struct {
 type RuntimeOptions struct {
 	DBPath             string
 	BlobDir            string
+	MasterKey          []byte
+	OldMasterKeys      [][]byte
 	MaxConcurrentTurns int
 	DefaultTaskWait    time.Duration
 	BlockPrivateMCP    bool
 	ChatGPT            *ChatGPTOptions
 	Claude             *ClaudeOptions
 	BoatURL            string
+	UpdaterDir         string
 }
 
 // Start creates and starts a fresh isolated Runtime and registers automatic cleanup on t.
@@ -211,7 +216,11 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		blobStore = fsBlobs
 	}
 
-	sealer, err := core.NewAESGCMSealer(bytes.Repeat([]byte{0x11}, 32))
+	masterKey := opts.MasterKey
+	if len(masterKey) == 0 {
+		masterKey = bytes.Repeat([]byte{0x11}, 32)
+	}
+	sealer, err := core.NewMultiKeySealer(masterKey, opts.OldMasterKeys...)
 	if err != nil {
 		t.Fatalf("init sealer: %v", err)
 	}
@@ -300,13 +309,23 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
-	backupExec := ops.NewBackupExecutor(store, "")
+	backupExec := ops.NewBackupExecutor(store, opts.BlobDir)
 	releaseFeed := ops.NewStaticReleaseFeed(
 		protocol.ReleaseInfo{Version: "0.2.0-nightly", Channel: protocol.Channel, Notes: "Bug fixes & faster daemon upgrades", PublishedAt: rt.Now().UnixMilli()},
 		protocol.ReleaseInfo{Version: "0.3.0-nightly", Channel: protocol.Channel, Notes: "Next release", PublishedAt: rt.Now().UnixMilli()},
 	)
 	binaryProv := ops.NewMemoryBinaryProvider()
 	opsSvc := core.NewOpsService(store, sealer, machineHub, backupExec, releaseFeed, binaryProv, rt.Now)
+	opsSvc.SetActorDeleter(func(ctx context.Context, actorID string) error {
+		return actorSvc.DeleteActor(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, actorID, true)
+	})
+	if opts.UpdaterDir != "" {
+		opsSvc.SetUpdater(ops.NewUpdaterFolder(opts.UpdaterDir, rt.Now))
+	}
+	metricsReg := ops.NewMetrics(func(ctx context.Context) (protocol.EngineStats, error) {
+		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
+	})
+	opsSvc.SetModelUsageHook(metricsReg.ObserveModelCall)
 	authSvc.SetAudit(opsSvc)
 	accountSvc.SetAudit(opsSvc)
 	agentSvc.SetAudit(opsSvc)
@@ -327,22 +346,28 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	rt.binaryProv = binaryProv
 
 	ts := httptest.NewServer(server.New(server.Deps{
-		Auth:      authSvc,
-		Accounts:  accountSvc,
-		Agents:    agentSvc,
-		Actors:    actorSvc,
-		Harness:   harnessSvc,
-		Settings:  settingsSvc,
-		Machines:  machineSvc,
-		MachineWS: machineHub,
-		Ops:       opsSvc,
+		Auth:          authSvc,
+		Accounts:      accountSvc,
+		Agents:        agentSvc,
+		Actors:        actorSvc,
+		Harness:       harnessSvc,
+		Settings:      settingsSvc,
+		Machines:      machineSvc,
+		MachineWS:     machineHub,
+		Ops:           opsSvc,
+		OnHTTPRequest: metricsReg.ObserveHTTPRequest,
 	}))
 	t.Cleanup(ts.Close)
 
+	metricsTS := httptest.NewServer(metricsReg.Handler())
+	t.Cleanup(metricsTS.Close)
+
 	machineSvc.SetServerURL(ts.URL)
 	rt.BaseURL = ts.URL
+	rt.MetricsURL = metricsTS.URL
 	rt.SetupToken = setupToken
 	rt.ts = ts
+	rt.metricsTS = metricsTS
 	rt.Client = rt.NewClient(t)
 	return rt
 }
