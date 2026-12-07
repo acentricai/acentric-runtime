@@ -18,6 +18,8 @@ type Deps struct {
 	Accounts *core.AccountService
 	Agents   *core.AgentService
 	Actors   *core.ActorService
+	Harness  *core.Harness
+	Settings *core.SettingsService
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -108,6 +110,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/actors/{actor}/store", s.requireAuth(s.handleListActorStore))
 	s.mux.HandleFunc("GET /v1/actors/{actor}/subagents", s.requireAuth(s.handleListActorSubagents))
 	s.mux.HandleFunc("GET /v1/actors/{actor}/blobs/{digest}", s.requireAuth(s.handleGetActorBlob))
+
+	// Harness Lifecycle, Tasks & Compaction
+	s.mux.HandleFunc("POST /v1/actors/{actor}/interrupt", s.requireAuth(s.handleInterruptActor))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/abort", s.requireAuth(s.handleAbortActor))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/retry", s.requireAuth(s.handleRetryActor))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/compact", s.requireAuth(s.handleCompactActor))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/compactions", s.requireAuth(s.handleListCompactions))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/tasks", s.requireAuth(s.handleListTasks))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/tasks/{task}", s.requireAuth(s.handleGetTask))
+	s.mux.HandleFunc("POST /v1/actors/{actor}/tasks/{task}/stop", s.requireAuth(s.handleStopTask))
+
+	// Server Settings
+	s.mux.HandleFunc("GET /v1/settings/search", s.requireAuth(s.handleGetSearchSettings))
+	s.mux.HandleFunc("PUT /v1/settings/search", s.requireAuth(s.handlePutSearchSettings))
+	s.mux.HandleFunc("DELETE /v1/settings/search", s.requireAuth(s.handleDeleteSearchSettings))
 
 	s.mux.HandleFunc("/", s.handleNotFound)
 }

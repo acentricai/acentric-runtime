@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
@@ -136,6 +137,54 @@ type ActorInputRecord struct {
 	DeliveredAt *int64
 }
 
+// PendingToolCallRecord persists an owed tool call BEFORE execution for crash recovery.
+type PendingToolCallRecord struct {
+	ActorID   string
+	CallID    string
+	ToolName  string
+	ArgsJSON  []byte
+	RetrySafe bool
+	Ordinal   int
+}
+
+// TaskRecord persists a background code/bash task or schedule (s1, b1, t1...).
+type TaskRecord struct {
+	ID                string
+	ActorID           string
+	Kind              protocol.TaskKind
+	Label             string
+	Status            protocol.TaskStatus
+	SpecJSON          []byte
+	ResultJSON        []byte
+	Logs              string
+	Error             string
+	Runs              int
+	MaxRuns           int
+	NextRunAt         *int64
+	ConsecutiveErrors int
+	CreatedAt         int64
+	UpdatedAt         int64
+}
+
+// CompactionRecord persists one non-destructive conversation compaction overlay.
+type CompactionRecord struct {
+	ID          string
+	ActorID     string
+	AtSeq       int64
+	Kind        protocol.CompactionMode
+	Replacement []json.RawMessage
+	KeepFromSeq int64
+	CreatedAt   int64
+}
+
+// ServerSettingRecord stores a server-level setting with optional sealed secret payload.
+type ServerSettingRecord struct {
+	Key          string
+	ValueJSON    []byte
+	SealedSecret []byte
+	UpdatedAt    int64
+}
+
 // Store is the persistence seam for acentric-runtime.
 // Implementations: SQLite (default single-node) and Postgres (multi-node scaling).
 type Store interface {
@@ -208,14 +257,42 @@ type Store interface {
 	// Inputs, Messages, Store KV, Blobs
 	CreateActorInput(ctx context.Context, in ActorInputRecord) (ActorInputRecord, bool, error)
 	ListActorInputs(ctx context.Context, actorID string, pendingOnly bool, limit int, cursor string) ([]ActorInputRecord, *string, error)
+	DrainPendingInputs(ctx context.Context, actorID string, deliveredAt int64) ([]ActorInputRecord, error)
+	MarkPendingInputsQuiet(ctx context.Context, actorID string) (int, error)
 	CountPendingInputs(ctx context.Context, actorID string) (int, error)
 
 	AppendMessage(ctx context.Context, actorID, role string, data []byte, createdAt int64) (protocol.ConversationEntry, error)
 	ListMessages(ctx context.Context, actorID string, afterSeq, beforeSeq int64, asc bool, limit int) ([]protocol.ConversationEntry, *string, error)
 
 	SetActorStoreKV(ctx context.Context, actorID, key string, value []byte, updatedAt int64) error
+	DeleteActorStoreKV(ctx context.Context, actorID, key string) error
 	ListActorStoreKV(ctx context.Context, actorID, keyFilter string) ([]protocol.StoreEntry, error)
+	ActorStoreTotalBytes(ctx context.Context, actorID string) (int64, error)
 
 	LinkActorBlob(ctx context.Context, actorID, digest, mediaType string, size int64) error
 	HasActorBlob(ctx context.Context, actorID, digest string) (string, bool, error)
+
+	// Pending Tool Calls (Crash Recovery)
+	SavePendingToolCalls(ctx context.Context, actorID string, calls []PendingToolCallRecord) error
+	ListPendingToolCalls(ctx context.Context, actorID string) ([]PendingToolCallRecord, error)
+	DeletePendingToolCall(ctx context.Context, actorID, callID string) error
+	ClearPendingToolCalls(ctx context.Context, actorID string) error
+
+	// Tasks & Schedules
+	NextTaskID(ctx context.Context, actorID, prefix string) (string, error)
+	CreateTask(ctx context.Context, task TaskRecord) error
+	GetTask(ctx context.Context, actorID, taskID string) (*TaskRecord, error)
+	ListTasks(ctx context.Context, actorID string, runningOnly bool) ([]TaskRecord, error)
+	UpdateTask(ctx context.Context, task TaskRecord) error
+	ListDueSchedules(ctx context.Context, nowMs int64) ([]TaskRecord, error)
+
+	// Compactions
+	CreateCompaction(ctx context.Context, comp CompactionRecord) error
+	LatestCompaction(ctx context.Context, actorID string) (*CompactionRecord, error)
+	ListCompactions(ctx context.Context, actorID string) ([]CompactionRecord, error)
+
+	// Server Settings
+	GetServerSetting(ctx context.Context, key string) (*ServerSettingRecord, error)
+	PutServerSetting(ctx context.Context, rec ServerSettingRecord) error
+	DeleteServerSetting(ctx context.Context, key string) error
 }

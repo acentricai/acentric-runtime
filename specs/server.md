@@ -31,3 +31,7 @@ Clauses:
 ## 3. Authenticated At-Rest Secret Sealing
 
 - `[SRV-012]` Sensitive values persisted by the server are sealed with authenticated encryption (`AES-256-GCM`, 32-byte key, random 12-byte nonce per encryption). Encrypting the same plaintext twice produces distinct ciphertexts, raw plaintext never appears in ciphertext, and decryption rejects tampered ciphertext or a mismatched key.
+
+## 4. Fallback Web Search Configuration
+
+- `[SRV-013]` `GET /v1/settings/search` returns `200 OK` with `{ provider, source: "api" | "env" | "none", updatedAt }` (never the API key). `PUT /v1/settings/search` accepts `{ provider: "exa" | "tavily" | "brave", apiKey }`, seals `apiKey` at rest, and overrides `ACENTRIC_SEARCH_PROVIDER` / `ACENTRIC_SEARCH_API_KEY` env vars without restart (`200 SearchSettings`). `DELETE /v1/settings/search` clears API settings and reverts to env fallback (`204`). Requires `owner` session or `engine` key with `ops:manage` (`403 forbidden` otherwise).

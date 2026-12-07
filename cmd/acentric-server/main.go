@@ -18,10 +18,13 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executor/coderunner"
 	"github.com/acentricai/acentric-runtime/internal/executor/workerd"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
+	"github.com/acentricai/acentric-runtime/internal/provider/search"
 	"github.com/acentricai/acentric-runtime/internal/server"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
@@ -83,6 +86,12 @@ func main() {
 
 	agentSvc := core.NewAgentService(store, blobStore, sealer, execSvc, nil)
 	actorSvc := core.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
+	settingsSvc := core.NewSettingsService(store, sealer, os.Getenv, nil)
+	harnessSvc := core.NewHarness(
+		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
+		coderunner.NewNodeRunner(), mcp.NewClient(nil), search.NewClient(nil),
+		nil, core.HarnessOptions{},
+	)
 
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
@@ -95,12 +104,27 @@ func main() {
 			Accounts: accountSvc,
 			Agents:   agentSvc,
 			Actors:   actorSvc,
+			Harness:  harnessSvc,
+			Settings: settingsSvc,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = harnessSvc.TickSchedules(ctx)
+			}
+		}
+	}()
 
 	go func() {
 		<-ctx.Done()

@@ -33,6 +33,7 @@ func TestDeploymentsAgentsAndAgentSecrets(t *testing.T) {
 	harness.Spec(t, "ACT-003")
 
 	rt := harness.Start(t)
+	rt.PauseAutoWake()
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
 	codeV1 := "// support agent v1"
@@ -136,6 +137,7 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 	harness.Spec(t, "ACT-009")
 
 	rt := harness.Start(t)
+	rt.PauseAutoWake()
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
 	// Create a fake account to verify actor account binding & deletion guard!
@@ -312,6 +314,7 @@ func TestInputsMessagesBlobsStoreSubagentsSSEAndScopedAuth(t *testing.T) {
 	harness.Spec(t, "ACT-014")
 
 	rt := harness.Start(t)
+	rt.PauseAutoWake()
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
 	codeA := "// agent-a"
