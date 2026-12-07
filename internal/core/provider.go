@@ -167,11 +167,15 @@ type AccountService struct {
 	sealer     Sealer
 	registry   *ProviderRegistry
 	refCounter AccountRefCounter
+	audit      AuditRecorder
 	now        func() time.Time
 
 	signInMu sync.Mutex
 	signIns  map[string]*pendingSignIn
 }
+
+// SetAudit attaches an immutable audit recorder for account mutations.
+func (s *AccountService) SetAudit(audit AuditRecorder) { s.audit = audit }
 
 // NewAccountService constructs an AccountService.
 func NewAccountService(store Store, sealer Sealer, registry *ProviderRegistry, refCounter AccountRefCounter, now func() time.Time) *AccountService {
@@ -262,6 +266,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, principal protocol.P
 	})
 	if err != nil {
 		return protocol.Account{}, err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, principal, "account.create", "account", rec.ID, rec.Name, map[string]any{"provider": rec.Provider})
 	}
 	return s.toAccountDTO(ctx, rec)
 }
@@ -389,6 +396,9 @@ func (s *AccountService) UpdateAccount(ctx context.Context, principal protocol.P
 	if err != nil {
 		return protocol.Account{}, err
 	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, principal, "account.update", "account", saved.ID, saved.Name, map[string]any{"provider": saved.Provider})
+	}
 	return s.toAccountDTO(ctx, saved)
 }
 
@@ -410,6 +420,9 @@ func (s *AccountService) DeleteAccount(ctx context.Context, principal protocol.P
 	}
 	if err := s.store.DeleteAccount(ctx, id); err != nil {
 		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, principal, "account.delete", "account", existing.ID, existing.Name, map[string]any{"provider": existing.Provider})
 	}
 	if existing.Credential != protocol.CredentialAPIKey {
 		if prov, ok := s.registry.Get(existing.Provider); ok {

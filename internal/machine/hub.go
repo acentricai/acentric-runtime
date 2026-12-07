@@ -177,7 +177,7 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 			continue
 		}
 		switch f.Type {
-		case "exec_result", "file_read_result", "file_write_result":
+		case "exec_result", "file_read_result", "file_write_result", "upgrade_result":
 			dc.deliver(f)
 		case "tool_proxy":
 			go h.handleToolProxy(dc, f)
@@ -380,4 +380,24 @@ func (h *Hub) WriteFile(ctx context.Context, machineID, path string, from int64,
 		return 0, fmt.Errorf("%w: %v", core.ErrMachineRefused, err)
 	}
 	return resp.Size, nil
+}
+
+func (h *Hub) Upgrade(ctx context.Context, machineID, targetVersion, downloadURL, sha256Hex string) (string, error) {
+	dc, err := h.getConn(machineID)
+	if err != nil {
+		return "", err
+	}
+	resp, err := dc.roundTrip(ctx, protocol.DaemonFrame{
+		Type:    "upgrade",
+		Version: targetVersion,
+		URL:     downloadURL,
+		SHA256:  sha256Hex,
+	})
+	if err != nil {
+		return "", err
+	}
+	if resp.Version != "" {
+		return resp.Version, nil
+	}
+	return targetVersion, nil
 }

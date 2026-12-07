@@ -22,6 +22,7 @@ type Deps struct {
 	Settings  *core.SettingsService
 	Machines  *core.MachineService
 	MachineWS MachineConnector
+	Ops       *core.OpsService
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -157,6 +158,25 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/machines/{machine}/commands/{command}/stop", s.requireAuth(s.handleStopMachineCommand))
 	s.mux.HandleFunc("GET /v1/machines/{machine}/files", s.requireAuth(s.handleReadMachineFile))
 	s.mux.HandleFunc("PUT /v1/machines/{machine}/files", s.requireAuth(s.handleWriteMachineFile))
+	s.mux.HandleFunc("POST /v1/machines/upgrade", s.requireAuth(s.handleBulkUpgradeMachines))
+	s.mux.HandleFunc("POST /v1/machines/{machine}/upgrade", s.requireAuth(s.handleUpgradeMachine))
+	s.mux.HandleFunc("POST /v1/sandbox-accounts/{account}/templates/{template}/rebuild", s.requireAuth(s.handleRebuildSandboxTemplate))
+
+	// Usage, Live Stats, Audit, Backups & Self-Updates
+	s.mux.HandleFunc("GET /v1/usage", s.requireAuth(s.handleQueryUsage))
+	s.mux.HandleFunc("GET /v1/usage/calls", s.requireAuth(s.handleListUsageCalls))
+	s.mux.HandleFunc("GET /v1/actors/{actor}/usage", s.requireAuth(s.handleGetActorUsage))
+	s.mux.HandleFunc("GET /v1/stats", s.requireAuth(s.handleGetStats))
+	s.mux.HandleFunc("GET /v1/audit-events", s.requireAuth(s.handleListAuditEvents))
+	s.mux.HandleFunc("GET /v1/backups", s.requireAuth(s.handleListBackups))
+	s.mux.HandleFunc("POST /v1/backups", s.requireAuth(s.handleCreateBackup))
+	s.mux.HandleFunc("GET /v1/backups/settings", s.requireAuth(s.handleGetBackupSettings))
+	s.mux.HandleFunc("PUT /v1/backups/settings", s.requireAuth(s.handlePutBackupSettings))
+	s.mux.HandleFunc("GET /v1/updates", s.requireAuth(s.handleGetUpdates))
+	s.mux.HandleFunc("POST /v1/updates/request", s.requireAuth(s.handleRequestUpdate))
+	s.mux.HandleFunc("DELETE /v1/updates/request", s.requireAuth(s.handleCancelUpdate))
+	s.mux.HandleFunc("GET /downloads/machine/{os}/{arch}/acentric-machine", s.handleDownloadMachineBinary)
+	s.mux.HandleFunc("GET /downloads/machine/{os}/{arch}/acentric-machine.sha256", s.handleDownloadMachineBinarySHA256)
 
 	s.mux.HandleFunc("/", s.handleNotFound)
 }

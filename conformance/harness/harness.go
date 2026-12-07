@@ -26,6 +26,7 @@ import (
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/machine"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
@@ -133,6 +134,10 @@ type Runtime struct {
 	machineSvc   *core.MachineService
 	machineHub   *machine.Hub
 	fakeSandbox  *sandbox.FakeProvider
+	opsSvc       *core.OpsService
+	backupExec   *ops.LocalBackupExecutor
+	releaseFeed  *ops.StaticReleaseFeed
+	binaryProv   *ops.MemoryBinaryProvider
 	searchClient *fakeSearchClient
 	fakeAPI      *fake.Provider
 	fakeAlt      *fake.Provider
@@ -211,12 +216,31 @@ func Start(t *testing.T) *Runtime {
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
+	backupExec := ops.NewBackupExecutor(store, "")
+	releaseFeed := ops.NewStaticReleaseFeed(
+		protocol.ReleaseInfo{Version: "0.2.0-nightly", Channel: protocol.Channel, Notes: "Bug fixes & faster daemon upgrades", PublishedAt: rt.Now().UnixMilli()},
+		protocol.ReleaseInfo{Version: "0.3.0-nightly", Channel: protocol.Channel, Notes: "Next release", PublishedAt: rt.Now().UnixMilli()},
+	)
+	binaryProv := ops.NewMemoryBinaryProvider()
+	opsSvc := core.NewOpsService(store, sealer, machineHub, backupExec, releaseFeed, binaryProv, rt.Now)
+	authSvc.SetAudit(opsSvc)
+	accountSvc.SetAudit(opsSvc)
+	agentSvc.SetAudit(opsSvc)
+	actorSvc.SetAudit(opsSvc)
+	settingsSvc.SetAudit(opsSvc)
+	harnessSvc.SetOps(opsSvc, opsSvc)
+	machineSvc.SetOps(opsSvc, binaryProv)
+
 	rt.actorSvc = actorSvc
 	rt.harnessSvc = harnessSvc
 	rt.settingsSvc = settingsSvc
 	rt.machineSvc = machineSvc
 	rt.machineHub = machineHub
 	rt.fakeSandbox = fakeSandbox
+	rt.opsSvc = opsSvc
+	rt.backupExec = backupExec
+	rt.releaseFeed = releaseFeed
+	rt.binaryProv = binaryProv
 
 	ts := httptest.NewServer(server.New(server.Deps{
 		Auth:      authSvc,
@@ -227,6 +251,7 @@ func Start(t *testing.T) *Runtime {
 		Settings:  settingsSvc,
 		Machines:  machineSvc,
 		MachineWS: machineHub,
+		Ops:       opsSvc,
 	}))
 	t.Cleanup(ts.Close)
 

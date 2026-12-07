@@ -390,4 +390,17 @@ type Store interface {
 	ListSandboxTemplates(ctx context.Context, accountID string) ([]SandboxTemplateRecord, error)
 	UpdateSandboxTemplate(ctx context.Context, tpl SandboxTemplateRecord) error
 	DeleteSandboxTemplate(ctx context.Context, accountID, id string) error
+
+	// Usage, Stats, Audit, Backups & Updates
+	RecordUsageCall(ctx context.Context, rec UsageCallRecord) error
+	ListUsageCalls(ctx context.Context, filter UsageFilter, limit int, cursor string) ([]UsageCallRecord, *string, error)
+	CountRunningTasksByKind(ctx context.Context) (protocol.TaskCounts, error)
+	AppendAuditEvent(ctx context.Context, rec AuditEventRecord) error
+	ListAuditEvents(ctx context.Context, action, resource string, limit int, cursor string) ([]AuditEventRecord, *string, error)
+	GetBackupSettings(ctx context.Context) (*BackupSettingsRecord, error)
+	PutBackupSettings(ctx context.Context, rec BackupSettingsRecord) error
+	CreateBackup(ctx context.Context, rec BackupRecord) error
+	ListBackups(ctx context.Context, limit int) ([]BackupRecord, error)
+	GetUpdateState(ctx context.Context) (*UpdateStateRecord, error)
+	PutUpdateState(ctx context.Context, rec UpdateStateRecord) error
 }

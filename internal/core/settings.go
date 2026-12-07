@@ -21,9 +21,13 @@ type searchSettingValue struct {
 type SettingsService struct {
 	store  Store
 	sealer Sealer
+	audit  AuditRecorder
 	getenv func(string) string
 	now    func() time.Time
 }
+
+// SetAudit attaches an immutable audit recorder for settings mutations.
+func (s *SettingsService) SetAudit(audit AuditRecorder) { s.audit = audit }
 
 // NewSettingsService constructs a SettingsService.
 func NewSettingsService(store Store, sealer Sealer, getenv func(string) string, now func() time.Time) *SettingsService {
@@ -79,6 +83,9 @@ func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.P
 	}); err != nil {
 		return protocol.SearchSettings{}, err
 	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "settings.search.update", "settings", "search", prov, map[string]any{"provider": prov})
+	}
 	return protocol.SearchSettings{
 		Provider:  &prov,
 		Source:    "api",
@@ -91,7 +98,13 @@ func (s *SettingsService) DeleteSearchSettings(ctx context.Context, p protocol.P
 	if !p.CanEngine(protocol.PermOpsManage) {
 		return fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
 	}
-	return s.store.DeleteServerSetting(ctx, searchSettingKey)
+	if err := s.store.DeleteServerSetting(ctx, searchSettingKey); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "settings.search.delete", "settings", "search", "", nil)
+	}
+	return nil
 }
 
 // ResolveSearch returns the active fallback search provider and unsealed API key for internal harness use.

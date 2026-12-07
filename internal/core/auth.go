@@ -32,11 +32,15 @@ const (
 // AuthService manages single-owner setup, sessions, and scoped API keys.
 type AuthService struct {
 	store Store
+	audit AuditRecorder
 	now   func() time.Time
 
 	mu             sync.Mutex
 	setupTokenHash string
 }
+
+// SetAudit attaches an immutable audit recorder for key mutations.
+func (a *AuthService) SetAudit(audit AuditRecorder) { a.audit = audit }
 
 // NewAuthService creates an AuthService. If setupToken is empty, a cryptographically random
 // one-time setup token is generated and returned alongside the service.
@@ -306,6 +310,9 @@ func (a *AuthService) CreateAPIKey(ctx context.Context, p protocol.Principal, re
 	if err := a.store.CreateAPIKey(ctx, rec); err != nil {
 		return protocol.CreateKeyResponse{}, err
 	}
+	if a.audit != nil {
+		a.audit.RecordAudit(ctx, p, "key.create", "key", rec.ID, rec.Name, map[string]any{"scope": rec.Scope.Kind, "prefix": rec.Prefix})
+	}
 	return protocol.CreateKeyResponse{
 		Key:   recordToAPIKey(rec),
 		Token: rawToken,
@@ -351,7 +358,13 @@ func (a *AuthService) DeleteAPIKey(ctx context.Context, p protocol.Principal, id
 	if !p.CanEngine(protocol.PermKeysManage) {
 		return fmt.Errorf("%w: requires engine keys:manage permission", ErrForbidden)
 	}
-	return a.store.DeleteAPIKey(ctx, id)
+	if err := a.store.DeleteAPIKey(ctx, id); err != nil {
+		return err
+	}
+	if a.audit != nil {
+		a.audit.RecordAudit(ctx, p, "key.delete", "key", id, "", nil)
+	}
+	return nil
 }
 
 func (a *AuthService) newSession(ctx context.Context) (protocol.Session, string, error) {

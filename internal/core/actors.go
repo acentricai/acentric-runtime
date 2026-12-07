@@ -23,9 +23,13 @@ type ActorService struct {
 	sealer   Sealer
 	executor Executor
 	registry *ProviderRegistry
+	audit    AuditRecorder
 	now      func() time.Time
 	onWake   func(actorID string)
 }
+
+// SetAudit attaches an immutable audit recorder for actor mutations.
+func (s *ActorService) SetAudit(audit AuditRecorder) { s.audit = audit }
 
 // SetWakeHook registers a callback invoked whenever a non-quiet input wakes an actor.
 func (s *ActorService) SetWakeHook(fn func(actorID string)) {
@@ -495,7 +499,13 @@ func (s *ActorService) DeleteActor(ctx context.Context, p protocol.Principal, ac
 	if actor.Status != protocol.ActorArchived && !force {
 		return fmt.Errorf("%w: actor must be archived before deletion (or pass ?force=true)", ErrConflict)
 	}
-	return s.store.DeleteActor(ctx, actor.ID)
+	if err := s.store.DeleteActor(ctx, actor.ID); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "actor.delete", "actor", actor.ID, derefStr(actor.Name), map[string]any{"force": force})
+	}
+	return nil
 }
 
 // --- Sealed actor sub-resources ---
@@ -541,7 +551,13 @@ func (s *ActorService) SetActorSecret(ctx context.Context, p protocol.Principal,
 	if err != nil {
 		return err
 	}
-	return s.store.SetActorSecret(ctx, actor.ID, SealedSecretRecord{Name: name, SealedValue: sealed, UpdatedAt: s.now().UnixMilli()})
+	if err := s.store.SetActorSecret(ctx, actor.ID, SealedSecretRecord{Name: name, SealedValue: sealed, UpdatedAt: s.now().UnixMilli()}); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "actor.secret.set", "actor", actor.ID, derefStr(actor.Name), map[string]any{"secret": name})
+	}
+	return nil
 }
 
 func (s *ActorService) DeleteActorSecret(ctx context.Context, p protocol.Principal, actorID, name string) error {
@@ -555,7 +571,13 @@ func (s *ActorService) DeleteActorSecret(ctx context.Context, p protocol.Princip
 	if actor.Status == protocol.ActorArchived {
 		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
 	}
-	return s.store.DeleteActorSecret(ctx, actor.ID, name)
+	if err := s.store.DeleteActorSecret(ctx, actor.ID, name); err != nil {
+		return err
+	}
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, p, "actor.secret.delete", "actor", actor.ID, derefStr(actor.Name), map[string]any{"secret": name})
+	}
+	return nil
 }
 
 // ResolveSecret resolves `actor secret ?? agent secret` for runtime execution (unsealed).

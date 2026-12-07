@@ -324,6 +324,11 @@ type DaemonFrame struct {
 	ToolReq  *DaemonToolProxyRequest `json:"toolReq,omitempty"`
 	ToolResp json.RawMessage         `json:"toolResp,omitempty"`
 
+	// Daemon self-upgrade
+	Version string `json:"version,omitempty"`
+	URL     string `json:"url,omitempty"`
+	SHA256  string `json:"sha256,omitempty"`
+
 	// Error
 	Error string `json:"error,omitempty"`
 }
