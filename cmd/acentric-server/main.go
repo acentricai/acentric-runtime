@@ -17,6 +17,8 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 	"github.com/acentricai/acentric-runtime/internal/server"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
@@ -38,7 +40,8 @@ func main() {
 		logger.Error("load master key", "error", err)
 		os.Exit(1)
 	}
-	if _, err := core.NewAESGCMSealer(masterKey); err != nil {
+	sealer, err := core.NewAESGCMSealer(masterKey)
+	if err != nil {
 		logger.Error("initialize sealer", "error", err)
 		os.Exit(1)
 	}
@@ -56,13 +59,19 @@ func main() {
 		os.Exit(1)
 	}
 
+	registry := core.NewProviderRegistry(
+		anthropic.New(nil),
+		openai.New(nil),
+	)
+	accountSvc := core.NewAccountService(store, sealer, registry, store, nil)
+
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
 	}
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.New(server.Deps{Auth: authSvc}),
+		Handler:           server.New(server.Deps{Auth: authSvc, Accounts: accountSvc}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

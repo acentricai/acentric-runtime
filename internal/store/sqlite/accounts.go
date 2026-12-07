@@ -1,0 +1,236 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+func (s *Store) CreateAccount(ctx context.Context, acc core.AccountRecord) (core.AccountRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return core.AccountRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE provider = ?`, acc.Provider).Scan(&existingCount); err != nil {
+		return core.AccountRecord{}, err
+	}
+
+	// First account for a provider automatically becomes its default.
+	if existingCount == 0 {
+		acc.Default = true
+	}
+	if acc.Default {
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET is_default = 0 WHERE provider = ?`, acc.Provider); err != nil {
+			return core.AccountRecord{}, err
+		}
+	}
+
+	isDefault := 0
+	if acc.Default {
+		isDefault = 1
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO accounts (id, provider, name, credential, sealed_credential, base_url, signin_email, signin_signed_out, is_default, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		acc.ID, acc.Provider, acc.Name, string(acc.Credential), acc.SealedCredential,
+		acc.BaseURL, acc.SignInEmail, acc.SignInSignedOut, isDefault, acc.CreatedAt,
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return core.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", core.ErrNameTaken, acc.Name)
+		}
+		return core.AccountRecord{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return core.AccountRecord{}, err
+	}
+	return acc, nil
+}
+
+func (s *Store) GetAccount(ctx context.Context, id string) (*core.AccountRecord, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, provider, name, credential, sealed_credential, base_url, signin_email, signin_signed_out, is_default, created_at
+		 FROM accounts WHERE id = ?`,
+		id,
+	)
+	return scanAccount(row)
+}
+
+func (s *Store) ListAccounts(ctx context.Context, provider string, limit int, cursor string) ([]core.AccountRecord, *string, error) {
+	var (
+		clauses []string
+		args    []any
+	)
+	if provider != "" {
+		clauses = append(clauses, "provider = ?")
+		args = append(args, provider)
+	}
+	if cursor != "" {
+		curTime, curID, err := decodeKeyCursor(cursor)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+		}
+		clauses = append(clauses, "((created_at < ?) OR (created_at = ? AND id < ?))")
+		args = append(args, curTime, curTime, curID)
+	}
+
+	query := `SELECT id, provider, name, credential, sealed_credential, base_url, signin_email, signin_signed_out, is_default, created_at FROM accounts`
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+	args = append(args, limit+1)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	var items []core.AccountRecord
+	for rows.Next() {
+		rec, err := scanAccount(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		items = append(items, *rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	var nextCursor *string
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		c := encodeKeyCursor(last.CreatedAt, last.ID)
+		nextCursor = &c
+	}
+	return items, nextCursor, nil
+}
+
+func (s *Store) UpdateAccount(ctx context.Context, acc core.AccountRecord) (core.AccountRecord, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return core.AccountRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if acc.Default {
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET is_default = 0 WHERE provider = ? AND id != ?`, acc.Provider, acc.ID); err != nil {
+			return core.AccountRecord{}, err
+		}
+	}
+
+	isDefault := 0
+	if acc.Default {
+		isDefault = 1
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE accounts
+		 SET name = ?, credential = ?, sealed_credential = ?, base_url = ?, signin_email = ?, signin_signed_out = ?, is_default = ?
+		 WHERE id = ?`,
+		acc.Name, string(acc.Credential), acc.SealedCredential, acc.BaseURL, acc.SignInEmail, acc.SignInSignedOut, isDefault, acc.ID,
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return core.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", core.ErrNameTaken, acc.Name)
+		}
+		return core.AccountRecord{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return core.AccountRecord{}, core.ErrNotFound
+	}
+
+	if err := tx.Commit(); err != nil {
+		return core.AccountRecord{}, err
+	}
+	return acc, nil
+}
+
+func (s *Store) DeleteAccount(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var provider string
+	var wasDefault int
+	err = tx.QueryRowContext(ctx, `SELECT provider, is_default FROM accounts WHERE id = ?`, id).Scan(&provider, &wasDefault)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id); err != nil {
+		return err
+	}
+
+	if wasDefault == 1 {
+		var nextID string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id FROM accounts WHERE provider = ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+			provider,
+		).Scan(&nextID)
+		if err == nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET is_default = 1 WHERE id = ?`, nextID); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (s *Store) CountAccountActors(_ context.Context, _ string) (int, error) {
+	// Populated from the actors table in Milestone 4.
+	return 0, nil
+}
+
+func scanAccount(row rowScanner) (*core.AccountRecord, error) {
+	var (
+		rec        core.AccountRecord
+		credential string
+		baseURL    sql.NullString
+		email      sql.NullString
+		isDefault  int
+	)
+	err := row.Scan(
+		&rec.ID, &rec.Provider, &rec.Name, &credential, &rec.SealedCredential,
+		&baseURL, &email, &rec.SignInSignedOut, &isDefault, &rec.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, core.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.Credential = protocol.CredentialKind(credential)
+	if baseURL.Valid {
+		v := baseURL.String
+		rec.BaseURL = &v
+	}
+	if email.Valid {
+		v := email.String
+		rec.SignInEmail = &v
+	}
+	rec.Default = isDefault == 1
+	return &rec, nil
+}

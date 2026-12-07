@@ -9,6 +9,9 @@ const (
 	ErrForbidden      ErrorCode = "forbidden"
 	ErrNotFound       ErrorCode = "not_found"
 	ErrConflict       ErrorCode = "conflict"
+	ErrNameTaken      ErrorCode = "name_taken"
+	ErrProviderFailed ErrorCode = "provider_failed"
+	ErrUnavailable    ErrorCode = "unavailable"
 	ErrInternal       ErrorCode = "internal_error"
 )
 

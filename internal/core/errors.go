@@ -9,4 +9,7 @@ var (
 	ErrForbidden      = errors.New("forbidden")
 	ErrNotFound       = errors.New("not found")
 	ErrConflict       = errors.New("conflict")
+	ErrNameTaken      = errors.New("name taken")
+	ErrProviderFailed = errors.New("provider failed")
+	ErrUnavailable    = errors.New("provider unavailable")
 )
