@@ -14,7 +14,8 @@ const maxJSONBodyBytes = 1 << 20 // 1 MiB
 
 // Deps supplies core services to the HTTP server without coupling server to concrete adapters.
 type Deps struct {
-	Auth *core.AuthService
+	Auth     *core.AuthService
+	Accounts *core.AccountService
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -55,6 +56,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/keys", s.requireAuth(s.handleListKeys))
 	s.mux.HandleFunc("GET /v1/keys/{key}", s.requireAuth(s.handleGetKey))
 	s.mux.HandleFunc("DELETE /v1/keys/{key}", s.requireAuth(s.handleDeleteKey))
+
+	// Providers, Accounts & Unified Sign-Ins
+	s.mux.HandleFunc("GET /v1/providers", s.requireAuth(s.handleListProviders))
+	s.mux.HandleFunc("GET /v1/providers/{provider}", s.requireAuth(s.handleGetProvider))
+	s.mux.HandleFunc("GET /v1/accounts", s.requireAuth(s.handleListAccounts))
+	s.mux.HandleFunc("POST /v1/accounts", s.requireAuth(s.handleCreateAccount))
+	s.mux.HandleFunc("GET /v1/accounts/{account}", s.requireAuth(s.handleGetAccount))
+	s.mux.HandleFunc("PATCH /v1/accounts/{account}", s.requireAuth(s.handleUpdateAccount))
+	s.mux.HandleFunc("DELETE /v1/accounts/{account}", s.requireAuth(s.handleDeleteAccount))
+	s.mux.HandleFunc("POST /v1/sign-ins", s.requireAuth(s.handleStartSignIn))
+	s.mux.HandleFunc("GET /v1/sign-ins/{signIn}", s.requireAuth(s.handleGetSignIn))
+	s.mux.HandleFunc("POST /v1/sign-ins/{signIn}/complete", s.requireAuth(s.handleCompleteSignIn))
+	s.mux.HandleFunc("DELETE /v1/sign-ins/{signIn}", s.requireAuth(s.handleCancelSignIn))
 
 	s.mux.HandleFunc("/", s.handleNotFound)
 }
@@ -114,6 +128,12 @@ func writeCoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, protocol.ErrNotFound, err.Error(), nil)
 	case errors.Is(err, core.ErrConflict):
 		writeError(w, http.StatusConflict, protocol.ErrConflict, err.Error(), nil)
+	case errors.Is(err, core.ErrNameTaken):
+		writeError(w, http.StatusConflict, protocol.ErrNameTaken, err.Error(), nil)
+	case errors.Is(err, core.ErrProviderFailed):
+		writeError(w, http.StatusUnprocessableEntity, protocol.ErrProviderFailed, err.Error(), nil)
+	case errors.Is(err, core.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, protocol.ErrUnavailable, err.Error(), nil)
 	default:
 		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "internal server error", nil)
 	}

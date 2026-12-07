@@ -1,0 +1,296 @@
+// Package fake provides deterministic, programmable ModelProvider implementations
+// for black-box conformance suites (covering both api_key and sign_in providers).
+package fake
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+// Provider is a programmable ModelProvider for deterministic conformance tests.
+type Provider struct {
+	spec protocol.Provider
+	now  func() time.Time
+
+	mu           sync.Mutex
+	validKeys    map[string]bool // if non-empty, only keys in map pass VerifyAPIKey
+	validCode    string
+	signInEmail  string
+	verifyCalls  int
+	abandoned    []string
+	ended        int
+	scriptedResp []core.GenerateResult
+	scriptedErr  error
+}
+
+var _ core.ModelProvider = (*Provider)(nil)
+
+// NewAPIKeyProvider creates a deterministic metered api_key provider.
+func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Provider {
+	if now == nil {
+		now = time.Now
+	}
+	return &Provider{
+		spec: protocol.Provider{
+			ID:      id,
+			Name:    "Fake " + id,
+			Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: customBaseURL},
+			Billing: protocol.BillingMetered,
+			Capabilities: protocol.ProviderCapabilities{
+				WebSearch:  false,
+				Images:     true,
+				Files:      false,
+				Compaction: protocol.CompactionSummary,
+			},
+			DefaultModel: id + "-default",
+			Models: []protocol.ProviderModel{
+				{ID: id + "-default", Name: "Fake Default", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image"}},
+			},
+		},
+		now:       now,
+		validKeys: map[string]bool{"valid-key": true, "valid-key-2": true},
+	}
+}
+
+// NewSignInProvider creates a deterministic plan provider supporting interactive sign-ins.
+func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time) *Provider {
+	if now == nil {
+		now = time.Now
+	}
+	return &Provider{
+		spec: protocol.Provider{
+			ID:      id,
+			Name:    "Fake Plan " + id,
+			Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: flow},
+			Billing: protocol.BillingPlan,
+			Capabilities: protocol.ProviderCapabilities{
+				WebSearch:  true,
+				Images:     true,
+				Files:      true,
+				Compaction: protocol.CompactionAll,
+			},
+			DefaultModel: id + "-plan",
+			Models: []protocol.ProviderModel{
+				{ID: id + "-plan", Name: "Fake Plan Model", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image", "file"}},
+			},
+		},
+		now:         now,
+		validCode:   "good-code-123",
+		signInEmail: "plan-user@example.com",
+	}
+}
+
+// VerifyCalls returns how many times VerifyAPIKey was invoked.
+func (p *Provider) VerifyCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.verifyCalls
+}
+
+// AbandonedCount returns how many pending sign-ins were abandoned.
+func (p *Provider) AbandonedCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.abandoned)
+}
+
+// EndedCount returns how many sign-in accounts had EndAccount invoked on deletion.
+func (p *Provider) EndedCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ended
+}
+
+// EnqueueResult appends a scripted response to be returned by Generate.
+func (p *Provider) EnqueueResult(res core.GenerateResult) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.scriptedResp = append(p.scriptedResp, res)
+}
+
+// SetNextError configures the next Generate call to return err.
+func (p *Provider) SetNextError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.scriptedErr = err
+}
+
+func (p *Provider) Spec() protocol.Provider { return p.spec }
+
+func (p *Provider) VerifyAPIKey(_ context.Context, apiKey protocol.Secret, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.verifyCalls++
+	raw := apiKey.Expose()
+	if raw == "unavailable-key" {
+		return &core.ProviderError{Kind: protocol.FailureNetwork, Message: "upstream unreachable", Retryable: true}
+	}
+	if !p.validKeys[raw] {
+		return &core.ProviderError{Kind: protocol.FailureAuth, Message: "invalid api key"}
+	}
+	return nil
+}
+
+func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.spec.Auth.Type != protocol.ProviderAuthSignIn {
+		return core.PendingSignInData{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "not a sign_in provider"}
+	}
+	state := fmt.Sprintf("state_%d", p.now().UnixNano())
+	var userCode *string
+	if p.spec.Auth.Flow == protocol.SignInFlowDeviceCode {
+		uc := "ABCD-1234"
+		userCode = &uc
+	}
+	return core.PendingSignInData{
+		Flow:      p.spec.Auth.Flow,
+		URL:       "https://auth.fake.example/authorize?state=" + state,
+		UserCode:  userCode,
+		ExpiresAt: p.now().Add(10 * time.Minute).UnixMilli(),
+		State:     state,
+	}, nil
+}
+
+func (p *Provider) CompleteSignIn(_ context.Context, state string, req protocol.CompleteSignInRequest) (core.SignInCredential, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if req.Code != p.validCode {
+		return core.SignInCredential{}, &core.ProviderError{
+			Kind:        protocol.FailureAuth,
+			Message:     "invalid verification code, please retry",
+			Recoverable: true,
+		}
+	}
+	email := p.signInEmail
+	payload, _ := json.Marshal(map[string]string{
+		"accessToken": "tok_" + state,
+		"email":       email,
+	})
+	return core.SignInCredential{
+		Kind:    protocol.CredentialAccessToken,
+		Payload: payload,
+		Email:   &email,
+	}, nil
+}
+
+func (p *Provider) AbandonSignIn(_ context.Context, state string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.abandoned = append(p.abandoned, state)
+	return nil
+}
+
+func (p *Provider) EndAccount(_ context.Context, _ []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ended++
+	return nil
+}
+
+func (p *Provider) Generate(_ context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.scriptedErr != nil {
+		err := p.scriptedErr
+		p.scriptedErr = nil
+		return core.GenerateResult{}, err
+	}
+	if len(p.scriptedResp) > 0 {
+		res := p.scriptedResp[0]
+		p.scriptedResp = p.scriptedResp[1:]
+		return res, nil
+	}
+	model := req.Model
+	if model == "" {
+		model = p.spec.DefaultModel
+	}
+	return core.GenerateResult{
+		Message: protocol.AssistantMessage{
+			Role:     "assistant",
+			Provider: p.spec.ID,
+			API:      "fake-v1",
+			Model:    model,
+			Content: []map[string]any{
+				{"type": "reasoning", "text": "thinking with effort=" + string(req.Reasoning)},
+				{"type": "text", "text": "fake reply"},
+			},
+		},
+		Usage: protocol.Usage{
+			TotalInput: 10, Input: 10, Output: 5, DurationMs: 1,
+			Cost: nil,
+		},
+	}, nil
+}
+
+func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {
+	var textParts, reasonParts []string
+	var calls []protocol.ToolCall
+	for _, block := range msg.Content {
+		switch block["type"] {
+		case "text":
+			if s, _ := block["text"].(string); s != "" {
+				textParts = append(textParts, s)
+			}
+		case "reasoning":
+			if s, _ := block["text"].(string); s != "" {
+				reasonParts = append(reasonParts, s)
+			}
+		case "tool_call":
+			id, _ := block["id"].(string)
+			name, _ := block["name"].(string)
+			raw, _ := json.Marshal(block["arguments"])
+			calls = append(calls, protocol.ToolCall{ID: id, Name: name, Arguments: raw})
+		}
+	}
+	return protocol.AssistantView{
+		Text:      strings.Join(textParts, "\n"),
+		Reasoning: strings.Join(reasonParts, "\n"),
+		ToolCalls: calls,
+	}
+}
+
+func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.AssistantMessage {
+	var content []map[string]any
+	if view.Text != "" {
+		content = append(content, map[string]any{"type": "text", "text": view.Text})
+	}
+	for _, tc := range view.ToolCalls {
+		var args any = map[string]any{}
+		if len(tc.Arguments) > 0 {
+			_ = json.Unmarshal(tc.Arguments, &args)
+		}
+		content = append(content, map[string]any{
+			"type":      "tool_call",
+			"id":        tc.ID,
+			"name":      tc.Name,
+			"arguments": args,
+		})
+	}
+	return protocol.AssistantMessage{
+		Role:     "assistant",
+		Provider: p.spec.ID,
+		API:      "fake-v1",
+		Model:    model,
+		Content:  content,
+	}
+}
+
+func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.AssistantMessage {
+	filtered := make([]map[string]any, 0, len(msg.Content))
+	for _, block := range msg.Content {
+		if block["type"] == "reasoning" {
+			continue
+		}
+		filtered = append(filtered, block)
+	}
+	msg.Content = filtered
+	return msg
+}
