@@ -49,6 +49,7 @@ func main() {
 	enableChatGPT := flag.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
 	enableClaude := flag.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
 	claudeSDKDir := flag.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
+	boatURL := flag.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -143,7 +144,9 @@ func main() {
 		nil, core.HarnessOptions{},
 	)
 	machineHub := machine.NewHub()
-	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewDockerProvider())
+	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
+		BaseURL: *boatURL,
+	}))
 	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, *publicURL, nil)
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)

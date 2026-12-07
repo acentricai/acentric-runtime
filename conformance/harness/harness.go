@@ -179,6 +179,7 @@ type RuntimeOptions struct {
 	BlockPrivateMCP    bool
 	ChatGPT            *ChatGPTOptions
 	Claude             *ClaudeOptions
+	BoatURL            string
 }
 
 // Start creates and starts a fresh isolated Runtime and registers automatic cleanup on t.
@@ -288,7 +289,13 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	)
 	machineHub := machine.NewHub()
 	fakeSandbox := sandbox.NewFakeProvider()
-	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewDockerProvider(), fakeSandbox)
+	boatOpts := sandbox.BoatOptions{
+		BaseURL:      opts.BoatURL,
+		PollInterval: 10 * time.Millisecond,
+		StartTimeout: 5 * time.Second,
+		SaveTimeout:  5 * time.Second,
+	}
+	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(boatOpts), fakeSandbox)
 	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, "", rt.Now)
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
