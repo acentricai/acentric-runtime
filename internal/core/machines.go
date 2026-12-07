@@ -120,6 +120,8 @@ func (s *MachineService) IssueToken(ctx context.Context, p protocol.Principal, i
 	if !p.CanEngine(protocol.PermMachinesManage) {
 		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
 	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.MachineTokenResponse{}, err
@@ -146,6 +148,8 @@ func (s *MachineService) IssueToken(ctx context.Context, p protocol.Principal, i
 
 // Enrol verifies a one-time enrollment token and stores the daemon's Ed25519 public key.
 func (s *MachineService) Enrol(ctx context.Context, idOrName string, req protocol.EnrolMachineRequest) (protocol.EnrolMachineResponse, error) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.EnrolMachineResponse{}, err
@@ -258,6 +262,8 @@ func (s *MachineService) UpdateMachine(ctx context.Context, p protocol.Principal
 	if !p.CanEngine(protocol.PermMachinesManage) {
 		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
 	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.Machine{}, err
@@ -1082,12 +1088,13 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 	}
 
 	// One removed while it was being made has its sandbox deleted with it.
+	// What its daemon wrote of it meanwhile (its enrolment, that it is online) is kept.
 	s.stateMu.Lock()
-	_, gone := s.store.GetMachine(ctx, machineID)
-	if gone == nil {
-		rec.Sandbox.ProviderSandboxID = &provSandboxID
-		rec.Sandbox.State = protocol.SandboxRunning
-		_ = s.store.UpdateMachine(ctx, rec)
+	latest, gone := s.store.GetMachine(ctx, machineID)
+	if gone == nil && latest.Sandbox != nil {
+		latest.Sandbox.ProviderSandboxID = &provSandboxID
+		latest.Sandbox.State = protocol.SandboxRunning
+		_ = s.store.UpdateMachine(ctx, *latest)
 	}
 	s.stateMu.Unlock()
 	if errors.Is(gone, ErrNotFound) {
