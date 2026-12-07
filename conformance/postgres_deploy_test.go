@@ -394,24 +394,39 @@ func TestDeploymentTemplatesAndPackaging(t *testing.T) {
 
 	checks := map[string][]string{
 		"../.dockerignore":                                 {".git", "*.db"},
-		"../Dockerfile":                                    {"HEALTHCHECK", "acentric-server", "acentric-machine", "CGO_ENABLED=0"},
-		"../deploy/compose/docker-compose.yml":             {"ACENTRIC_METRICS_ADDR", "caddy", "updater"},
-		"../deploy/compose/docker-compose.postgres.yml":    {"ACENTRIC_STORAGE_BACKEND: postgres", "ACENTRIC_DATABASE_URL", "postgres:"},
+		"../Dockerfile":                                    {"HEALTHCHECK", "acentric-server", "acentric-machine", "CGO_ENABLED=0", "WORKERD_VERSION=1.20261110.1", "/usr/local/bin/workerd", "darwin/arm64", "TARGETARCH"},
+		"../deploy/compose/docker-compose.yml":             {"ACENTRIC_METRICS_ADDR", "caddy", "updater", "ghcr.io/acentricai/acentric-runtime:"},
+		"../deploy/compose/docker-compose.postgres.yml":    {"ACENTRIC_STORAGE_BACKEND: postgres", "ACENTRIC_DATABASE_URL", "postgres:", "ghcr.io/acentricai/acentric-runtime:"},
 		"../deploy/compose/Caddyfile":                      {"reverse_proxy", "flush_interval -1"},
-		"../deploy/compose/updater.sh":                     {"$dir/request", "updating"},
+		"../deploy/compose/updater.sh":                     {"$dir/request", "updating", "image=ghcr.io/acentricai/acentric-runtime"},
 		"../deploy/compose/.env.example":                   {"ACENTRIC_PUBLIC_URL", "POSTGRES_PASSWORD"},
 		"../deploy/systemd/acentric-server.service":        {"ACENTRIC_UPDATER_DIR", "EnvironmentFile"},
 		"../deploy/systemd/acentric.env.example":           {"ACENTRIC_METRICS_ADDR", "ACENTRIC_STORAGE_BACKEND"},
 		"../deploy/systemd/Caddyfile":                      {"reverse_proxy 127.0.0.1:8080"},
 		"../deploy/kubernetes/base/namespace.yaml":         {"kind: Namespace"},
 		"../deploy/kubernetes/base/service.yaml":           {"kind: Service"},
-		"../deploy/kubernetes/base/statefulset.yaml":       {"kind: StatefulSet", "/v1/health"},
+		"../deploy/kubernetes/base/statefulset.yaml":       {"kind: StatefulSet", "/v1/health", "ghcr.io/acentricai/acentric-runtime:"},
 		"../deploy/kubernetes/base/kustomization.yaml":     {"statefulset.yaml"},
-		"../deploy/kubernetes/postgres/deployment.yaml":    {"--storage-backend=postgres", "ACENTRIC_DATABASE_URL"},
+		"../deploy/kubernetes/postgres/deployment.yaml":    {"--storage-backend=postgres", "ACENTRIC_DATABASE_URL", "replicas: 1", "type: Recreate", "ghcr.io/acentricai/acentric-runtime:"},
+		"../.github/workflows/release.yml":                 {"docker/build-push-action", "linux/amd64,linux/arm64", "ghcr.io/acentricai/acentric-runtime", "packages: write"},
 		"../deploy/kubernetes/postgres/kustomization.yaml": {"deployment.yaml"},
 		"../deploy/kubernetes/ingress/ingress.yaml":        {"kind: Ingress", "proxy-buffering"},
 		"../deploy/kubernetes/ingress/kustomization.yaml":  {"ingress.yaml"},
 		"../deploy/README.md":                              {"docker-compose.postgres.yml", "reseal"},
+	}
+
+	// No manifest runs the original engine's image, and none runs more than one server.
+	for _, rel := range []string{"../deploy/compose/docker-compose.yml", "../deploy/compose/docker-compose.postgres.yml", "../deploy/compose/updater.sh", "../deploy/kubernetes/statefulset.yaml", "../deploy/kubernetes/base/statefulset.yaml", "../deploy/kubernetes/postgres/deployment.yaml"} {
+		raw, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("missing deployment template %s: %v", rel, err)
+		}
+		if strings.Contains(string(raw), "acentricai/acentric-server") {
+			t.Fatalf("deployment template %s runs the original engine's image", rel)
+		}
+		if strings.Contains(string(raw), "replicas:") && !strings.Contains(string(raw), "replicas: 1") {
+			t.Fatalf("deployment template %s runs more than one server", rel)
+		}
 	}
 
 	for rel, needles := range checks {

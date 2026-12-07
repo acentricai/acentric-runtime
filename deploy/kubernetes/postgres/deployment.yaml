@@ -6,7 +6,13 @@ metadata:
   labels:
     app.kubernetes.io/name: acentric-server
 spec:
-  replicas: 2
+  # One server for a database: a server keeps schedules, the turns it runs, its event stream and
+  # its machines' connections in its own memory. A second one waits for the database
+  # (ACENTRIC_DATABASE_WAIT) and is refused, so an update stops the old pod before it starts the
+  # new one.
+  replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: acentric-server
@@ -25,7 +31,7 @@ spec:
         runAsUser: 10001
       containers:
         - name: acentric-server
-          image: ghcr.io/acentricai/acentric-server:latest
+          image: ghcr.io/acentricai/acentric-runtime:latest
           args:
             - serve
             - --addr=:8080

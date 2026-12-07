@@ -2,6 +2,10 @@
 
 This directory contains production deployment templates for `acentric-server` and its sandbox machine daemon (`acentric-machine`).
 
+The Compose stacks and the Kubernetes manifests run the image `ghcr.io/acentricai/acentric-runtime`, which the release workflow publishes for `linux/amd64` and `linux/arm64`: `latest` and the release's version for a release, `nightly` for the nightly build. It carries `workerd`, which agents' code runs in, and the `acentric-machine` program for every system a machine may be. Build it yourself with `docker build -t acentric-runtime .`, and check it with `scripts/image-smoke.sh acentric-runtime`.
+
+One server runs against a database. A SQLite server locks its data directory; a Postgres server holds a lock on its database for as long as it runs. A second server waits for the lock for `ACENTRIC_DATABASE_WAIT` (default `30s`) and is then refused: a server keeps schedules, the turns it runs, its event stream and its machines' connections in its own memory, so two would run every schedule twice.
+
 ## 1. Docker Compose (SQLite — single-node)
 
 Fastest self-hosted deployment with embedded SQLite, Caddy automatic HTTPS, and an optional updater sidecar:
@@ -30,7 +34,7 @@ docker compose -f docker-compose.postgres.yml up -d
 
 ## 3. Linux systemd + Caddy
 
-Install the static `acentric-server` binary to `/usr/local/bin/acentric-server` and Linux `acentric-machine` binaries to `/usr/local/share/acentric/downloads/linux/{amd64,arm64}/acentric-machine`, then:
+Install the static `acentric-server` binary to `/usr/local/bin/acentric-server` and the `acentric-machine` binaries to `/usr/local/share/acentric/downloads/{linux,darwin}/{amd64,arm64}/acentric-machine`. Install `workerd` (1.20261110.1, from npm's `@cloudflare/workerd-linux-64` or `@cloudflare/workerd-linux-arm64`) on `PATH`, or name it with `ACENTRIC_WORKERD_BIN`: the server does not start without it. Then:
 
 ```bash
 sudo install -D -m 644 deploy/systemd/acentric-server.service /etc/systemd/system/acentric-server.service
@@ -48,7 +52,7 @@ Configure TLS termination with `deploy/systemd/Caddyfile`.
   kubectl apply -k deploy/kubernetes/base
   ```
 - **PostgreSQL Deployment (`deploy/kubernetes/postgres`)**:
-  Create `acentric-postgres` (`database-url`), `acentric-master-key` (`master.key`), and `acentric-blobs` PVC in namespace `acentric`, then:
+  Create `acentric-postgres` (`database-url`), `acentric-master-key` (`master.key`), and `acentric-blobs` PVC in namespace `acentric`, then (it runs one replica, and an update stops the old pod before it starts the new one):
   ```bash
   kubectl apply -k deploy/kubernetes/postgres
   ```

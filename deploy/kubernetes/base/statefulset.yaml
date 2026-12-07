@@ -26,7 +26,7 @@ spec:
         runAsUser: 10001
       containers:
         - name: acentric-server
-          image: ghcr.io/acentricai/acentric-server:latest
+          image: ghcr.io/acentricai/acentric-runtime:latest
           args:
             - serve
             - --addr=:8080

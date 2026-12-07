@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -94,6 +96,12 @@ func runResealSubcommand(logger *slog.Logger, args []string) {
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
 	var store core.Store
 	if backend == core.StoragePostgres {
+		dbLock, err := postgres.AcquireServerLock(context.Background(), *databaseURL, 0)
+		if err != nil {
+			logger.Error("lock the database for reseal", "error", err)
+			os.Exit(1)
+		}
+		defer dbLock.Release()
 		pgStore, err := postgres.Open(context.Background(), *databaseURL)
 		if err != nil {
 			logger.Error("open postgres store", "error", err)
@@ -161,6 +169,8 @@ func runServe(logger *slog.Logger, args []string) {
 	claudeIdle := fs.String("claude-idle", os.Getenv("ACENTRIC_CLAUDE_IDLE"), "With Claude: how long a conversation's Claude Code is kept with nothing to do before it is stopped, such as 90s (default 2m)")
 	claudeSessions := fs.String("claude-sessions", os.Getenv("ACENTRIC_CLAUDE_SESSIONS"), "With Claude: how many conversations' Claude Code are kept at once (default one for each 600 MB of memory, 2 at least)")
 	boatURL := fs.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
+	databaseWait := fs.Duration("database-wait", parseEnvDurationOr("ACENTRIC_DATABASE_WAIT", 30*time.Second), "With postgres: how long a server waits for another server to let the database go before it gives up")
+	workerdBin := fs.String("workerd-bin", os.Getenv("ACENTRIC_WORKERD_BIN"), "The workerd program agents' code runs in (default: workerd on PATH)")
 	_ = fs.Parse(args)
 
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
@@ -188,6 +198,18 @@ func runServe(logger *slog.Logger, args []string) {
 			os.Exit(1)
 		}
 		defer dataLock.Release()
+	}
+	// One server for a database, as for a data directory ([SRV-034]); taken before anything is
+	// written, so that a second server makes no master key of its own.
+	var dbLock *postgres.ServerLock
+	if backend == core.StoragePostgres {
+		var err error
+		dbLock, err = postgres.AcquireServerLock(context.Background(), *databaseURL, *databaseWait)
+		if err != nil {
+			logger.Error("lock the database", "error", err)
+			os.Exit(1)
+		}
+		defer dbLock.Release()
 	}
 
 	masterKey, err := loadOrCreateMasterKey(filepath.Join(*dataDir, "master.key"))
@@ -295,7 +317,13 @@ func runServe(logger *slog.Logger, args []string) {
 		os.Exit(1)
 	}
 	eventBus := bus.NewMemory()
-	execSvc, err := workerd.New(workerd.Options{})
+	// Agents' code runs in workerd: a server without it could deploy and run nothing.
+	workerdPath, err := resolveWorkerd(*workerdBin)
+	if err != nil {
+		logger.Error("workerd is needed to run agents' code", "error", err)
+		os.Exit(1)
+	}
+	execSvc, err := workerd.New(workerd.Options{Binary: workerdPath})
 	if err != nil {
 		logger.Error("initialize workerd executor", "error", err)
 		os.Exit(1)
@@ -388,6 +416,19 @@ func runServe(logger *slog.Logger, args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// A server whose database another server may now have stops: two would run the same schedules.
+	lockLost := make(chan struct{})
+	if dbLock != nil {
+		go func() {
+			select {
+			case <-dbLock.Lost():
+				logger.Error("the database is no longer this server's: stopping")
+				close(lockLost)
+				stop()
+			case <-ctx.Done():
+			}
+		}()
+	}
 
 	if recovered, err := harnessSvc.RecoverAll(ctx); err != nil {
 		logger.Error("boot recovery failed", "error", err)
@@ -446,6 +487,31 @@ func runServe(logger *slog.Logger, args []string) {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
+	select {
+	case <-lockLost:
+		os.Exit(1)
+	default:
+	}
+}
+
+// resolveWorkerd is the workerd program the server runs: the one named, or workerd on PATH.
+func resolveWorkerd(named string) (string, error) {
+	named = strings.TrimSpace(named)
+	if named == "" {
+		path, err := exec.LookPath("workerd")
+		if err != nil {
+			return "", fmt.Errorf("no workerd on PATH: install it, or name it with --workerd-bin or ACENTRIC_WORKERD_BIN")
+		}
+		return path, nil
+	}
+	info, err := os.Stat(named)
+	if err != nil {
+		return "", fmt.Errorf("ACENTRIC_WORKERD_BIN names %s, which is not there", named)
+	}
+	if info.IsDir() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("ACENTRIC_WORKERD_BIN names %s, which is not a program", named)
+	}
+	return named, nil
 }
 
 func loadOrCreateMasterKey(path string) ([]byte, error) {
@@ -507,6 +573,19 @@ func parseEnvDuration(name string) time.Duration {
 	d, err := time.ParseDuration(raw)
 	if err != nil || d < 0 {
 		return 0
+	}
+	return d
+}
+
+// parseEnvDurationOr is the length of time an environment variable gives, or def when it gives none.
+func parseEnvDurationOr(name string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return def
 	}
 	return d
 }

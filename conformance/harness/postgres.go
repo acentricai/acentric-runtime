@@ -167,3 +167,22 @@ func isExecutableFile(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir() && (fi.Mode()&0o111) != 0
 }
+
+// PostgresQuery runs one SQL statement against dsn with psql (found beside the server's
+// programs, or on PATH), and gives what it printed: unaligned, without headers.
+func PostgresQuery(t *testing.T, dsn, query string) string {
+	t.Helper()
+	psql, err := exec.LookPath("psql")
+	if err != nil {
+		_, pg := findPostgresBinaries()
+		psql = filepath.Join(filepath.Dir(pg), "psql")
+		if pg == "" || !isExecutableFile(psql) {
+			t.Skip("psql is not available")
+		}
+	}
+	out, err := exec.Command(psql, "--no-psqlrc", "-At", "-v", "ON_ERROR_STOP=1", "-d", dsn, "-c", query).CombinedOutput()
+	if err != nil {
+		t.Fatalf("psql %q: %v\n%s", query, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
