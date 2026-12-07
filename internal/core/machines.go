@@ -786,6 +786,14 @@ func (s *MachineService) DeleteSandboxAccount(ctx context.Context, p protocol.Pr
 			return fmt.Errorf("%w: delete custom template %q before deleting account", ErrConflict, tpl.Name)
 		}
 	}
+	if prov, ok := s.sandboxes.Get(rec.Provider); ok {
+		key := s.openSandboxKey(rec.SealedAPIKey)
+		for _, tpl := range tpls {
+			if tpl.Base && tpl.ProviderTemplateID != nil && *tpl.ProviderTemplateID != "" {
+				_ = prov.DeleteTemplate(ctx, key, rec.Config, *tpl.ProviderTemplateID)
+			}
+		}
+	}
 	return s.store.DeleteSandboxAccount(ctx, rec.ID)
 }
 
@@ -907,7 +915,7 @@ func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.
 	tpl.Error = nil
 	_ = s.store.UpdateSandboxTemplate(ctx, *tpl)
 
-	newProvID, output, buildErr := prov.BuildTemplate(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, tpl.Name, tpl.Source)
+	newProvID, output, buildErr := s.runTemplateBuild(ctx, prov, *acc, *tpl, true)
 	finMs := s.now().UnixMilli()
 	tpl.FinishedAt = &finMs
 	tpl.Output = output
@@ -948,6 +956,12 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 	prov, ok := s.sandboxes.Get(acc.Provider)
 	if !ok {
 		return protocol.Machine{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+	}
+
+	if v, ok := prov.(SizeValidator); ok {
+		if err := v.ValidateSize(req.Size); err != nil {
+			return protocol.Machine{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		}
 	}
 
 	idHex, _ := randomHex(13)
@@ -1020,6 +1034,11 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		TemplateID:         provTplID,
 		Size:               req.Size,
 		IdleTimeoutSeconds: idleTimeout,
+		IdempotencyKey:     machineID,
+		Labels: map[string]string{
+			"acentric.machine": machineID,
+			"acentric.account": acc.ID,
+		},
 		Provision: SandboxProvisionPayload{
 			ServerURL: s.serverURL,
 			MachineID: machineID,
@@ -1246,7 +1265,7 @@ func (s *MachineService) createAndBuildTemplate(ctx context.Context, prov Sandbo
 		return SandboxTemplateRecord{}, err
 	}
 
-	provTplID, output, err := prov.BuildTemplate(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, name, src)
+	provTplID, output, err := s.runTemplateBuild(ctx, prov, acc, rec, false)
 	finMs := s.now().UnixMilli()
 	rec.FinishedAt = &finMs
 	rec.Output = output
@@ -1262,6 +1281,41 @@ func (s *MachineService) createAndBuildTemplate(ctx context.Context, prov Sandbo
 	}
 	_ = s.store.UpdateSandboxTemplate(ctx, rec)
 	return rec, nil
+}
+
+func (s *MachineService) runTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, rec SandboxTemplateRecord, isRebuild bool) (string, string, error) {
+	key := s.openSandboxKey(acc.SealedAPIKey)
+	if rb, ok := prov.(RichTemplateBuilder); ok {
+		suffixHex, _ := randomHex(4)
+		snapName := fmt.Sprintf("acentric-%s-%s", acc.ID, rec.ID)
+		if isRebuild {
+			snapName = fmt.Sprintf("acentric-%s-%s-%s", acc.ID, rec.ID, suffixHex)
+		}
+		idemKey := rec.ID
+		if isRebuild {
+			idemKey = rec.ID + "-" + suffixHex
+		}
+		return rb.BuildTemplateWithParams(ctx, TemplateBuildParams{
+			APIKey:         key,
+			Config:         acc.Config,
+			AccountID:      acc.ID,
+			TemplateID:     rec.ID,
+			Name:           rec.Name,
+			SnapshotName:   snapName,
+			Source:         rec.Source,
+			IdempotencyKey: idemKey,
+			Labels: map[string]string{
+				"acentric.account":  acc.ID,
+				"acentric.template": rec.ID,
+			},
+			Binaries: s.binaries,
+			OnOutput: func(out string) {
+				rec.Output = out
+				_ = s.store.UpdateSandboxTemplate(ctx, rec)
+			},
+		})
+	}
+	return prov.BuildTemplate(ctx, key, acc.Config, rec.Name, rec.Source)
 }
 
 func (s *MachineService) touchMachineActivity(ctx context.Context, rec *MachineRecord) {

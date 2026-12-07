@@ -65,9 +65,38 @@ type SandboxCreateParams struct {
 	TemplateID         string
 	Size               protocol.SandboxSizeSpec
 	IdleTimeoutSeconds int
+	IdempotencyKey     string
+	Labels             map[string]string
 	Provision          SandboxProvisionPayload
 	APIKey             protocol.Secret
 	Config             map[string]string
+}
+
+// TemplateBuildParams carries full context for providers that build snapshot templates remotely
+// (such as Boat, which uploads the Linux acentric-machine binary and saves a disk snapshot).
+type TemplateBuildParams struct {
+	APIKey         protocol.Secret
+	Config         map[string]string
+	AccountID      string
+	TemplateID     string
+	Name           string
+	SnapshotName   string
+	Source         protocol.SandboxTemplateSource
+	IdempotencyKey string
+	Labels         map[string]string
+	Binaries       MachineBinaryProvider
+	OnOutput       func(output string)
+}
+
+// SizeValidator is optionally implemented by SandboxProviders that enforce discrete size presets.
+type SizeValidator interface {
+	ValidateSize(size protocol.SandboxSizeSpec) error
+}
+
+// RichTemplateBuilder is optionally implemented by SandboxProviders that need binary access,
+// unique snapshot names, labels, and streaming build output.
+type RichTemplateBuilder interface {
+	BuildTemplateWithParams(ctx context.Context, params TemplateBuildParams) (providerTemplateID string, output string, err error)
 }
 
 // SandboxProvider is the uniform backend interface implemented by every sandbox provider.

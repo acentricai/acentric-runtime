@@ -685,7 +685,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 	var provList protocol.SandboxProviderListResponse
 	resp := rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-providers", nil, "", &provList)
 	if resp.StatusCode != http.StatusOK || len(provList.Items) < 2 {
-		t.Fatalf("expected docker + fake-cloud sandbox providers, got %d %+v", resp.StatusCode, provList)
+		t.Fatalf("expected boat + fake-cloud sandbox providers, got %d %+v", resp.StatusCode, provList)
 	}
 	var fakeSpec protocol.SandboxProvider
 	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-providers/fake-cloud", nil, "", &fakeSpec)
