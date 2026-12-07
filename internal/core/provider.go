@@ -65,6 +65,65 @@ type GenerateRequest struct {
 	// CompactAt is, for a provider that compacts "inside", the size in tokens past which it
 	// compacts the conversation it keeps itself. Zero leaves it to the provider.
 	CompactAt int
+	// Logs is the actor's session log, for a provider that keeps a session of its own and
+	// resumes it from what it wrote there. Set on every call of the actor's turn.
+	Logs SessionLog
+}
+
+// SessionLog is an actor's log of what a provider that keeps a session of its own writes of
+// it: named streams of JSON entries, each kept in the order written. It is the actor's, and goes
+// with it.
+type SessionLog interface {
+	Read(ctx context.Context, stream string) ([]json.RawMessage, error)
+	Append(ctx context.Context, stream string, entries []json.RawMessage) error
+	Replace(ctx context.Context, stream string, entries []json.RawMessage) error
+	Streams(ctx context.Context) ([]string, error)
+	// Clear drops every stream of the actor's.
+	Clear(ctx context.Context) error
+}
+
+// SessionKeeper is implemented by a provider that keeps a live session for each actor it
+// answers (Claude, on a plan). DropSession stops an actor's, when the actor stops using the
+// provider or is deleted; the next call, if any, resumes it from its log.
+type SessionKeeper interface {
+	DropSession(actorID string)
+}
+
+// ProviderCloser is implemented by a provider that holds processes of its own, stopped when the
+// server stops.
+type ProviderCloser interface {
+	Close() error
+}
+
+// storeSessionLog is an actor's SessionLog, kept in the store.
+type storeSessionLog struct {
+	store   Store
+	actorID string
+}
+
+// ActorSessionLog is the SessionLog of an actor, kept in a store.
+func ActorSessionLog(store Store, actorID string) SessionLog {
+	return storeSessionLog{store: store, actorID: actorID}
+}
+
+func (l storeSessionLog) Read(ctx context.Context, stream string) ([]json.RawMessage, error) {
+	return l.store.ReadSessionLog(ctx, l.actorID, stream)
+}
+
+func (l storeSessionLog) Append(ctx context.Context, stream string, entries []json.RawMessage) error {
+	return l.store.AppendSessionLog(ctx, l.actorID, stream, entries)
+}
+
+func (l storeSessionLog) Replace(ctx context.Context, stream string, entries []json.RawMessage) error {
+	return l.store.ReplaceSessionLog(ctx, l.actorID, stream, entries)
+}
+
+func (l storeSessionLog) Streams(ctx context.Context) ([]string, error) {
+	return l.store.SessionLogStreams(ctx, l.actorID)
+}
+
+func (l storeSessionLog) Clear(ctx context.Context) error {
+	return l.store.ClearSessionLog(ctx, l.actorID)
 }
 
 // StopReason says why a model stopped. The empty value is StopEnd.
@@ -180,6 +239,21 @@ func (r *ProviderRegistry) Register(p ModelProvider) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.providers[p.Spec().ID] = p
+}
+
+// Close stops what each provider holds of its own (see ProviderCloser).
+func (r *ProviderRegistry) Close() {
+	r.mu.RLock()
+	providers := make([]ModelProvider, 0, len(r.providers))
+	for _, p := range r.providers {
+		providers = append(providers, p)
+	}
+	r.mu.RUnlock()
+	for _, p := range providers {
+		if c, ok := p.(ProviderCloser); ok {
+			_ = c.Close()
+		}
+	}
 }
 
 // Get returns a provider by ID.

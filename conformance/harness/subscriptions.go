@@ -34,3 +34,8 @@ func EnsureClaudeSDK(ctx context.Context, opts ClaudeOptions) (sdkDir, binaryPat
 func ClaudeSDKVersion() string {
 	return claude.SDKVersion
 }
+
+// ClaudeShippedLock is the lockfile the server installs the Claude Agent SDK from.
+func ClaudeShippedLock() []byte {
+	return claude.ShippedLock()
+}

@@ -434,7 +434,27 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 	if err != nil {
 		return protocol.Actor{}, err
 	}
+	if saved.Model.Provider != actor.Model.Provider {
+		// The session the provider it left kept is not gone on with: one it comes back to
+		// starts afresh, with the conversation handed over as from any other provider.
+		s.dropSession(actor.Model.Provider, actor.ID)
+		if err := s.store.ClearSessionLog(ctx, actor.ID); err != nil {
+			return protocol.Actor{}, err
+		}
+	}
 	return s.toActorDTO(ctx, saved)
+}
+
+// dropSession stops the live session a provider keeps of an actor, if it keeps one.
+func (s *ActorService) dropSession(provider, actorID string) {
+	if s.registry == nil {
+		return
+	}
+	if prov, ok := s.registry.Get(provider); ok {
+		if keeper, ok := prov.(SessionKeeper); ok {
+			keeper.DropSession(actorID)
+		}
+	}
 }
 
 // ArchiveActor archives an idle actor.
@@ -502,6 +522,7 @@ func (s *ActorService) DeleteActor(ctx context.Context, p protocol.Principal, ac
 	if err := s.store.DeleteActor(ctx, actor.ID); err != nil {
 		return err
 	}
+	s.dropSession(actor.Model.Provider, actor.ID)
 	if s.audit != nil {
 		s.audit.RecordAudit(ctx, p, "actor.delete", "actor", actor.ID, derefStr(actor.Name), map[string]any{"force": force})
 	}

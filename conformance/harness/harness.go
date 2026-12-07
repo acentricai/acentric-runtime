@@ -174,6 +174,10 @@ type ClaudeOptions struct {
 	SDKDirOverride string
 	BinaryOverride string
 	NPMBinary      string
+	IdleAfter      time.Duration
+	MaxSessions    int
+	// Reports collects what the provider reports of sessions that failed.
+	Reports func(line string)
 }
 
 // RuntimeOptions customizes an isolated conformance Runtime instance.
@@ -284,6 +288,9 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			SDKDirOverride: opts.Claude.SDKDirOverride,
 			BinaryOverride: opts.Claude.BinaryOverride,
 			NPMBinary:      opts.Claude.NPMBinary,
+			IdleAfter:      opts.Claude.IdleAfter,
+			MaxSessions:    opts.Claude.MaxSessions,
+			Report:         opts.Claude.Reports,
 			Now:            rt.Now,
 		})
 		if err != nil {
@@ -379,6 +386,8 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		OnHTTPRequest: metricsReg.ObserveHTTPRequest,
 	}))
 	t.Cleanup(ts.Close)
+	// The providers' own processes are stopped once the server is.
+	t.Cleanup(rt.registry.Close)
 
 	metricsTS := httptest.NewServer(metricsReg.Handler())
 	t.Cleanup(metricsTS.Close)
