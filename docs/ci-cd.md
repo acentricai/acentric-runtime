@@ -15,8 +15,8 @@ GitHub Actions workflows in `.github/workflows/` are intentionally thin (~25 lin
 
 1. **Inner loop (local / coding actor machine, ~2–5s):**
    `./scripts/check` — `gofmt`, `go build`, `go vet`, `tools/lint` (DAG + AST hygiene + spec traceability), and `go test -race ./...`.
-2. **PR Gate (`pr.yml`, ~10–20s):**
-   Enforces the PR's declared Change Mode (`refactor` / `fix` / `spec` / `chore`) against the base branch diff, then runs `check`.
+2. **PR Gate & Automated Report (`pr.yml`, ~10–20s):**
+   Enforces the PR's declared Change Mode (`refactor` / `fix` / `spec` / `chore`) against the base branch diff, runs `check`, and posts/updates a sticky **PR Spec & Impact Report** comment (exact spec clause diff, conformance coverage, and architecture blast radius) so humans never need to read raw code diffs. Non-spec PRs (`refactor`, `fix`, `chore`) are auto-merge eligible as soon as CI is green.
 3. **Continuous Integration / Merge Queue (`merge-queue.yml`):**
    Triggered on GitHub Merge Queue (`merge_group`) batches against latest `main`. Runs `check` + `-tags=e2e` real boundary tests (`workerd` + `acentric-machine`) + cross-compilation for `linux/amd64`, `linux/arm64`, and `darwin/arm64`.
 

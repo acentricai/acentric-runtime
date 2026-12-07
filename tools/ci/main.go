@@ -47,7 +47,7 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "check":
-		err = cmdCheck()
+		_, err = cmdCheck()
 	case "pr-gate":
 		err = cmdPRGate(os.Args[2:])
 	case "integrate":
@@ -75,42 +75,45 @@ commands:
   release     Build reproducible static binaries and SHA256SUMS for nightly or prod`)
 }
 
-func cmdCheck() error {
+func cmdCheck() (string, error) {
 	start := time.Now()
 	fmt.Println("==> [1/5] gofmt")
 	if err := checkGofmt(); err != nil {
-		return err
+		return "", err
 	}
 
 	fmt.Println("==> [2/5] go build ./...")
 	if err := runCmd(nil, "go", "build", "./..."); err != nil {
-		return err
+		return "", err
 	}
 
 	fmt.Println("==> [3/5] go vet ./...")
 	if err := runCmd(nil, "go", "vet", "./..."); err != nil {
-		return err
+		return "", err
 	}
 
 	fmt.Println("==> [4/5] acentric-lint (DAG, hygiene, spec traceability)")
-	if err := runCmd(nil, "go", "run", "./tools/lint"); err != nil {
-		return err
+	lintOut, err := runCmdCapture(nil, "go", "run", "./tools/lint")
+	if err != nil {
+		return "", err
 	}
 
 	fmt.Println("==> [5/5] go test -race ./...")
 	if err := runCmd(nil, "go", "test", "-race", "./..."); err != nil {
-		return err
+		return "", err
 	}
 
 	fmt.Printf("\nALL CHECKS PASSED in %s\n", time.Since(start).Round(time.Millisecond))
-	return nil
+	return strings.TrimSpace(lintOut), nil
 }
 
 func cmdPRGate(args []string) error {
+	start := time.Now()
 	fs := flag.NewFlagSet("pr-gate", flag.ExitOnError)
 	mode := fs.String("mode", "", "PR change mode: refactor | fix | spec | chore (optional if PR_BODY or --pr-body-file provides 'Mode: <mode>')")
 	base := fs.String("base", "origin/main", "Base git ref for diff scope checking")
 	bodyFile := fs.String("pr-body-file", "", "Optional file containing the PR description")
+	reportOut := fs.String("report-out", "", "Optional path to write the Markdown PR Spec & Impact Report")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -130,24 +133,56 @@ func cmdPRGate(args []string) error {
 		}
 	}
 
+	files, diffErr := gitChangedFiles(*base)
+
+	writeReport := func(passed bool, lintSummary string, gateErr error) {
+		if *reportOut == "" {
+			return
+		}
+		msg := ""
+		if gateErr != nil {
+			msg = gateErr.Error()
+		}
+		md := renderPRReport(prReportInput{
+			Mode:        resolvedMode,
+			Base:        *base,
+			Files:       files,
+			Passed:      passed,
+			FailureMsg:  msg,
+			LintSummary: lintSummary,
+			Duration:    time.Since(start).Round(time.Millisecond).String(),
+		})
+		_ = os.WriteFile(*reportOut, []byte(md), 0o644)
+	}
+
 	switch resolvedMode {
 	case "refactor", "fix", "spec", "chore":
 	default:
-		return fmt.Errorf("missing or invalid PR Change Mode %q: include 'Mode: refactor | fix | spec | chore' in the PR body or pass --mode", resolvedMode)
+		err := fmt.Errorf("missing or invalid PR Change Mode %q: include 'Mode: refactor | fix | spec | chore' in the PR body or pass --mode", resolvedMode)
+		writeReport(false, "", err)
+		return err
 	}
 
-	files, err := gitChangedFiles(*base)
-	if err != nil {
-		return fmt.Errorf("git diff against %s: %w", *base, err)
+	if diffErr != nil {
+		err := fmt.Errorf("git diff against %s: %w", *base, diffErr)
+		writeReport(false, "", err)
+		return err
 	}
 
 	fmt.Printf("==> PR gate: mode=%s changed_files=%d base=%s\n", resolvedMode, len(files), *base)
 	if err := enforcePRMode(resolvedMode, files); err != nil {
+		writeReport(false, "", err)
 		return err
 	}
 	fmt.Println("==> PR scope policy: OK")
 
-	return cmdCheck()
+	lintSummary, err := cmdCheck()
+	if err != nil {
+		writeReport(false, lintSummary, err)
+		return err
+	}
+	writeReport(true, lintSummary, nil)
+	return nil
 }
 
 func enforcePRMode(mode string, files []string) error {
@@ -216,7 +251,7 @@ func isChorePath(f string) bool {
 }
 
 func cmdIntegrate() error {
-	if err := cmdCheck(); err != nil {
+	if _, err := cmdCheck(); err != nil {
 		return err
 	}
 
@@ -333,6 +368,18 @@ func runCmd(env []string, name string, args ...string) error {
 		cmd.Env = env
 	}
 	return cmd.Run()
+}
+
+func runCmdCapture(env []string, name string, args ...string) (string, error) {
+	var buf bytes.Buffer
+	cmd := exec.Command(name, args...)
+	cmd.Stdout = io.MultiWriter(os.Stdout, &buf)
+	cmd.Stderr = os.Stderr
+	if env != nil {
+		cmd.Env = env
+	}
+	err := cmd.Run()
+	return buf.String(), err
 }
 
 func sha256File(path string) (string, error) {
