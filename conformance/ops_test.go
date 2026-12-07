@@ -49,8 +49,9 @@ func TestUsageRecordingAggregationScopingAndSurvival(t *testing.T) {
 	}
 
 	parentCode := "// ops-parent-v1"
+	keep := 1 // a recent part this small leaves the first turn to compact
 	rt.RegisterScriptedBundle(parentCode, protocol.AgentDefinition{
-		Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
+		Providers:    []protocol.AgentProviderDef{{ID: "fake", Compaction: map[string]protocol.ModelCompaction{"fake-default": {RetainRecentTokens: &keep}}}},
 		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Parent."},
 		Inputs:       []protocol.AgentInputDef{{Type: "message", Schema: map[string]any{"type": "object"}}},
 		Subagents:    []protocol.AgentSubagentDef{{Alias: "worker", Agent: "worker-agent", Description: "Worker subagent"}},

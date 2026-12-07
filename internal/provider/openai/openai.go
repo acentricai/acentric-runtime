@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,8 +25,12 @@ const (
 )
 
 // CatalogModels returns OpenAI's canonical model catalog (shared with the ChatGPT plan provider).
+//
+// From GPT-6.2 a model's reasoning is tied to what came before it: OpenAI throws away, without
+// an error, the reasoning from before a change. Each model's long-context price is for the
+// whole request once the prompt is over 272,000 tokens.
 func CatalogModels() []protocol.ProviderModel {
-	return []protocol.ProviderModel{
+	models := []protocol.ProviderModel{
 		{
 			ID: "gpt-6.2-astra", Name: "GPT-6.2 Astra",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
@@ -47,6 +52,13 @@ func CatalogModels() []protocol.ProviderModel {
 			Input: []string{"text", "image", "file"}, InputCostPer1M: 0.1, OutputCostPer1M: 0.5,
 		},
 	}
+	binds := map[string]bool{"gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.1-terra": false, "gpt-6-luna": false}
+	for i := range models {
+		b := binds[models[i].ID]
+		models[i].BindsReasoning = &b
+		models[i].DearerAbove = 272_000
+	}
+	return models
 }
 
 func longContextPricing(base, high pricing.ModelCost) *pricing.ModelPricing {
@@ -115,6 +127,8 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "gpt-6.2-sol",
 		Models:       p.models,
+		// A model that is not known here is a newer one, and the newer ones all bind it.
+		BindsReasoning: true,
 	}
 }
 
@@ -157,50 +171,15 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		model = p.Spec().DefaultModel
 	}
 
-	input := make([]map[string]any, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		switch m.Role {
-		case "user":
-			if len(m.Parts) > 0 {
-				input = append(input, map[string]any{"role": "user", "content": encodeOpenAIParts(m.Parts)})
-			} else {
-				input = append(input, map[string]any{"role": "user", "content": m.Text})
-			}
-		case "tool":
-			var out any = m.Text
-			if len(m.Parts) > 0 {
-				out = encodeOpenAIParts(m.Parts)
-			}
-			input = append(input, map[string]any{
-				"type":    "function_call_output",
-				"call_id": m.ToolCallID,
-				"output":  out,
-			})
-		case "assistant":
-			if m.Assistant != nil {
-				input = append(input, m.Assistant.Content...)
-			} else {
-				input = append(input, map[string]any{
-					"type":    "message",
-					"role":    "assistant",
-					"content": []map[string]any{{"type": "output_text", "text": m.Text}},
-				})
-			}
-		}
-	}
-
 	payload := map[string]any{
 		"model": model,
-		"input": input,
+		"input": BuildInput(req, false),
 	}
-	if req.SystemPrompt != "" {
-		payload["instructions"] = req.SystemPrompt
+	for k, v := range ReasoningOptions(req) {
+		payload[k] = v
 	}
 	if req.MaxTokens > 0 {
 		payload["max_output_tokens"] = req.MaxTokens
-	}
-	if effort := mapReasoningEffort(req.Reasoning); effort != "" {
-		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 
 	var tools []map[string]any
@@ -213,7 +192,8 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		})
 	}
 	if req.WebSearch {
-		tools = append(tools, map[string]any{"type": "web_search_preview"})
+		// It reaches the web as it is now, not only what was kept of it.
+		tools = append(tools, map[string]any{"type": "web_search", "external_web_access": true})
 	}
 	if len(tools) > 0 {
 		payload["tools"] = tools
@@ -247,10 +227,14 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	}
 
 	var parsed struct {
-		Model       string           `json:"model"`
-		ServiceTier string           `json:"service_tier"`
-		Output      []map[string]any `json:"output"`
-		Usage       struct {
+		Model             string `json:"model"`
+		ServiceTier       string `json:"service_tier"`
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Output []map[string]any `json:"output"`
+		Usage  struct {
 			InputTokens        int `json:"input_tokens"`
 			OutputTokens       int `json:"output_tokens"`
 			InputTokensDetails struct {
@@ -304,8 +288,147 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 			Model:    model,
 			Content:  parsed.Output,
 		},
-		Usage: usage,
+		Usage:      usage,
+		StopReason: StopReasonOf(parsed.Status, parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens", parsed.Output),
 	}, nil
+}
+
+// outputOnlyFields are written on output items, and refused when they are sent back.
+var outputOnlyFields = []string{"created_by"}
+
+// compactionTrigger ends the input of a request that asks for the conversation to be
+// compacted, not answered.
+var compactionTrigger = map[string]any{"type": "compaction_trigger"}
+
+// BuildInput is the Responses input for a step. The instructions go first, as a developer
+// message, in place of the instructions field: from GPT-6.2 that field goes after the input,
+// where nothing of it is kept for the next call. Stored output items are sent back as they
+// came, sealed reasoning and compaction items included. A step that compacts on a key ends
+// with the compaction trigger; on a plan (threshold) it does not.
+func BuildInput(req core.GenerateRequest, threshold bool) []map[string]any {
+	input := make([]map[string]any, 0, len(req.Messages)+2)
+	if req.SystemPrompt != "" {
+		input = append(input, map[string]any{
+			"type": "message", "role": "developer",
+			"content": []map[string]any{{"type": "input_text", "text": req.SystemPrompt}},
+		})
+	}
+	for _, m := range req.Messages {
+		switch m.Role {
+		case "user":
+			if len(m.Parts) > 0 {
+				input = append(input, map[string]any{"role": "user", "content": encodeOpenAIParts(m.Parts)})
+			} else {
+				input = append(input, map[string]any{"role": "user", "content": m.Text})
+			}
+		case "tool":
+			var out any = m.Text
+			if len(m.Parts) > 0 {
+				out = encodeOpenAIParts(m.Parts)
+			}
+			input = append(input, map[string]any{
+				"type":    "function_call_output",
+				"call_id": m.ToolCallID,
+				"output":  out,
+			})
+		case "assistant":
+			if m.Assistant != nil {
+				for _, item := range m.Assistant.Content {
+					cleaned := make(map[string]any, len(item))
+					for k, v := range item {
+						if !slices.Contains(outputOnlyFields, k) {
+							cleaned[k] = v
+						}
+					}
+					input = append(input, cleaned)
+				}
+			} else if m.Text != "" {
+				input = append(input, map[string]any{
+					"type":    "message",
+					"role":    "assistant",
+					"content": []map[string]any{{"type": "output_text", "text": m.Text}},
+				})
+			}
+		}
+	}
+	if req.Compact && !threshold {
+		input = append(input, compactionTrigger)
+	}
+	return input
+}
+
+// leastCompactThreshold is the least threshold of compaction on the server: any conversation
+// worth compacting is over it.
+const leastCompactThreshold = 1000
+
+// ReasoningOptions are a request's own fields for its reasoning. Nothing is kept at OpenAI, so
+// the reasoning comes back sealed, to be sent again; the reasoning of earlier turns is reasoned
+// from too; what a model gives of its reasoning is given in words.
+func ReasoningOptions(req core.GenerateRequest) map[string]any {
+	opts := map[string]any{
+		"store":               false,
+		"include":             []string{"reasoning.encrypted_content"},
+		"parallel_tool_calls": true,
+	}
+	if effort := mapReasoningEffort(req.Reasoning); effort != "" {
+		opts["reasoning"] = map[string]any{"effort": effort, "summary": "auto", "context": "all_turns"}
+	}
+	if req.SessionID != "" {
+		opts["prompt_cache_key"] = req.SessionID
+	}
+	return opts
+}
+
+// ThresholdCompaction is what asks a plan's server to compact the input before it answers.
+func ThresholdCompaction() []map[string]any {
+	return []map[string]any{{"type": "compaction", "compact_threshold": leastCompactThreshold}}
+}
+
+// StopReasonOf reads why a response stopped.
+func StopReasonOf(status string, outOfTokens bool, output []map[string]any) core.StopReason {
+	for _, item := range output {
+		if item["type"] != "message" {
+			continue
+		}
+		parts, _ := item["content"].([]any)
+		for _, raw := range parts {
+			if part, ok := raw.(map[string]any); ok && part["type"] == "refusal" {
+				return core.StopRefusal
+			}
+		}
+	}
+	if status == "incomplete" && outOfTokens {
+		return core.StopLength
+	}
+	for _, item := range output {
+		if item["type"] == "function_call" {
+			return core.StopToolUse
+		}
+	}
+	return core.StopEnd
+}
+
+// CompactedItems is an answer to a compaction request with only what stands for the
+// conversation: its one compaction item. Compacted on a plan's server before it answered (first
+// is true), the first item stands for all it was sent, and any after it for that and the
+// answer, which is no part of it.
+func CompactedItems(msg protocol.AssistantMessage, first bool) (protocol.AssistantMessage, bool) {
+	var items []map[string]any
+	for _, item := range msg.Content {
+		if item["type"] == "compaction" {
+			items = append(items, item)
+		}
+	}
+	if len(items) == 0 || (!first && len(items) != 1) {
+		return protocol.AssistantMessage{}, false
+	}
+	msg.Content = items[:1]
+	return msg, true
+}
+
+// Compacted is the answer to a compaction request with only its one compaction item.
+func (p *Provider) Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool) {
+	return CompactedItems(msg, false)
 }
 
 func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {

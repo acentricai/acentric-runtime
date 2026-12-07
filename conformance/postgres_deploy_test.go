@@ -94,8 +94,9 @@ func TestPostgresStoreFullRuntimeParity(t *testing.T) {
 	}
 
 	// Deploy agent, store agent secret & search settings, create named actor + test duplicate actor name (409).
+	keep := 1 // a recent part this small leaves the first turn to compact
 	def := protocol.AgentDefinition{
-		Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
+		Providers:    []protocol.AgentProviderDef{{ID: "fake", Compaction: map[string]protocol.ModelCompaction{"fake-default": {RetainRecentTokens: &keep}}}},
 		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Postgres parity agent."},
 		Secrets:      []string{"API_TOKEN"},
 		Tools: []protocol.AgentToolDef{
@@ -179,6 +180,28 @@ func TestPostgresStoreFullRuntimeParity(t *testing.T) {
 	}
 	if !foundReply {
 		t.Fatalf("expected assistant reply persisted in postgres, got %+v", msgs.Items)
+	}
+
+	// A compaction and the actor's reasoning watermark are kept on Postgres ([HAR-013], [HAR-023]).
+	rt.EnqueueFakeReply("fake", "Postgres summary.")
+	var compacted protocol.CompactResponse
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+created.Actor.ID+"/compact", nil, "", &compacted)
+	if resp.StatusCode != http.StatusOK || !compacted.Compacted {
+		t.Fatalf("compact on postgres: %d %+v", resp.StatusCode, compacted)
+	}
+	var comps protocol.CompactionListResponse
+	rt.GetJSON(t, "/v1/actors/"+created.Actor.ID+"/compactions", &comps)
+	if len(comps.Items) != 1 || !strings.Contains(string(comps.Items[0].Replacement[0]), "Postgres summary.") {
+		t.Fatalf("expected the compaction stored on postgres, got %+v", comps.Items)
+	}
+	rt.EnqueueFakeReply("fake", "After the compaction.")
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+created.Actor.ID+"/inputs", protocol.SendInputRequest{
+		Type: "prompt", Payload: json.RawMessage(`{"text":"again"}`),
+	}, "", nil)
+	rt.WaitActorIdle(t, created.Actor.ID)
+	rt.GetJSON(t, "/v1/actors/"+created.Actor.ID, &actor)
+	if actor.LastTurn == nil || actor.LastTurn.End != "ok" {
+		t.Fatalf("expected a turn after the compaction on postgres, got %+v", actor.LastTurn)
 	}
 
 	// Verify usage, audit, and stats endpoints over PostgreSQL.

@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,7 +146,15 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "gpt-6.2-sol",
 		Models:       p.models,
+		// A model that is not known here is a newer one, and the newer ones all bind it.
+		BindsReasoning: true,
 	}
+}
+
+// Compacted is the answer to a compaction request with only what stands for the conversation:
+// a plan compacts on the server before it answers, so its first compaction item.
+func (p *Provider) Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool) {
+	return openai.CompactedItems(msg, true)
 }
 
 func (p *Provider) VerifyAPIKey(_ context.Context, _ protocol.Secret, _ string) error {
@@ -419,64 +428,19 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		model = p.Spec().DefaultModel
 	}
 
-	input := make([]map[string]any, 0, len(req.Messages)+1)
-	if req.SystemPrompt != "" {
-		input = append(input, map[string]any{"role": "developer", "content": req.SystemPrompt})
-	}
-	for _, m := range req.Messages {
-		switch m.Role {
-		case "user":
-			if len(m.Parts) > 0 {
-				input = append(input, map[string]any{"role": "user", "content": encodeParts(m.Parts)})
-			} else {
-				input = append(input, map[string]any{"role": "user", "content": m.Text})
-			}
-		case "tool":
-			var out any = m.Text
-			if len(m.Parts) > 0 {
-				out = encodeParts(m.Parts)
-			}
-			input = append(input, map[string]any{
-				"type":    "function_call_output",
-				"call_id": m.ToolCallID,
-				"output":  out,
-			})
-		case "assistant":
-			if m.Assistant != nil {
-				for _, item := range m.Assistant.Content {
-					cleaned := make(map[string]any, len(item))
-					for k, v := range item {
-						if k == "created_by" {
-							continue
-						}
-						cleaned[k] = v
-					}
-					input = append(input, cleaned)
-				}
-			} else {
-				input = append(input, map[string]any{
-					"type":    "message",
-					"role":    "assistant",
-					"content": []map[string]any{{"type": "output_text", "text": m.Text}},
-				})
-			}
-		}
-	}
-
 	// ChatGPT plan preview constraints: stream:true, store:false, no max_output_tokens/metadata/temperature.
+	// A plan's calls take neither a compaction_trigger item nor a configuration_update: its
+	// conversations are compacted on the server, at the least threshold, when asked.
 	payload := map[string]any{
-		"model":               model,
-		"input":               input,
-		"stream":              true,
-		"store":               false,
-		"parallel_tool_calls": true,
-		"include":             []string{"reasoning.encrypted_content"},
+		"model":  model,
+		"input":  openai.BuildInput(req, true),
+		"stream": true,
 	}
-	if req.SessionID != "" {
-		payload["prompt_cache_key"] = req.SessionID
+	for k, v := range openai.ReasoningOptions(req) {
+		payload[k] = v
 	}
-	if effort := mapReasoningEffort(req.Reasoning); effort != "" {
-		payload["reasoning"] = map[string]any{"effort": effort, "summary": "auto", "context": "all_turns"}
+	if req.Compact {
+		payload["context_management"] = openai.ThresholdCompaction()
 	}
 
 	var tools []map[string]any
@@ -532,7 +496,11 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	}
 
 	var parsed struct {
-		Model  string           `json:"model"`
+		Model             string `json:"model"`
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 		Output []map[string]any `json:"output"`
 		Usage  struct {
 			InputTokens        int `json:"input_tokens"`
@@ -585,7 +553,8 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 			Model:    model,
 			Content:  parsed.Output,
 		},
-		Usage: usage,
+		Usage:      usage,
+		StopReason: openai.StopReasonOf(parsed.Status, parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens", parsed.Output),
 	}, nil
 }
 
@@ -808,6 +777,13 @@ func readResponsesStreamOrJSON(contentType string, body io.Reader) ([]byte, erro
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	var dataLines []string
 	var completedResp json.RawMessage
+	// The last event carries the response but not always its output: each finished item comes
+	// in its own response.output_item.done, so the output is those, in output_index order.
+	type doneItem struct {
+		index int
+		item  json.RawMessage
+	}
+	var items []doneItem
 
 	flushEvent := func() error {
 		if len(dataLines) == 0 {
@@ -819,9 +795,11 @@ func readResponsesStreamOrJSON(contentType string, body io.Reader) ([]byte, erro
 			return nil
 		}
 		var evt struct {
-			Type     string          `json:"type"`
-			Response json.RawMessage `json:"response"`
-			Error    struct {
+			Type        string          `json:"type"`
+			Response    json.RawMessage `json:"response"`
+			Item        json.RawMessage `json:"item"`
+			OutputIndex *int            `json:"output_index"`
+			Error       struct {
 				Code    string `json:"code"`
 				Type    string `json:"type"`
 				Message string `json:"message"`
@@ -831,7 +809,15 @@ func readResponsesStreamOrJSON(contentType string, body io.Reader) ([]byte, erro
 			return nil
 		}
 		switch evt.Type {
-		case "response.completed", "response.incomplete":
+		case "response.output_item.done":
+			if len(evt.Item) > 0 {
+				index := len(items)
+				if evt.OutputIndex != nil {
+					index = *evt.OutputIndex
+				}
+				items = append(items, doneItem{index: index, item: evt.Item})
+			}
+		case "response.completed", "response.done", "response.incomplete":
 			if len(evt.Response) > 0 {
 				completedResp = evt.Response
 			}
@@ -868,7 +854,20 @@ func readResponsesStreamOrJSON(contentType string, body io.Reader) ([]byte, erro
 	if len(completedResp) == 0 {
 		return nil, &core.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT stream ended without a completed response", Retryable: true}
 	}
-	return completedResp, nil
+	if len(items) == 0 {
+		return completedResp, nil
+	}
+	var response map[string]json.RawMessage
+	if err := json.Unmarshal(completedResp, &response); err != nil {
+		return completedResp, nil
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].index < items[j].index })
+	output := make([]json.RawMessage, len(items))
+	for i, it := range items {
+		output[i] = it.item
+	}
+	response["output"], _ = json.Marshal(output)
+	return json.Marshal(response)
 }
 
 func classifyPlanError(status int, headers http.Header, body string) error {
@@ -1041,50 +1040,4 @@ func randomToken(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func mapReasoningEffort(r protocol.Reasoning) string {
-	switch r {
-	case protocol.ReasoningLow:
-		return "low"
-	case protocol.ReasoningMedium:
-		return "medium"
-	case protocol.ReasoningHigh:
-		return "high"
-	case protocol.ReasoningXHigh:
-		return "xhigh"
-	case protocol.ReasoningMax:
-		return "max"
-	default:
-		return ""
-	}
-}
-
-func encodeParts(parts []protocol.ContentPart) []map[string]any {
-	blocks := make([]map[string]any, 0, len(parts))
-	for _, p := range parts {
-		switch p.Type {
-		case "text":
-			blocks = append(blocks, map[string]any{"type": "input_text", "text": p.Text})
-		case "image":
-			if p.Data != "" {
-				mt := p.MediaType
-				if mt == "" {
-					mt = "image/png"
-				}
-				blocks = append(blocks, map[string]any{"type": "input_image", "image_url": "data:" + mt + ";base64," + p.Data})
-			} else if p.URL != "" {
-				blocks = append(blocks, map[string]any{"type": "input_image", "image_url": p.URL})
-			}
-		case "file":
-			if p.Data != "" {
-				mt := p.MediaType
-				if mt == "" {
-					mt = "application/pdf"
-				}
-				blocks = append(blocks, map[string]any{"type": "input_file", "filename": p.Filename, "file_data": "data:" + mt + ";base64," + p.Data})
-			}
-		}
-	}
-	return blocks
 }

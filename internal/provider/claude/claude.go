@@ -133,6 +133,8 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "claude-opus-5-5",
 		Models:       p.models,
+		// Claude's thinking is tied to what came before it, on a plan as on a key.
+		BindsReasoning: true,
 	}
 }
 
@@ -393,6 +395,8 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		"tools":        req.Tools,
 		"reasoning":    string(req.Reasoning),
 		"webSearch":    req.WebSearch,
+		// Claude Code compacts the conversation it keeps past this size; the engine never does.
+		"compactAt": req.CompactAt,
 	}
 	inBytes, err := json.Marshal(bridgeInput)
 	if err != nil {

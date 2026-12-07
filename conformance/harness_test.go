@@ -405,8 +405,13 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 	}))
 	defer mcpServer.Close()
 
+	// A recent part kept by a compaction this small leaves the older turns to compact ([HAR-013]).
+	keep := 1
 	def := protocol.AgentDefinition{
-		Providers:    []protocol.AgentProviderDef{{ID: "fake"}, {ID: "fake-alt"}},
+		Providers: []protocol.AgentProviderDef{
+			{ID: "fake", Compaction: map[string]protocol.ModelCompaction{"fake-default": {RetainRecentTokens: &keep}}},
+			{ID: "fake-alt"},
+		},
 		Machine:      false,
 		WebSearch:    true,
 		MCP:          true,

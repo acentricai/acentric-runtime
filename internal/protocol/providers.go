@@ -61,6 +61,14 @@ type ProviderModel struct {
 	Input           []string `json:"input,omitempty"`
 	InputCostPer1M  float64  `json:"-"`
 	OutputCostPer1M float64  `json:"-"`
+	// BindsReasoning says whether the model's reasoning is tied to what came before it (the
+	// instructions, the tools, the account and every earlier message), so that reasoning sent
+	// after any of those changed is refused or thrown away. Nil takes the provider's
+	// Provider.BindsReasoning.
+	BindsReasoning *bool `json:"-"`
+	// DearerAbove is the prompt size, in tokens, from which every token of a call costs more,
+	// for a model that has such a price. Compaction keeps a metered conversation under it.
+	DearerAbove int `json:"-"`
 }
 
 // Provider is the read-only metadata returned by GET /v1/providers.
@@ -72,6 +80,9 @@ type Provider struct {
 	Capabilities ProviderCapabilities `json:"capabilities"`
 	DefaultModel string               `json:"defaultModel"`
 	Models       []ProviderModel      `json:"models"`
+	// BindsReasoning is ProviderModel.BindsReasoning for a model that is not in Models. True
+	// is the safe answer: reasoning left out is never refused, and reasoning sent may be.
+	BindsReasoning bool `json:"-"`
 }
 
 // ProviderListResponse is returned by GET /v1/providers.
@@ -197,6 +208,9 @@ const (
 	FailureContextLength  FailureKind = "context_length"
 	FailureInvalidRequest FailureKind = "invalid_request"
 	FailureNetwork        FailureKind = "network"
+	// FailureStaleReasoning: the provider refused reasoning sent back to it, because what came
+	// before it is no longer what it was produced after.
+	FailureStaleReasoning FailureKind = "stale_reasoning"
 	FailureOther          FailureKind = "other"
 )
 
@@ -249,4 +263,7 @@ type AssistantMessage struct {
 	Model             string           `json:"model"`
 	Content           []map[string]any `json:"content"`
 	PromptFingerprint string           `json:"promptFingerprint,omitempty"`
+	// Tokens is what the call that wrote this answer took in and gave out, as its provider
+	// counted: how large the conversation was when it was answered.
+	Tokens int `json:"tokens,omitempty"`
 }

@@ -348,137 +348,13 @@ func (h *Harness) runWaitableTask(
 
 // --- Auto & Reactive Context-Window Compaction ([HAR-021]) ---
 
-func modelCompactionConfig(dep *DeploymentRecord, prov ModelProvider, modelID string) (threshold int, retain int) {
-	ctxWindow := defaultContextWindow
-	if prov != nil {
-		for _, m := range prov.Spec().Models {
-			if m.ID == modelID && m.ContextWindow > 0 {
-				ctxWindow = m.ContextWindow
-				break
-			}
-		}
+// compactAtFor is, for a provider that compacts inside, the size past which it is to compact
+// the conversation it keeps: the actor's threshold.
+func compactAtFor(prov ModelProvider, threshold int) int {
+	if prov.Spec().Capabilities.Compaction != protocol.CompactionInside {
+		return 0
 	}
-	threshold = int(float64(ctxWindow) * defaultCompactionShare)
-	retain = defaultRetainRecentTokens
-
-	if dep != nil && prov != nil {
-		provID := prov.Spec().ID
-		for _, p := range dep.Definition.Providers {
-			if p.ID == provID && p.Compaction != nil {
-				if mc, ok := p.Compaction[modelID]; ok {
-					if mc.ThresholdTokens != nil && *mc.ThresholdTokens > 0 {
-						threshold = *mc.ThresholdTokens
-					}
-					if mc.RetainRecentTokens != nil && *mc.RetainRecentTokens >= 0 {
-						retain = *mc.RetainRecentTokens
-					}
-				}
-				break
-			}
-		}
-	}
-	return threshold, retain
-}
-
-func estimateEntryTokens(e protocol.ConversationEntry) int {
-	tokens := (len(e.Data) + 3) / 4
-	if tokens < 1 {
-		tokens = 1
-	}
-	return tokens
-}
-
-func estimateHistoryTokens(entries []protocol.ConversationEntry) int {
-	total := 0
-	for _, e := range entries {
-		total += estimateEntryTokens(e)
-	}
-	return total
-}
-
-func (h *Harness) compactActorInternal(ctx context.Context, actor *ActorRecord, prov ModelProvider, retainTokens int) (*CompactionRecord, error) {
-	var afterSeq int64
-	if prev, err := h.store.LatestCompaction(ctx, actor.ID); err == nil {
-		afterSeq = prev.KeepFromSeq - 1
-	}
-	msgs, _, err := h.store.ListMessages(ctx, actor.ID, afterSeq, 0, true, 1000)
-	if err != nil || len(msgs) == 0 {
-		return nil, err
-	}
-
-	// Determine split point: keep recent messages up to retainTokens (unless retainTokens <= 0, which compacts all).
-	splitIdx := len(msgs)
-	if retainTokens > 0 && len(msgs) > 1 {
-		kept := 0
-		splitIdx = len(msgs)
-		for i := len(msgs) - 1; i >= 1; i-- {
-			t := estimateEntryTokens(msgs[i])
-			if kept+t > retainTokens && splitIdx < len(msgs) {
-				break
-			}
-			kept += t
-			splitIdx = i
-		}
-		if splitIdx <= 0 {
-			splitIdx = 1
-		}
-	}
-
-	older := msgs[:splitIdx]
-	if len(older) == 0 {
-		return nil, nil
-	}
-	atSeq := older[len(older)-1].Seq
-	keepFromSeq := atSeq + 1
-
-	compKind := protocol.CompactionSummary
-	if prov != nil {
-		compKind = prov.Spec().Capabilities.Compaction
-	}
-	summaryText := fmt.Sprintf("Compacted %d conversation entries (up to seq %d).", len(older), atSeq)
-	if prov != nil {
-		if rc, err := h.resolveActorProviderCredential(ctx, actor); err == nil {
-			start := h.now()
-			res, genErr := prov.Generate(ctx, GenerateRequest{
-				Credential:   rc.Secret,
-				BaseURL:      rc.BaseURL,
-				Model:        actor.Model.ID,
-				SystemPrompt: "Summarize the conversation concisely, preserving key facts, decisions, and pending work.",
-				Messages:     h.projectMessagesForProvider(ctx, actor.ID, older, prov, ""),
-				Reasoning:    protocol.ReasoningLow,
-			})
-			h.recordModelUsage(context.Background(), actor, rc, "compaction", res, genErr, h.now().Sub(start).Milliseconds())
-			if genErr == nil {
-				view := prov.Read(res.Message)
-				if strings.TrimSpace(view.Text) != "" {
-					summaryText = view.Text
-				}
-			}
-		}
-	}
-
-	replEntry, _ := json.Marshal(map[string]any{
-		"role": "user",
-		"text": "<compaction_summary>\n" + summaryText + "\n</compaction_summary>",
-	})
-	idHex, _ := randomHex(13)
-	rec := CompactionRecord{
-		ID:          "cmp_" + idHex,
-		ActorID:     actor.ID,
-		AtSeq:       atSeq,
-		Kind:        compKind,
-		Replacement: []json.RawMessage{replEntry},
-		KeepFromSeq: keepFromSeq,
-		CreatedAt:   h.now().UnixMilli(),
-	}
-	if err := h.store.CreateCompaction(ctx, rec); err != nil {
-		return nil, err
-	}
-
-	notice := h.buildPostCompactionNotice(ctx, actor)
-	noticeJSON, _ := json.Marshal(map[string]any{"text": notice})
-	_, _ = h.actors.AppendMessage(ctx, actor.ID, "notice", noticeJSON)
-	return &rec, nil
+	return threshold
 }
 
 // --- Multimodal ContentPart Persistence & Hydration ([HAR-022]) ---
@@ -568,13 +444,18 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 
 // --- Reasoning-Binding Prompt Fingerprint ([HAR-023]) ---
 
-func computePromptFingerprint(systemPrompt string, tools []ToolSpec) string {
+// computePromptFingerprint names what a call sends besides its conversation: the
+// instructions, the offered tools, and the provider's own web search when it is asked for. The
+// same for the same ones, and another when anything of them differs.
+func computePromptFingerprint(systemPrompt string, tools []ToolSpec, webSearch bool) string {
 	payload, _ := json.Marshal(struct {
-		System string     `json:"system"`
-		Tools  []ToolSpec `json:"tools"`
+		System    string     `json:"system"`
+		Tools     []ToolSpec `json:"tools"`
+		WebSearch bool       `json:"webSearch,omitempty"`
 	}{
-		System: systemPrompt,
-		Tools:  tools,
+		System:    systemPrompt,
+		Tools:     tools,
+		WebSearch: webSearch,
 	})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:16])
