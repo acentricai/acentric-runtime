@@ -1,0 +1,123 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"sync"
+
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+// MachineExecRequest specifies a bash command to run on a connected daemon.
+type MachineExecRequest struct {
+	CmdID     string
+	Command   string
+	Cwd       string
+	Env       map[string]string
+	ActorID   string
+	HasTools  bool
+	TimeoutMs int64
+}
+
+// MachineExecResult holds the completed output, log path, and `show` images from a daemon command.
+type MachineExecResult struct {
+	Exit   int
+	RanMs  int64
+	Bytes  int64
+	Lines  int
+	Tail   string
+	Stdout string
+	Stderr string
+	Log    string
+	Images []protocol.ShownImage
+}
+
+// ToolProxyHandler serves `tools` CLI requests sent from a daemon back to the engine over WS.
+type ToolProxyHandler interface {
+	HandleToolProxy(ctx context.Context, req protocol.DaemonToolProxyRequest) (json.RawMessage, error)
+}
+
+// MachineTransport is the engine <-> daemon live WebSocket transport seam.
+type MachineTransport interface {
+	IsOnline(machineID string) bool
+	RunCommand(ctx context.Context, machineID string, req MachineExecRequest) (MachineExecResult, error)
+	StopCommand(ctx context.Context, machineID, cmdID string) error
+	ReadFile(ctx context.Context, machineID, path string, from, max int64) (data []byte, totalSize int64, err error)
+	WriteFile(ctx context.Context, machineID, path string, from int64, data []byte) (int64, error)
+	Disconnect(machineID string)
+	WaitOnline(ctx context.Context, machineID string) error
+}
+
+// SandboxProvisionPayload carries the one-time enrollment details passed into a new sandbox.
+type SandboxProvisionPayload struct {
+	ServerURL string `json:"serverUrl"`
+	MachineID string `json:"machineId"`
+	Token     string `json:"token"`
+}
+
+// SandboxCreateParams specifies inputs to SandboxProvider.Create.
+type SandboxCreateParams struct {
+	MachineID          string
+	AccountID          string
+	Name               string
+	TemplateID         string
+	Size               protocol.SandboxSizeSpec
+	IdleTimeoutSeconds int
+	Provision          SandboxProvisionPayload
+	APIKey             protocol.Secret
+	Config             map[string]string
+}
+
+// SandboxProvider is the uniform backend interface implemented by every sandbox provider.
+type SandboxProvider interface {
+	Spec() protocol.SandboxProvider
+	WhoAmI(ctx context.Context, apiKey protocol.Secret, config map[string]string) (accountLabel string, err error)
+	Create(ctx context.Context, params SandboxCreateParams) (providerSandboxID string, err error)
+	State(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) (protocol.SandboxState, error)
+	Start(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string, idleSeconds int) error
+	Stop(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) error
+	KeepFor(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string, idleSeconds int) error
+	Delete(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) error
+	BuildTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, name string, src protocol.SandboxTemplateSource) (providerTemplateID string, output string, err error)
+	DeleteTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerTemplateID string) error
+}
+
+// SandboxProviderRegistry holds enabled SandboxProviders indexed by ID.
+type SandboxProviderRegistry struct {
+	mu        sync.RWMutex
+	providers map[string]SandboxProvider
+}
+
+// NewSandboxProviderRegistry creates a registry pre-populated with sandbox providers.
+func NewSandboxProviderRegistry(providers ...SandboxProvider) *SandboxProviderRegistry {
+	r := &SandboxProviderRegistry{providers: make(map[string]SandboxProvider, len(providers))}
+	for _, p := range providers {
+		r.Register(p)
+	}
+	return r
+}
+
+func (r *SandboxProviderRegistry) Register(p SandboxProvider) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.providers[p.Spec().ID] = p
+}
+
+func (r *SandboxProviderRegistry) Get(id string) (SandboxProvider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, ok := r.providers[id]
+	return p, ok
+}
+
+func (r *SandboxProviderRegistry) ListSpecs() []protocol.SandboxProvider {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]protocol.SandboxProvider, 0, len(r.providers))
+	for _, p := range r.providers {
+		out = append(out, p.Spec())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
