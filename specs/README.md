@@ -25,9 +25,9 @@ Specs are migrated one vertical slice at a time from design drafts into structur
 | [protocol.md](./protocol.md) | `PROTO` | Wire envelope, errors, health, secret redaction invariant | Active |
 | [server.md](./server.md) | `SRV` | Single-owner auth, 3-scope API keys, secret sealing *(ops/usage in M5/M7)* | Active |
 | [providers.md](./providers.md) | `PROV` | Model providers, accounts, unified sign-ins, runtime contract | Active |
+| [agent-sdk.md](./agent-sdk.md) | `SDK` | `@acentric/agent` TypeScript authoring SDK | Active |
+| [bundle-protocol.md](./bundle-protocol.md) | `BUND` | Engine ↔ `workerd` isolate contract | Active |
 | `machines.md` | `MACH` | Machines, daemon (`show`, `$ACTOR_DIR`, `tools` CLI), sandboxes, templates | Planned |
-| `agent-sdk.md` | `SDK` | `@acentric/agent` TypeScript authoring SDK | Planned |
-| `bundle-protocol.md` | `BUND` | Engine ↔ `workerd` isolate contract | Planned |
 | `actors.md` | `ACT` | Agents, deployments, actors, sealed sub-resources, inputs, SSE | Planned |
 | `harness.md` | `HAR` | Turn loop, crash recovery, `code` / `bash` compute modes, `schedule`, subagents, compaction | Planned |
 | `client-and-cli.md` | `CLI` | `@acentric/client` and `acentric` CLI (thin `/v1` consumers) | Planned |

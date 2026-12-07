@@ -1,0 +1,707 @@
+// Package workerd supervises a Cloudflare workerd process and executes Bundle Protocol v1
+// operations inside isolated V8 workers over a multiplexed WebSocket.
+package workerd
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+//go:embed sandbox/host.js sandbox/shim.js
+var sandboxFS embed.FS
+
+const (
+	wsChunkSize       = 256 * 1024
+	defaultCompatDate = "2026-01-01"
+)
+
+// Options configures the workerd Executor supervisor.
+type Options struct {
+	Binary            string        // Path to workerd binary (defaults to "workerd" on PATH)
+	Network           NetworkPolicy // Outbound network policy for agent isolates
+	CompatibilityDate string
+	LoadConcurrency   int
+	StartTimeout      time.Duration
+}
+
+// Executor implements core.Executor backed by a supervised workerd process.
+type Executor struct {
+	opts Options
+
+	mu     sync.Mutex
+	proc   *process
+	closed bool
+}
+
+var _ core.Executor = (*Executor)(nil)
+
+// New constructs a workerd Executor (process starts lazily or via EnsureStarted).
+func New(opts Options) (*Executor, error) {
+	if opts.Binary == "" {
+		opts.Binary = "workerd"
+	}
+	if opts.CompatibilityDate == "" {
+		opts.CompatibilityDate = defaultCompatDate
+	}
+	if opts.LoadConcurrency <= 0 {
+		opts.LoadConcurrency = 2
+	}
+	if opts.StartTimeout <= 0 {
+		opts.StartTimeout = 15 * time.Second
+	}
+	return &Executor{opts: opts}, nil
+}
+
+// Inspect loads the bundle in workerd and extracts its validated AgentDefinition.
+func (e *Executor) Inspect(ctx context.Context, key, code string) (protocol.AgentDefinition, error) {
+	proc, err := e.ensureProcess(ctx)
+	if err != nil {
+		return protocol.AgentDefinition{}, err
+	}
+	raw, err := proc.inspect(ctx, key, code)
+	if err != nil {
+		return protocol.AgentDefinition{}, err
+	}
+	var res struct {
+		Protocol   int                       `json:"protocol"`
+		Definition *protocol.AgentDefinition `json:"definition"`
+		Error      string                    `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return protocol.AgentDefinition{}, fmt.Errorf("decode inspect result: %w", err)
+	}
+	if res.Error != "" {
+		return protocol.AgentDefinition{}, fmt.Errorf("%w: %s", core.ErrInvalidRequest, res.Error)
+	}
+	if res.Protocol != protocol.BundleProtocolVersion {
+		return protocol.AgentDefinition{}, fmt.Errorf("%w: unsupported bundle protocol %d (expected %d)", core.ErrInvalidRequest, res.Protocol, protocol.BundleProtocolVersion)
+	}
+	if res.Definition == nil {
+		return protocol.AgentDefinition{}, fmt.Errorf("%w: bundle describe() returned no definition", core.ErrInvalidRequest)
+	}
+	return *res.Definition, nil
+}
+
+// Call invokes one tagged BundleOp inside workerd with GuardedHost and real AbortSignal cancellation.
+func (e *Executor) Call(ctx context.Context, params core.BundleCallParams) (protocol.CallOutcome, error) {
+	proc, err := e.ensureProcess(ctx)
+	if err != nil {
+		return protocol.CallOutcome{}, err
+	}
+	guarded := core.NewGuardedHost(params.Host, params.AllowedSecrets, params.Context.Machine != nil)
+	raw, err := proc.call(ctx, params.Key, params.Code, params.Op, params.Context, guarded)
+	if err != nil {
+		return protocol.CallOutcome{}, err
+	}
+	var outcome protocol.CallOutcome
+	if err := json.Unmarshal(raw, &outcome); err != nil {
+		return protocol.CallOutcome{}, fmt.Errorf("decode call outcome: %w", err)
+	}
+	return outcome, nil
+}
+
+// Ping checks isolate health and returns loaded/loading/queued metrics.
+func (e *Executor) Ping(ctx context.Context) (core.ExecutorTelemetry, error) {
+	proc, err := e.ensureProcess(ctx)
+	if err != nil {
+		return core.ExecutorTelemetry{}, err
+	}
+	return proc.ping(ctx)
+}
+
+// PID returns the current workerd OS process ID (0 if not running). Useful for resilience tests.
+func (e *Executor) PID() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.proc == nil || e.proc.isDead() {
+		return 0
+	}
+	return e.proc.cmd.Process.Pid
+}
+
+// Close shuts down the supervised workerd process and removes temporary config files.
+func (e *Executor) Close() error {
+	e.mu.Lock()
+	e.closed = true
+	p := e.proc
+	e.proc = nil
+	e.mu.Unlock()
+	if p != nil {
+		p.stop()
+	}
+	return nil
+}
+
+func (e *Executor) ensureProcess(ctx context.Context) (*process, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, errors.New("executor is closed")
+	}
+	if e.proc != nil && !e.proc.isDead() {
+		return e.proc, nil
+	}
+	if e.proc != nil {
+		e.proc.stop()
+		e.proc = nil
+	}
+	p, err := startProcess(ctx, e.opts)
+	if err != nil {
+		return nil, err
+	}
+	e.proc = p
+	return p, nil
+}
+
+type pendingCall struct {
+	done  chan callResp
+	host  core.BundleHost
+	retry func() // called when host replies with needCode
+}
+
+type callResp struct {
+	result json.RawMessage
+	err    error
+}
+
+type process struct {
+	cmd  *exec.Cmd
+	dir  string
+	conn *websocket.Conn
+
+	writeMu sync.Mutex
+	stateMu sync.Mutex
+	dead    bool
+	loaded  map[string]bool
+	pending map[int64]*pendingCall
+	pings   map[int64]chan core.ExecutorTelemetry
+	nextID  atomic.Int64
+	doneCh  chan struct{}
+}
+
+type boundedBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() < b.max {
+		rem := b.max - b.buf.Len()
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func startProcess(ctx context.Context, opts Options) (*process, error) {
+	dir, err := os.MkdirTemp("", "acentric-workerd-*")
+	if err != nil {
+		return nil, fmt.Errorf("create workerd temp dir: %w", err)
+	}
+	cleanupDir := true
+	defer func() {
+		if cleanupDir {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+
+	hostJS, err := sandboxFS.ReadFile("sandbox/host.js")
+	if err != nil {
+		return nil, err
+	}
+	shimJS, err := sandboxFS.ReadFile("sandbox/shim.js")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "host.js"), hostJS, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "shim.js"), shimJS, 0o600); err != nil {
+		return nil, err
+	}
+
+	tokenBytes := make([]byte, 24)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return nil, err
+	}
+	token := hex.EncodeToString(tokenBytes)
+
+	capnp, err := renderCapnpConfig(opts.Network, token, opts.CompatibilityDate, opts.LoadConcurrency)
+	if err != nil {
+		return nil, err
+	}
+	cfgPath := filepath.Join(dir, "config.capnp")
+	if err := os.WriteFile(cfgPath, []byte(capnp), 0o600); err != nil {
+		return nil, err
+	}
+
+	ctrlR, ctrlW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+
+	stderrBuf := &boundedBuffer{max: 16 * 1024}
+	cmd := exec.Command(opts.Binary, "serve", cfgPath, "--experimental", "--control-fd=3")
+	cmd.ExtraFiles = []*os.File{ctrlW}
+	cmd.Stderr = stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		_ = ctrlR.Close()
+		_ = ctrlW.Close()
+		return nil, fmt.Errorf("start workerd (%s): %w", opts.Binary, err)
+	}
+	_ = ctrlW.Close()
+
+	port, err := waitForListenPort(ctx, ctrlR, opts.StartTimeout)
+	_ = ctrlR.Close()
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if s := strings.TrimSpace(stderrBuf.String()); s != "" {
+			return nil, fmt.Errorf("%w (stderr: %s)", err, s)
+		}
+		return nil, err
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, opts.StartTimeout)
+	defer cancel()
+
+	wsURL := fmt.Sprintf("ws://127.0.0.1:%d/?token=%s", port, token)
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPClient: &http.Client{Timeout: opts.StartTimeout},
+	})
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("dial workerd ws: %w", err)
+	}
+	conn.SetReadLimit(32 << 20) // 32 MiB
+
+	cleanupDir = false
+	p := &process{
+		cmd:     cmd,
+		dir:     dir,
+		conn:    conn,
+		loaded:  make(map[string]bool),
+		pending: make(map[int64]*pendingCall),
+		pings:   make(map[int64]chan core.ExecutorTelemetry),
+		doneCh:  make(chan struct{}),
+	}
+
+	go p.readLoop()
+	go func() {
+		_ = cmd.Wait()
+		p.markDead(errors.New("workerd process exited"))
+	}()
+
+	return p, nil
+}
+
+func waitForListenPort(ctx context.Context, ctrlR *os.File, timeout time.Duration) (int, error) {
+	type res struct {
+		port int
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		scanner := bufio.NewScanner(ctrlR)
+		for scanner.Scan() {
+			var ev struct {
+				Event  string `json:"event"`
+				Socket string `json:"socket"`
+				Port   int    `json:"port"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
+				continue
+			}
+			if ev.Event == "listen" && ev.Port > 0 {
+				ch <- res{port: ev.Port}
+				return
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			ch <- res{err: err}
+			return
+		}
+		ch <- res{err: errors.New("workerd closed control-fd before listening")}
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.port, r.err
+	case <-timer.C:
+		return 0, errors.New("timed out waiting for workerd to listen")
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func (p *process) isDead() bool {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	return p.dead
+}
+
+func (p *process) markDead(reason error) {
+	p.stateMu.Lock()
+	if p.dead {
+		p.stateMu.Unlock()
+		return
+	}
+	p.dead = true
+	pending := p.pending
+	p.pending = make(map[int64]*pendingCall)
+	pings := p.pings
+	p.pings = make(map[int64]chan core.ExecutorTelemetry)
+	close(p.doneCh)
+	p.stateMu.Unlock()
+
+	_ = p.conn.Close(websocket.StatusGoingAway, "shutdown")
+	for _, pc := range pending {
+		select {
+		case pc.done <- callResp{err: reason}:
+		default:
+		}
+	}
+	for _, ch := range pings {
+		close(ch)
+	}
+}
+
+func (p *process) stop() {
+	p.markDead(errors.New("executor stopped"))
+	if p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	_ = os.RemoveAll(p.dir)
+}
+
+func (p *process) sendJSON(v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	text := string(raw)
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if len(text) <= wsChunkSize {
+		return p.conn.Write(ctx, websocket.MessageText, raw)
+	}
+	for at := 0; at < len(text); at += wsChunkSize {
+		end := min(at+wsChunkSize, len(text))
+		t := "part"
+		if end >= len(text) {
+			t = "last"
+		}
+		frame, _ := json.Marshal(map[string]string{"t": t, "d": text[at:end]})
+		if err := p.conn.Write(ctx, websocket.MessageText, frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *process) readLoop() {
+	var parts []string
+	for {
+		_, data, err := p.conn.Read(context.Background())
+		if err != nil {
+			p.markDead(fmt.Errorf("workerd websocket closed: %w", err))
+			return
+		}
+		var envelope struct {
+			T string `json:"t"`
+			D string `json:"d"`
+		}
+		if err := json.Unmarshal(data, &envelope); err != nil {
+			continue
+		}
+		switch envelope.T {
+		case "part":
+			parts = append(parts, envelope.D)
+			continue
+		case "last":
+			parts = append(parts, envelope.D)
+			joined := ""
+			for _, part := range parts {
+				joined += part
+			}
+			parts = nil
+			data = []byte(joined)
+		}
+		p.handleMessage(data)
+	}
+}
+
+func (p *process) handleMessage(data []byte) {
+	var msg struct {
+		T       string                      `json:"t"`
+		ID      int64                       `json:"id"`
+		SID     int64                       `json:"sid"`
+		N       int64                       `json:"n"`
+		Name    string                      `json:"name"`
+		Request protocol.MachineFileRequest `json:"request"`
+		Result  json.RawMessage             `json:"result"`
+		Message string                      `json:"message"`
+		Loaded  int                         `json:"loaded"`
+		Loading int                         `json:"loading"`
+		Queued  int                         `json:"queued"`
+	}
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return
+	}
+
+	switch msg.T {
+	case "pong":
+		p.stateMu.Lock()
+		ch := p.pings[msg.N]
+		delete(p.pings, msg.N)
+		p.stateMu.Unlock()
+		if ch != nil {
+			ch <- core.ExecutorTelemetry{Loaded: msg.Loaded, Loading: msg.Loading, Queued: msg.Queued}
+		}
+	case "result":
+		p.stateMu.Lock()
+		pc := p.pending[msg.ID]
+		delete(p.pending, msg.ID)
+		p.stateMu.Unlock()
+		if pc != nil {
+			pc.done <- callResp{result: msg.Result}
+		}
+	case "needCode":
+		p.stateMu.Lock()
+		pc := p.pending[msg.ID]
+		p.stateMu.Unlock()
+		if pc != nil && pc.retry != nil {
+			go pc.retry()
+		}
+	case "failed":
+		p.stateMu.Lock()
+		pc := p.pending[msg.ID]
+		delete(p.pending, msg.ID)
+		p.stateMu.Unlock()
+		if pc != nil {
+			pc.done <- callResp{err: fmt.Errorf("%w: %s", core.ErrInvalidRequest, msg.Message)}
+		}
+	case "secret":
+		p.stateMu.Lock()
+		pc := p.pending[msg.ID]
+		p.stateMu.Unlock()
+		if pc == nil {
+			return
+		}
+		go p.serveSecret(msg.ID, msg.SID, msg.Name, pc.host)
+	case "file":
+		p.stateMu.Lock()
+		pc := p.pending[msg.ID]
+		p.stateMu.Unlock()
+		if pc == nil {
+			return
+		}
+		go p.serveFile(msg.ID, msg.SID, msg.Request, pc.host)
+	}
+}
+
+func (p *process) serveSecret(id, sid int64, name string, host core.BundleHost) {
+	val, ok, err := host.Secret(context.Background(), name)
+	if err != nil {
+		_ = p.sendJSON(map[string]any{
+			"t": "secret", "id": id, "sid": sid,
+			"error": map[string]string{"name": "Error", "message": err.Error()},
+		})
+		return
+	}
+	if !ok {
+		_ = p.sendJSON(map[string]any{"t": "secret", "id": id, "sid": sid})
+		return
+	}
+	_ = p.sendJSON(map[string]any{"t": "secret", "id": id, "sid": sid, "value": val})
+}
+
+func (p *process) serveFile(id, sid int64, req protocol.MachineFileRequest, host core.BundleHost) {
+	part, err := host.File(context.Background(), req)
+	if err != nil {
+		_ = p.sendJSON(map[string]any{
+			"t": "file", "id": id, "sid": sid,
+			"error": map[string]string{"name": "Error", "message": err.Error()},
+		})
+		return
+	}
+	_ = p.sendJSON(map[string]any{"t": "file", "id": id, "sid": sid, "value": part})
+}
+
+func (p *process) inspect(ctx context.Context, key, code string) (json.RawMessage, error) {
+	id := p.nextID.Add(1)
+	pc := &pendingCall{done: make(chan callResp, 1)}
+
+	p.stateMu.Lock()
+	if p.dead {
+		p.stateMu.Unlock()
+		return nil, errors.New("workerd process is dead")
+	}
+	p.pending[id] = pc
+	p.stateMu.Unlock()
+
+	if err := p.sendJSON(map[string]any{"t": "inspect", "id": id, "key": key, "code": code}); err != nil {
+		p.removePending(id)
+		return nil, err
+	}
+
+	select {
+	case resp := <-pc.done:
+		if resp.err == nil {
+			p.stateMu.Lock()
+			p.loaded[key] = true
+			p.stateMu.Unlock()
+		}
+		return resp.result, resp.err
+	case <-ctx.Done():
+		p.removePending(id)
+		_ = p.sendJSON(map[string]any{"t": "cancel", "id": id})
+		return nil, ctx.Err()
+	}
+}
+
+func (p *process) call(ctx context.Context, key, code string, op protocol.BundleOp, bctx protocol.BundleContext, host core.BundleHost) (json.RawMessage, error) {
+	id := p.nextID.Add(1)
+	sendFrame := func(forceCode bool) error {
+		msg := map[string]any{
+			"t":       "call",
+			"id":      id,
+			"key":     key,
+			"op":      op,
+			"context": bctx,
+		}
+		p.stateMu.Lock()
+		isLoaded := p.loaded[key]
+		p.stateMu.Unlock()
+		if forceCode || !isLoaded {
+			if code == "" {
+				return errors.New("bundle code required on cold load")
+			}
+			msg["code"] = code
+		}
+		return p.sendJSON(msg)
+	}
+
+	pc := &pendingCall{
+		done: make(chan callResp, 1),
+		host: host,
+	}
+	pc.retry = func() {
+		p.stateMu.Lock()
+		delete(p.loaded, key)
+		p.stateMu.Unlock()
+		if err := sendFrame(true); err != nil {
+			p.removePending(id)
+			select {
+			case pc.done <- callResp{err: err}:
+			default:
+			}
+		}
+	}
+
+	p.stateMu.Lock()
+	if p.dead {
+		p.stateMu.Unlock()
+		return nil, errors.New("workerd process is dead")
+	}
+	p.pending[id] = pc
+	p.stateMu.Unlock()
+
+	if err := sendFrame(false); err != nil {
+		p.removePending(id)
+		return nil, err
+	}
+
+	select {
+	case resp := <-pc.done:
+		if resp.err == nil {
+			p.stateMu.Lock()
+			p.loaded[key] = true
+			p.stateMu.Unlock()
+		}
+		return resp.result, resp.err
+	case <-ctx.Done():
+		p.removePending(id)
+		_ = p.sendJSON(map[string]any{"t": "cancel", "id": id})
+		return nil, ctx.Err()
+	}
+}
+
+func (p *process) ping(ctx context.Context) (core.ExecutorTelemetry, error) {
+	n := p.nextID.Add(1)
+	ch := make(chan core.ExecutorTelemetry, 1)
+
+	p.stateMu.Lock()
+	if p.dead {
+		p.stateMu.Unlock()
+		return core.ExecutorTelemetry{}, errors.New("workerd process is dead")
+	}
+	p.pings[n] = ch
+	p.stateMu.Unlock()
+
+	if err := p.sendJSON(map[string]any{"t": "ping", "n": n}); err != nil {
+		p.stateMu.Lock()
+		delete(p.pings, n)
+		p.stateMu.Unlock()
+		return core.ExecutorTelemetry{}, err
+	}
+
+	select {
+	case tel, ok := <-ch:
+		if !ok {
+			return core.ExecutorTelemetry{}, errors.New("workerd disconnected during ping")
+		}
+		return tel, nil
+	case <-ctx.Done():
+		p.stateMu.Lock()
+		delete(p.pings, n)
+		p.stateMu.Unlock()
+		return core.ExecutorTelemetry{}, ctx.Err()
+	}
+}
+
+func (p *process) removePending(id int64) {
+	p.stateMu.Lock()
+	delete(p.pending, id)
+	p.stateMu.Unlock()
+}

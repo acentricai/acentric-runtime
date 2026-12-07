@@ -9,6 +9,7 @@
 *.cover
 coverage.out
 *.prof
+.pr-report.md
 
 # Local runtime state
 /.acentric/
