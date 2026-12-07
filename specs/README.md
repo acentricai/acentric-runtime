@@ -28,6 +28,6 @@ Specs are migrated one vertical slice at a time from design drafts into structur
 | [agent-sdk.md](./agent-sdk.md) | `SDK` | `@acentric/agent` TypeScript authoring SDK | Active |
 | [bundle-protocol.md](./bundle-protocol.md) | `BUND` | Engine ↔ `workerd` isolate contract | Active |
 | [actors.md](./actors.md) | `ACT` | Agents, deployments, actors, sealed sub-resources, inputs, SSE | Active |
-| [harness.md](./harness.md) | `HAR` | Turn loop, crash recovery, `code` mode, `schedule`, subagents, compaction | Active |
-| `machines.md` | `MACH` | Machines, daemon (`show`, `$ACTOR_DIR`, `tools` CLI), sandboxes, templates | Planned |
+| [harness.md](./harness.md) | `HAR` | Turn loop, crash recovery, `code` / `bash` compute modes, `schedule`, subagents, compaction | Active |
+| [machines.md](./machines.md) | `MACH` | Machines, Go daemon (`show`, `$ACTOR_DIR`, `tools` CLI), sandboxes, templates | Active |
 | `client-and-cli.md` | `CLI` | `@acentric/client` and `acentric` CLI (thin `/v1` consumers) | Planned |

@@ -20,6 +20,10 @@ const (
 	ErrActorArchived        ErrorCode = "actor_archived"
 	ErrUnknownInput         ErrorCode = "unknown_input"
 	ErrInvalidInput         ErrorCode = "invalid_input"
+	ErrMachineOffline       ErrorCode = "machine_offline"
+	ErrMachineRefused       ErrorCode = "machine_refused"
+	ErrSandboxProviderError ErrorCode = "sandbox_provider_failed"
+	ErrTooLarge             ErrorCode = "too_large"
 	ErrInternal             ErrorCode = "internal_error"
 )
 

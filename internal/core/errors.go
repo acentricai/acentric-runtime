@@ -20,4 +20,8 @@ var (
 	ErrActorArchived        = errors.New("actor archived")
 	ErrUnknownInput         = errors.New("unknown input")
 	ErrInvalidInput         = errors.New("invalid input")
+	ErrMachineOffline       = errors.New("machine offline")
+	ErrMachineRefused       = errors.New("machine refused")
+	ErrSandboxProviderError = errors.New("sandbox provider failed")
+	ErrTooLarge             = errors.New("payload too large")
 )

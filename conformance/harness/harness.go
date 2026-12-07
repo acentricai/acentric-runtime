@@ -24,6 +24,8 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/executor/coderunner"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
+	"github.com/acentricai/acentric-runtime/internal/machine"
+	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
@@ -128,6 +130,9 @@ type Runtime struct {
 	actorSvc     *core.ActorService
 	harnessSvc   *core.Harness
 	settingsSvc  *core.SettingsService
+	machineSvc   *core.MachineService
+	machineHub   *machine.Hub
+	fakeSandbox  *sandbox.FakeProvider
 	searchClient *fakeSearchClient
 	fakeAPI      *fake.Provider
 	fakeAlt      *fake.Provider
@@ -199,20 +204,33 @@ func Start(t *testing.T) *Runtime {
 		coderunner.NewNodeRunner(), mcp.NewClient(nil), rt.searchClient,
 		rt.Now, core.HarnessOptions{MaxRetries: 3, InitialBackoff: 5 * time.Millisecond, MaxBackoff: 20 * time.Millisecond},
 	)
+	machineHub := machine.NewHub()
+	fakeSandbox := sandbox.NewFakeProvider()
+	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewDockerProvider(), fakeSandbox)
+	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, "", rt.Now)
+	harnessSvc.SetMachines(machineSvc)
+	machineHub.Bind(machineSvc, harnessSvc)
+
 	rt.actorSvc = actorSvc
 	rt.harnessSvc = harnessSvc
 	rt.settingsSvc = settingsSvc
+	rt.machineSvc = machineSvc
+	rt.machineHub = machineHub
+	rt.fakeSandbox = fakeSandbox
 
 	ts := httptest.NewServer(server.New(server.Deps{
-		Auth:     authSvc,
-		Accounts: accountSvc,
-		Agents:   agentSvc,
-		Actors:   actorSvc,
-		Harness:  harnessSvc,
-		Settings: settingsSvc,
+		Auth:      authSvc,
+		Accounts:  accountSvc,
+		Agents:    agentSvc,
+		Actors:    actorSvc,
+		Harness:   harnessSvc,
+		Settings:  settingsSvc,
+		Machines:  machineSvc,
+		MachineWS: machineHub,
 	}))
 	t.Cleanup(ts.Close)
 
+	machineSvc.SetServerURL(ts.URL)
 	rt.BaseURL = ts.URL
 	rt.SetupToken = setupToken
 	rt.ts = ts

@@ -1,0 +1,145 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+// FakeProvider is a deterministic snapshot sandbox provider for black-box conformance tests.
+type FakeProvider struct {
+	mu          sync.Mutex
+	sandboxes   map[string]protocol.SandboxState
+	templates   map[string]bool
+	startCalls  int
+	stopCalls   int
+	deleteCalls int
+	onProvision func(params core.SandboxCreateParams)
+	onStart     func(providerSandboxID string)
+	onStop      func(providerSandboxID string)
+}
+
+var _ core.SandboxProvider = (*FakeProvider)(nil)
+
+func NewFakeProvider() *FakeProvider {
+	return &FakeProvider{
+		sandboxes: make(map[string]protocol.SandboxState),
+		templates: make(map[string]bool),
+	}
+}
+
+func (f *FakeProvider) SetHooks(onProvision func(core.SandboxCreateParams), onStart func(string), onStop func(string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onProvision = onProvision
+	f.onStart = onStart
+	f.onStop = onStop
+}
+
+func (f *FakeProvider) Stats() (starts, stops, deletes int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.startCalls, f.stopCalls, f.deleteCalls
+}
+
+func (f *FakeProvider) Spec() protocol.SandboxProvider {
+	return protocol.SandboxProvider{
+		ID:          "fake-cloud",
+		Name:        "Fake Cloud Sandboxes",
+		Auth:        "api_key",
+		Idle:        "engine",
+		Persistence: "persistent",
+		Templates:   "snapshot",
+		Sizing: protocol.SandboxSizing{
+			Mode: "presets",
+			Presets: []protocol.SandboxSizePreset{
+				{ID: "small", Label: "Small", VCPU: 2, MemoryGB: 4, DiskGB: 20},
+				{ID: "large", Label: "Large", VCPU: 8, MemoryGB: 16, DiskGB: 80},
+			},
+		},
+	}
+}
+
+func (f *FakeProvider) WhoAmI(_ context.Context, apiKey protocol.Secret, _ map[string]string) (string, error) {
+	if apiKey.Expose() != "sb-valid-key" {
+		return "", errors.New("invalid sandbox provider apiKey")
+	}
+	return "org:acme-sandboxes", nil
+}
+
+func (f *FakeProvider) Create(_ context.Context, params core.SandboxCreateParams) (string, error) {
+	f.mu.Lock()
+	id := "psb_" + params.MachineID
+	f.sandboxes[id] = protocol.SandboxRunning
+	hook := f.onProvision
+	f.mu.Unlock()
+	if hook != nil {
+		hook(params)
+	}
+	return id, nil
+}
+
+func (f *FakeProvider) State(_ context.Context, _ protocol.Secret, _ map[string]string, id string) (protocol.SandboxState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st, ok := f.sandboxes[id]
+	if !ok {
+		return protocol.SandboxGone, nil
+	}
+	return st, nil
+}
+
+func (f *FakeProvider) Start(_ context.Context, _ protocol.Secret, _ map[string]string, id string, _ int) error {
+	f.mu.Lock()
+	f.startCalls++
+	f.sandboxes[id] = protocol.SandboxRunning
+	hook := f.onStart
+	f.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
+	return nil
+}
+
+func (f *FakeProvider) Stop(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {
+	f.mu.Lock()
+	f.stopCalls++
+	f.sandboxes[id] = protocol.SandboxStopped
+	hook := f.onStop
+	f.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
+	return nil
+}
+
+func (f *FakeProvider) KeepFor(_ context.Context, _ protocol.Secret, _ map[string]string, _ string, _ int) error {
+	return nil
+}
+
+func (f *FakeProvider) Delete(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls++
+	delete(f.sandboxes, id)
+	return nil
+}
+
+func (f *FakeProvider) BuildTemplate(_ context.Context, _ protocol.Secret, _ map[string]string, name string, src protocol.SandboxTemplateSource) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := fmt.Sprintf("ptpl_%s_%d", name, len(f.templates)+1)
+	f.templates[id] = true
+	return id, fmt.Sprintf("built snapshot %s (%s)", name, src.Type), nil
+}
+
+func (f *FakeProvider) DeleteTemplate(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.templates, id)
+	return nil
+}

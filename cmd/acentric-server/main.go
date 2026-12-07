@@ -20,6 +20,8 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/executor/coderunner"
 	"github.com/acentricai/acentric-runtime/internal/executor/workerd"
+	"github.com/acentricai/acentric-runtime/internal/machine"
+	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
@@ -32,6 +34,7 @@ import (
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	dataDir := flag.String("data-dir", ".acentric", "Directory for SQLite database and master key")
+	publicURL := flag.String("public-url", "http://127.0.0.1:8080", "Public server URL used for sandbox provisioning")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -92,6 +95,11 @@ func main() {
 		coderunner.NewNodeRunner(), mcp.NewClient(nil), search.NewClient(nil),
 		nil, core.HarnessOptions{},
 	)
+	machineHub := machine.NewHub()
+	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewDockerProvider())
+	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, *publicURL, nil)
+	harnessSvc.SetMachines(machineSvc)
+	machineHub.Bind(machineSvc, harnessSvc)
 
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
@@ -100,12 +108,14 @@ func main() {
 	srv := &http.Server{
 		Addr: *addr,
 		Handler: server.New(server.Deps{
-			Auth:     authSvc,
-			Accounts: accountSvc,
-			Agents:   agentSvc,
-			Actors:   actorSvc,
-			Harness:  harnessSvc,
-			Settings: settingsSvc,
+			Auth:      authSvc,
+			Accounts:  accountSvc,
+			Agents:    agentSvc,
+			Actors:    actorSvc,
+			Harness:   harnessSvc,
+			Settings:  settingsSvc,
+			Machines:  machineSvc,
+			MachineWS: machineHub,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -122,6 +132,7 @@ func main() {
 				return
 			case <-ticker.C:
 				_ = harnessSvc.TickSchedules(ctx)
+				_ = machineSvc.SweepIdleSandboxes(ctx)
 			}
 		}
 	}()

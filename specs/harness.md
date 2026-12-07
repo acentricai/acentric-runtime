@@ -28,3 +28,9 @@ Defines the durable actor turn loop, crash recovery, lifecycle controls (`interr
 
 - `[HAR-013]` Non-destructive compaction: `POST /v1/actors/{actor}/compact` (between turns only; `409 actor_busy` while working) summarizes history into an overlay persisted in `GET /v1/actors/{actor}/compactions` (`atSeq`, `kind`, `replacement`, `keepFromSeq`) without deleting raw messages, projects `[...replacement, ...entries >= keepFromSeq]` to future model calls, and appends a post-compaction `<notice>` summarizing live tasks, subagents, attached MCPs, and `store` keys.
 - `[HAR-014]` Cross-provider projection: switching an actor's provider between turns projects prior foreign assistant messages via `source.Read()` → `target.Encode()` (stripping foreign reasoning while preserving text and tool calls) before calling the new provider.
+
+## 5. Machine-Enabled Actors (`machine: true`, `bash`-only)
+
+- `[HAR-015]` `machine: true` actors are offered `bash` (`{ command, cwd?, wait?, timeout? }`) and **never** `code` or engine `store` KV. Commands run on the actor's machine with sealed `machine.env`, persistent `$ACTOR_DIR`, `show` image capture (persisted as actor-linked blobs), and `tools` CLI (when codemode tools or `mcp: true`), recorded as task `b1`, `b2`, ….
+- `[HAR-016]` Scheduled `bash` checks (`schedule({ bash, in | at | cron })`): exit `0` with empty stdout stays quiet (no LLM wake); exit `0` with non-empty stdout wakes the actor with `<notice>`; non-zero exit wakes immediately for one-shot and tolerates up to 3 consecutive failures on `cron` before stopping and waking with error.
+- `[HAR-017]` `tools` CLI invocations inside `bash` (`tools servers`, `tools search`, `tools describe`, `tools call`) execute agent tools (in `workerd` with `actor ?? agent` secrets) and attached HTTP MCP tools (with sealed headers) on the engine over the multiplexed daemon WebSocket without exposing secrets to bash env.

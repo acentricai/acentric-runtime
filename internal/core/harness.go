@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +39,7 @@ type Harness struct {
 	registry *ProviderRegistry
 	actors   *ActorService
 	settings *SettingsService
+	machines *MachineService
 	code     CodeRunner
 	mcp      MCPClient
 	search   SearchClient
@@ -45,6 +48,13 @@ type Harness struct {
 
 	mu      sync.Mutex
 	running map[string]*activeTurn
+}
+
+var _ ToolProxyHandler = (*Harness)(nil)
+
+// SetMachines attaches the MachineService used by machine:true actors for bash, scheduled bash, and isolate file bridging.
+func (h *Harness) SetMachines(m *MachineService) {
+	h.machines = m
 }
 
 type activeTurn struct {
@@ -463,6 +473,9 @@ func (h *Harness) StopTask(ctx context.Context, p protocol.Principal, actorID, t
 		return protocol.Task{}, err
 	}
 	if rec.Status == protocol.TaskRunning {
+		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, rec.ID)
+		}
 		rec.Status = protocol.TaskStopped
 		rec.NextRunAt = nil
 		rec.UpdatedAt = h.now().UnixMilli()
@@ -746,6 +759,8 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 		return h.toolStop(ctx, actor, call.Arguments)
 	case "code":
 		return h.toolCode(ctx, actor, agent, dep, code, call.Arguments)
+	case "bash":
+		return h.toolBash(ctx, actor, dep, call.Arguments)
 	case "web_search":
 		return h.toolWebSearch(ctx, call.Arguments)
 	default:
@@ -755,7 +770,7 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 
 func (h *Harness) executeAgentBundleTool(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code, name string, args json.RawMessage) toolExecResult {
 	bctx := buildBundleContext(agent, actor)
-	host := &actorBundleHost{actors: h.actors, actorID: actor.ID}
+	host := h.bundleHostFor(actor)
 	outcome, err := h.executor.Call(ctx, BundleCallParams{
 		Key:            dep.Hash,
 		Code:           code,
@@ -818,7 +833,7 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 			AllowedSecrets: dep.Definition.Secrets,
 			Op:             protocol.BundleOp{Op: protocol.BundleOpSubagentCreate, Alias: subDef.Alias, Params: params},
 			Context:        buildBundleContext(parentAgent, parent),
-			Host:           &actorBundleHost{actors: h.actors, actorID: parent.ID},
+			Host:           h.bundleHostFor(parent),
 		})
 		if err != nil {
 			return toolExecResult{text: err.Error(), isError: true}
@@ -1097,6 +1112,9 @@ func (h *Harness) toolStop(ctx context.Context, actor *ActorRecord, rawArgs json
 		return toolExecResult{text: "stop requires id", isError: true}
 	}
 	if rec, err := h.store.GetTask(ctx, actor.ID, args.ID); err == nil {
+		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, rec.ID)
+		}
 		rec.Status = protocol.TaskStopped
 		rec.NextRunAt = nil
 		rec.UpdatedAt = h.now().UnixMilli()
@@ -1171,6 +1189,188 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *Agent
 		out = fmt.Sprintf("[%s] %s\nLogs:\n%s", taskID, out, res.Logs)
 	}
 	return toolExecResult{text: out}
+}
+
+func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, rawArgs json.RawMessage) toolExecResult {
+	if !dep.Definition.Machine || actor.MachineID == nil || *actor.MachineID == "" {
+		return toolExecResult{text: "bash tool requires a machine: true actor with an attached machine", isError: true}
+	}
+	if h.machines == nil {
+		return toolExecResult{text: "machine runtime unavailable", isError: true}
+	}
+	var args struct {
+		Command string `json:"command"`
+		Cwd     string `json:"cwd,omitempty"`
+		Wait    int    `json:"wait,omitempty"`
+		Timeout int    `json:"timeout,omitempty"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Command) == "" {
+		return toolExecResult{text: "bash tool requires non-empty command", isError: true}
+	}
+
+	cwd := derefStr(actor.MachineCwd)
+	if strings.TrimSpace(args.Cwd) != "" {
+		c := strings.TrimSpace(args.Cwd)
+		if strings.HasPrefix(c, "/") || strings.HasPrefix(c, "~") || cwd == "" {
+			cwd = c
+		} else {
+			cwd = path.Join(cwd, c)
+		}
+	}
+	timeoutSec := args.Timeout
+	if timeoutSec <= 0 {
+		timeoutSec = 60
+	}
+
+	taskID, err := h.store.NextTaskID(ctx, actor.ID, "b")
+	if err != nil {
+		return toolExecResult{text: err.Error(), isError: true}
+	}
+	nowMs := h.now().UnixMilli()
+	taskRec := TaskRecord{
+		ID:        taskID,
+		ActorID:   actor.ID,
+		Kind:      protocol.TaskBash,
+		Label:     firstLineLabel(args.Command, "bash"),
+		Status:    protocol.TaskRunning,
+		SpecJSON:  rawArgs,
+		CreatedAt: nowMs,
+		UpdatedAt: nowMs,
+	}
+	_ = h.store.CreateTask(ctx, taskRec)
+
+	env := h.unsealActorEnv(ctx, actor.ID)
+	execRes, execErr := h.machines.ExecOnMachine(ctx, *actor.MachineID, MachineExecRequest{
+		CmdID:     taskID,
+		Command:   args.Command,
+		Cwd:       cwd,
+		Env:       env,
+		ActorID:   actor.ID,
+		HasTools:  hasProgrammaticTools(dep.Definition),
+		TimeoutMs: int64(timeoutSec) * 1000,
+	})
+	taskRec.UpdatedAt = h.now().UnixMilli()
+	if execErr != nil {
+		taskRec.Status = protocol.TaskFailed
+		taskRec.Error = execErr.Error()
+		_ = h.store.UpdateTask(ctx, taskRec)
+		return toolExecResult{text: fmt.Sprintf("Command %s failed: %s", taskID, execErr.Error()), isError: true}
+	}
+
+	type persistedImage struct {
+		Path      string `json:"path"`
+		Digest    string `json:"digest"`
+		MediaType string `json:"mediaType"`
+	}
+	var shown []persistedImage
+	for _, img := range execRes.Images {
+		raw, err := base64.StdEncoding.DecodeString(img.Data)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		digest, err := h.actors.PutActorBlob(ctx, actor.ID, img.MediaType, raw)
+		if err != nil {
+			continue
+		}
+		shown = append(shown, persistedImage{
+			Path:      img.Path,
+			Digest:    digest,
+			MediaType: img.MediaType,
+		})
+	}
+
+	resultPayload, _ := json.Marshal(map[string]any{
+		"exit":   execRes.Exit,
+		"ranMs":  execRes.RanMs,
+		"bytes":  execRes.Bytes,
+		"lines":  execRes.Lines,
+		"log":    execRes.Log,
+		"images": shown,
+	})
+	taskRec.Status = protocol.TaskDone
+	taskRec.ResultJSON = resultPayload
+	taskRec.Logs = execRes.Tail
+	_ = h.store.UpdateTask(ctx, taskRec)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[%s] exit=%d ranMs=%d", taskID, execRes.Exit, execRes.RanMs)
+	if execRes.Log != "" {
+		fmt.Fprintf(&sb, " log=%s", execRes.Log)
+	}
+	if execRes.Tail != "" {
+		sb.WriteString("\n")
+		sb.WriteString(execRes.Tail)
+	}
+	if len(shown) > 0 {
+		sb.WriteString("\nImages:")
+		for _, img := range shown {
+			fmt.Fprintf(&sb, "\n- %s (%s, blob=%s)", img.Path, img.MediaType, img.Digest)
+		}
+	}
+	return toolExecResult{text: sb.String()}
+}
+
+func (h *Harness) unsealActorEnv(ctx context.Context, actorID string) map[string]string {
+	recs, err := h.store.ListActorEnv(ctx, actorID)
+	if err != nil || len(recs) == 0 {
+		return nil
+	}
+	env := make(map[string]string, len(recs))
+	for _, r := range recs {
+		raw, err := h.sealer.Open(r.SealedValue)
+		if err == nil {
+			env[r.Name] = string(raw)
+		}
+	}
+	return env
+}
+
+// HandleToolProxy serves `tools` CLI requests forwarded from an acentric-machine daemon over WebSocket ([HAR-017]).
+func (h *Harness) HandleToolProxy(ctx context.Context, req protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
+	if strings.TrimSpace(req.ActorID) == "" {
+		return nil, fmt.Errorf("%w: actorId is required", ErrInvalidRequest)
+	}
+	actor, agent, err := h.actors.loadActorAndAgent(ctx, req.ActorID)
+	if err != nil {
+		return nil, err
+	}
+	dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
+	if err != nil {
+		return nil, err
+	}
+	bundle, err := h.actors.loadDeploymentCode(ctx, dep)
+	if err != nil {
+		return nil, err
+	}
+	host := &actorCodeHost{h: h, actor: actor, agent: agent, dep: dep, bundle: bundle}
+	switch req.Op {
+	case "servers":
+		servers, err := host.ListServers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(servers)
+	case "search":
+		tools, err := host.SearchTools(ctx, req.Query, req.Server, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(tools)
+	case "describe":
+		tool, err := host.DescribeTool(ctx, req.Name)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(tool)
+	case "call":
+		args := req.Args
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		return host.CallTool(ctx, req.Name, args)
+	default:
+		return nil, fmt.Errorf("%w: unsupported tools proxy op %q", ErrInvalidRequest, req.Op)
+	}
 }
 
 func (h *Harness) toolWebSearch(ctx context.Context, rawArgs json.RawMessage) toolExecResult {
@@ -1298,6 +1498,88 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s finished (%d/%d runs) without triggering.", task.ID, task.Runs, task.MaxRuns))
 			h.Wake(task.ActorID)
 		}
+		return
+	}
+
+	// Case 3: bash schedule -> run on actor's machine, apply wake/quiet/3-error ceiling rules ([HAR-016]).
+	if spec.Bash != "" {
+		actor, _, err := h.actors.loadActorAndAgent(ctx, task.ActorID)
+		if err != nil || actor.Status == protocol.ActorArchived || actor.MachineID == nil || *actor.MachineID == "" || h.machines == nil {
+			task.Status = protocol.TaskStopped
+			task.NextRunAt = nil
+			task.UpdatedAt = now.UnixMilli()
+			_ = h.store.UpdateTask(ctx, task)
+			return
+		}
+		agent, _ := h.store.GetAgent(ctx, actor.AgentID)
+		var hasTools bool
+		if agent != nil {
+			if dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID); err == nil {
+				hasTools = hasProgrammaticTools(dep.Definition)
+			}
+		}
+		env := h.unsealActorEnv(ctx, actor.ID)
+		execRes, execErr := h.machines.ExecOnMachine(ctx, *actor.MachineID, MachineExecRequest{
+			CmdID:     fmt.Sprintf("%s-r%d", task.ID, task.Runs),
+			Command:   spec.Bash,
+			Cwd:       derefStr(actor.MachineCwd),
+			Env:       env,
+			ActorID:   actor.ID,
+			HasTools:  hasTools,
+			TimeoutMs: 60_000,
+		})
+		task.Logs = execRes.Tail
+		task.UpdatedAt = now.UnixMilli()
+
+		if execErr != nil || execRes.Exit != 0 {
+			errMsg := ""
+			if execErr != nil {
+				errMsg = execErr.Error()
+			} else {
+				errMsg = fmt.Sprintf("exit status %d", execRes.Exit)
+				if s := strings.TrimSpace(execRes.Stderr); s != "" {
+					errMsg += ": " + s
+				} else if t := strings.TrimSpace(execRes.Tail); t != "" {
+					errMsg += ": " + t
+				}
+			}
+			task.ConsecutiveErrors++
+			task.Error = errMsg
+			if !isCron || task.ConsecutiveErrors >= 3 {
+				task.Status = protocol.TaskFailed
+				task.NextRunAt = nil
+				_ = h.store.UpdateTask(ctx, task)
+				_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s failed after %d error(s): %s", task.ID, task.ConsecutiveErrors, errMsg))
+				h.Wake(task.ActorID)
+				return
+			}
+			advanceNext()
+			_ = h.store.UpdateTask(ctx, task)
+			return
+		}
+
+		// Exit 0 resets consecutive error counter.
+		task.ConsecutiveErrors = 0
+		task.Error = ""
+		stillActive := advanceNext()
+		_ = h.store.UpdateTask(ctx, task)
+
+		stdout := strings.TrimSpace(execRes.Stdout)
+		if stdout != "" {
+			msg := fmt.Sprintf("Schedule %s triggered:\n%s", task.ID, stdout)
+			if stillActive {
+				msg += fmt.Sprintf("\n(run %d; still active — call stop({ id: %q }) to cancel)", task.Runs, task.ID)
+			}
+			_ = h.enqueueNotice(ctx, task.ActorID, "", msg)
+			h.Wake(task.ActorID)
+			return
+		}
+
+		// Exit 0 + empty stdout stays quiet; if cron reached maxRuns quietly, notify once.
+		if isCron && !stillActive && task.MaxRuns > 0 {
+			_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s finished (%d/%d runs) without triggering.", task.ID, task.Runs, task.MaxRuns))
+			h.Wake(task.ActorID)
+		}
 	}
 }
 
@@ -1371,7 +1653,7 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 				AllowedSecrets: dep.Definition.Secrets,
 				Op:             protocol.BundleOp{Op: protocol.BundleOpInputHandle, Type: in.Type, Payload: in.Payload},
 				Context:        buildBundleContext(agent, actor),
-				Host:           &actorBundleHost{actors: h.actors, actorID: actor.ID},
+				Host:           h.bundleHostFor(actor),
 			})
 			if callErr == nil && outcome.OK {
 				text = formatContentJSON(outcome.Value)
@@ -1408,7 +1690,37 @@ func (h *Harness) buildOfferedTools(dep *DeploymentRecord, prov ModelProvider, a
 		}
 		tools = append(tools, ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
 	}
-	if hasCodeMode(dep.Definition) {
+	if dep.Definition.Machine {
+		desc := "Run a non-interactive bash command on the actor's machine. Persistent scratch directory is $ACTOR_DIR. Use `show <image>` to return PNG/JPEG/GIF/WebP images."
+		if hasProgrammaticTools(dep.Definition) {
+			var cmNames []string
+			for _, t := range dep.Definition.Tools {
+				if t.Codemode {
+					cmNames = append(cmNames, t.Name)
+				}
+			}
+			if len(cmNames) > 0 {
+				desc += " Programmatic agent tools available via `tools call <name> '<json>'`: " + strings.Join(cmNames, ", ") + "."
+			}
+			if dep.Definition.MCP {
+				desc += " Discover and call attached MCP tools via `tools servers`, `tools search <q>`, `tools describe <name>`, and `tools call <name> '<json>'`."
+			}
+		}
+		tools = append(tools, ToolSpec{
+			Name:        "bash",
+			Description: desc,
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"command": map[string]any{"type": "string"},
+					"cwd":     map[string]any{"type": "string"},
+					"wait":    map[string]any{"type": "integer"},
+					"timeout": map[string]any{"type": "integer"},
+				},
+				"required": []string{"command"},
+			},
+		})
+	} else if hasCodeMode(dep.Definition) {
 		tools = append(tools, ToolSpec{
 			Name:        "code",
 			Description: "Run isolated JavaScript with tools.*, store.get/set/delete/list, listServers(), and searchTools().",
@@ -1682,17 +1994,54 @@ func (h *Harness) enqueueParentMessage(ctx context.Context, actorID, text string
 
 // --- CodeHost & BundleHost bridges ---
 
+func (h *Harness) bundleHostFor(actor *ActorRecord) *actorBundleHost {
+	return &actorBundleHost{actors: h.actors, machines: h.machines, actor: actor}
+}
+
 type actorBundleHost struct {
-	actors  *ActorService
-	actorID string
+	actors   *ActorService
+	machines *MachineService
+	actor    *ActorRecord
 }
 
 func (h *actorBundleHost) Secret(ctx context.Context, name string) (string, bool, error) {
-	return h.actors.ResolveSecret(ctx, h.actorID, name)
+	return h.actors.ResolveSecret(ctx, h.actor.ID, name)
 }
 
-func (h *actorBundleHost) File(_ context.Context, _ protocol.MachineFileRequest) (*protocol.MachineFilePart, error) {
-	return nil, fmt.Errorf("%w: machine daemon not connected", ErrUnavailable)
+func (h *actorBundleHost) File(ctx context.Context, req protocol.MachineFileRequest) (*protocol.MachineFilePart, error) {
+	if h.machines == nil || h.actor == nil || h.actor.MachineID == nil || *h.actor.MachineID == "" {
+		return nil, fmt.Errorf("%w: machine daemon not connected", ErrUnavailable)
+	}
+	target := strings.TrimSpace(req.Path)
+	if target == "" {
+		return nil, fmt.Errorf("%w: path is required", ErrInvalidRequest)
+	}
+	if !strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "~") && h.actor.MachineCwd != nil && *h.actor.MachineCwd != "" {
+		target = path.Join(*h.actor.MachineCwd, target)
+	}
+	switch req.Op {
+	case "read":
+		data, total, err := h.machines.ReadFileInternal(ctx, *h.actor.MachineID, target, req.From, req.Size)
+		if err != nil {
+			return nil, err
+		}
+		return &protocol.MachineFilePart{
+			Size: total,
+			Data: base64.StdEncoding.EncodeToString(data),
+		}, nil
+	case "write":
+		raw, err := base64.StdEncoding.DecodeString(req.Data)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid base64 file payload", ErrInvalidRequest)
+		}
+		written, err := h.machines.WriteFileInternal(ctx, *h.actor.MachineID, target, req.From, raw)
+		if err != nil {
+			return nil, err
+		}
+		return &protocol.MachineFilePart{Size: written}, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported machine file op %q", ErrInvalidRequest, req.Op)
+	}
 }
 
 type actorCodeHost struct {
@@ -1877,6 +2226,10 @@ func hasCodeMode(def protocol.AgentDefinition) bool {
 	if def.Machine {
 		return false
 	}
+	return hasProgrammaticTools(def)
+}
+
+func hasProgrammaticTools(def protocol.AgentDefinition) bool {
 	if def.MCP {
 		return true
 	}

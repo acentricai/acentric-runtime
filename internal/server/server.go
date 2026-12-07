@@ -14,12 +14,14 @@ const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON 
 
 // Deps supplies core services to the HTTP server without coupling server to concrete adapters.
 type Deps struct {
-	Auth     *core.AuthService
-	Accounts *core.AccountService
-	Agents   *core.AgentService
-	Actors   *core.ActorService
-	Harness  *core.Harness
-	Settings *core.SettingsService
+	Auth      *core.AuthService
+	Accounts  *core.AccountService
+	Agents    *core.AgentService
+	Actors    *core.ActorService
+	Harness   *core.Harness
+	Settings  *core.SettingsService
+	Machines  *core.MachineService
+	MachineWS MachineConnector
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -126,6 +128,36 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /v1/settings/search", s.requireAuth(s.handlePutSearchSettings))
 	s.mux.HandleFunc("DELETE /v1/settings/search", s.requireAuth(s.handleDeleteSearchSettings))
 
+	// Machines, Daemon WebSocket & Sandboxes
+	s.mux.HandleFunc("GET /v1/sandbox-providers", s.requireAuth(s.handleListSandboxProviders))
+	s.mux.HandleFunc("GET /v1/sandbox-providers/{provider}", s.requireAuth(s.handleGetSandboxProvider))
+	s.mux.HandleFunc("GET /v1/sandbox-accounts", s.requireAuth(s.handleListSandboxAccounts))
+	s.mux.HandleFunc("POST /v1/sandbox-accounts", s.requireAuth(s.handleCreateSandboxAccount))
+	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}", s.requireAuth(s.handleGetSandboxAccount))
+	s.mux.HandleFunc("PATCH /v1/sandbox-accounts/{account}", s.requireAuth(s.handleUpdateSandboxAccount))
+	s.mux.HandleFunc("DELETE /v1/sandbox-accounts/{account}", s.requireAuth(s.handleDeleteSandboxAccount))
+	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}/templates", s.requireAuth(s.handleListSandboxTemplates))
+	s.mux.HandleFunc("POST /v1/sandbox-accounts/{account}/templates", s.requireAuth(s.handleCreateSandboxTemplate))
+	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}/templates/{template}", s.requireAuth(s.handleGetSandboxTemplate))
+	s.mux.HandleFunc("DELETE /v1/sandbox-accounts/{account}/templates/{template}", s.requireAuth(s.handleDeleteSandboxTemplate))
+	s.mux.HandleFunc("POST /v1/sandboxes", s.requireAuth(s.handleCreateSandbox))
+	s.mux.HandleFunc("POST /v1/machines", s.requireAuth(s.handleCreateMachine))
+	s.mux.HandleFunc("GET /v1/machines", s.requireAuth(s.handleListMachines))
+	s.mux.HandleFunc("GET /v1/machines/{machine}", s.requireAuth(s.handleGetMachine))
+	s.mux.HandleFunc("PATCH /v1/machines/{machine}", s.requireAuth(s.handleUpdateMachine))
+	s.mux.HandleFunc("DELETE /v1/machines/{machine}", s.requireAuth(s.handleDeleteMachine))
+	s.mux.HandleFunc("POST /v1/machines/{machine}/token", s.requireAuth(s.handleIssueMachineToken))
+	s.mux.HandleFunc("POST /v1/machines/{machine}/enrol", s.handleEnrolMachine)
+	s.mux.HandleFunc("GET /v1/machines/{machine}/connect", s.handleConnectMachine)
+	s.mux.HandleFunc("POST /v1/machines/{machine}/start", s.requireAuth(s.handleStartMachine))
+	s.mux.HandleFunc("POST /v1/machines/{machine}/stop", s.requireAuth(s.handleStopMachine))
+	s.mux.HandleFunc("POST /v1/machines/{machine}/commands", s.requireAuth(s.handleRunMachineCommand))
+	s.mux.HandleFunc("GET /v1/machines/{machine}/commands", s.requireAuth(s.handleListMachineCommands))
+	s.mux.HandleFunc("GET /v1/machines/{machine}/commands/{command}", s.requireAuth(s.handleGetMachineCommand))
+	s.mux.HandleFunc("POST /v1/machines/{machine}/commands/{command}/stop", s.requireAuth(s.handleStopMachineCommand))
+	s.mux.HandleFunc("GET /v1/machines/{machine}/files", s.requireAuth(s.handleReadMachineFile))
+	s.mux.HandleFunc("PUT /v1/machines/{machine}/files", s.requireAuth(s.handleWriteMachineFile))
+
 	s.mux.HandleFunc("/", s.handleNotFound)
 }
 
@@ -206,6 +238,14 @@ func writeCoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, protocol.ErrUnknownInput, err.Error(), nil)
 	case errors.Is(err, core.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidInput, err.Error(), nil)
+	case errors.Is(err, core.ErrMachineOffline):
+		writeError(w, http.StatusConflict, protocol.ErrMachineOffline, err.Error(), nil)
+	case errors.Is(err, core.ErrMachineRefused):
+		writeError(w, http.StatusForbidden, protocol.ErrMachineRefused, err.Error(), nil)
+	case errors.Is(err, core.ErrSandboxProviderError):
+		writeError(w, http.StatusBadGateway, protocol.ErrSandboxProviderError, err.Error(), nil)
+	case errors.Is(err, core.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, err.Error(), nil)
 	default:
 		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "internal server error", nil)
 	}
