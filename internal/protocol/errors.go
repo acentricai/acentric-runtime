@@ -1,0 +1,32 @@
+package protocol
+
+// ErrorCode identifies a stable machine-readable API error condition.
+type ErrorCode string
+
+const (
+	ErrInvalidRequest ErrorCode = "invalid_request"
+	ErrUnauthorized   ErrorCode = "unauthorized"
+	ErrForbidden      ErrorCode = "forbidden"
+	ErrNotFound       ErrorCode = "not_found"
+	ErrConflict       ErrorCode = "conflict"
+	ErrInternal       ErrorCode = "internal_error"
+)
+
+// ErrorBody is the inner payload of all /v1 JSON error responses.
+type ErrorBody struct {
+	Code    ErrorCode      `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
+}
+
+// ErrorEnvelope is the canonical /v1 HTTP error response shape.
+type ErrorEnvelope struct {
+	Error ErrorBody `json:"error"`
+}
+
+// HealthResponse is returned by GET /v1/health.
+type HealthResponse struct {
+	OK      bool   `json:"ok"`
+	Version string `json:"version"`
+	Channel string `json:"channel"`
+}

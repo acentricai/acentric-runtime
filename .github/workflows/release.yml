@@ -1,0 +1,76 @@
+name: Release (Nightly & Prod)
+
+on:
+  schedule:
+    # Nightly build at 02:00 UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        type: choice
+        default: nightly
+        options:
+          - nightly
+          - prod
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Flip to [self-hosted, acentric] when migrating to dedicated warm runners.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify before release
+        run: go run ./tools/ci integrate
+
+      - name: Build release artifacts
+        id: build
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            CHANNEL="prod"
+            VERSION="${GITHUB_REF_NAME}"
+            TAG="${GITHUB_REF_NAME}"
+            PRERELEASE="false"
+          else
+            CHANNEL="${{ inputs.channel || 'nightly' }}"
+            SHORT_SHA="${GITHUB_SHA::7}"
+            VERSION="nightly-$(date -u +%Y%m%d)-${SHORT_SHA}"
+            TAG="nightly"
+            PRERELEASE="true"
+          fi
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          go run ./tools/ci release --channel="${CHANNEL}" --version="${VERSION}" --out=dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ steps.build.outputs.tag }}" == "nightly" ]]; then
+            gh release delete nightly --yes 2>/dev/null || true
+            git tag -f nightly "${GITHUB_SHA}"
+            git push -f origin nightly
+            gh release create nightly dist/* \
+              --title "Nightly (${{ steps.build.outputs.version }})" \
+              --notes "Automated nightly build from \`${GITHUB_SHA}\`." \
+              --prerelease
+          else
+            gh release create "${{ steps.build.outputs.tag }}" dist/* \
+              --title "${{ steps.build.outputs.tag }}" \
+              --generate-notes
+          fi

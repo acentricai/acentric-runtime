@@ -1,0 +1,21 @@
+name: Merge Queue Integration
+
+on:
+  merge_group:
+  push:
+    branches: [main]
+
+jobs:
+  integrate:
+    # Flip to [self-hosted, acentric] when migrating to dedicated warm runners.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Integration Gate
+        run: go run ./tools/ci integrate

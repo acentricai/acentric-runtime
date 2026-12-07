@@ -1,0 +1,26 @@
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# Coverage & profiling
+*.cover
+coverage.out
+*.prof
+
+# Local runtime state
+/.acentric/
+*.db
+*.db-wal
+*.db-shm
+
+# Editor & OS
+.DS_Store
+.idea/
+.vscode/
+
+# TypeScript SDK outputs (when added)
+node_modules/
+sdk/**/dist/

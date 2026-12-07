@@ -1,0 +1,28 @@
+name: PR Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-gate:
+    # Flip to [self-hosted, acentric] when migrating to dedicated warm runners.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run PR Gate
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: go run ./tools/ci pr-gate --base="origin/${{ github.base_ref }}"
