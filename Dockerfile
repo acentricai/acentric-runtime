@@ -51,7 +51,9 @@ RUN set -eu; \
 FROM node:22-bookworm-slim
 # ca-certificates: what workerd and the server check the sites they call against.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
-RUN useradd -m -u 10001 acentric && mkdir -p /var/lib/acentric && chown acentric:acentric /var/lib/acentric
+# /backups is where the recipes put the server's own backups, on a volume apart from the data's:
+# it is the server's user's, as a volume made on it is too.
+RUN useradd -m -u 10001 acentric && mkdir -p /var/lib/acentric /backups && chown acentric:acentric /var/lib/acentric /backups
 COPY --from=workerd /workerd/workerd /usr/local/bin/workerd
 COPY --from=builder /out/acentric-server /usr/local/bin/acentric-server
 COPY --from=builder /out/downloads /usr/local/share/acentric/downloads

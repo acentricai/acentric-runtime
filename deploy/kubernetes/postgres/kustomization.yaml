@@ -1,7 +1,17 @@
+# The server on a Postgres database of yours, its blobs on a volume (README.md). Its own backups
+# are off: the database is backed up with Postgres' tools, and the volume with the cluster's.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: acentric
 resources:
-  - ../base/namespace.yaml
-  - ../base/service.yaml
+  - namespace.yaml
+  - service.yaml
+  - blobs.yaml
   - deployment.yaml
+images:
+  - name: ghcr.io/acentricai/acentric-runtime
+    newTag: 0.0.1
+configMapGenerator:
+  - name: acentric-settings
+    literals:
+      - ACENTRIC_PUBLIC_URL=https://engine.example.com

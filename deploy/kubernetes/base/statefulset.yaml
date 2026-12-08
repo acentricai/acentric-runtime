@@ -1,3 +1,6 @@
+# One server, and never two: everything it keeps is one SQLite database and the files beside
+# it, on one volume that one pod writes. A StatefulSet of one replica stops the pod it has before
+# it starts the next, so an upgrade never has two servers on that volume. Never scale it up.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -8,6 +11,7 @@ metadata:
 spec:
   serviceName: acentric-server
   replicas: 1
+  podManagementPolicy: OrderedReady
   selector:
     matchLabels:
       app.kubernetes.io/name: acentric-server
@@ -15,6 +19,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: acentric-server
+      # Its metrics, for a Prometheus that finds pods by these: on a port of their own, which
+      # no Service has.
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9090"
@@ -22,14 +28,22 @@ spec:
     spec:
       # No ACENTRIC_* variables of Services in the namespace in the server's environment.
       enableServiceLinks: false
+      # A turn that is going on is written down before the server stops.
+      terminationGracePeriodSeconds: 60
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
         runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: acentric-server
-          image: ghcr.io/acentricai/acentric-runtime:latest
+          image: ghcr.io/acentricai/acentric-runtime:0.0.1
           args: ["serve"]
+          envFrom:
+            - configMapRef:
+                name: acentric-settings
           env:
             # Where it listens: every address of the pod, on the port the Service reaches.
             - name: ACENTRIC_HOST
@@ -48,8 +62,10 @@ spec:
               containerPort: 4000
             - name: metrics
               containerPort: 9090
-          # /health/live answers while the process is there; /health once the server takes
-          # requests, and says it is stopping for three seconds before it takes no more.
+          # /health/live answers while a new version backs up and changes the database, which
+          # takes a while on a large one: the pod is not restarted in the middle of it. /health
+          # answers once the server takes requests, and says it is stopping for three seconds
+          # before it takes no more.
           startupProbe:
             httpGet: { path: /health/live, port: http }
             periodSeconds: 2
@@ -63,13 +79,19 @@ spec:
             failureThreshold: 3
           resources:
             requests:
-              cpu: 250m
-              memory: 256Mi
-            limits:
+              cpu: 500m
               memory: 1Gi
+            limits:
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: data
               mountPath: /var/lib/acentric
+            - name: backups
+              mountPath: /backups
             - name: keys
               mountPath: /run/secrets/acentric
               readOnly: true
@@ -80,7 +102,11 @@ spec:
         - name: keys
           secret:
             secretName: acentric-keys
+            # Readable by the server's group, fsGroup's, and no one else's.
+            defaultMode: 0440
   volumeClaimTemplates:
+    # A block volume, which one node mounts: never a network file system, which SQLite is not
+    # safe on. The cluster's default storage class without a name.
     - metadata:
         name: data
       spec:
@@ -88,3 +114,13 @@ spec:
         resources:
           requests:
             storage: 20Gi
+    # The server's own backups: a volume apart from the data's, so that it is not lost with it.
+    # A storage class of another kind, or a snapshot of it elsewhere, is what survives the
+    # cluster's storage.
+    - metadata:
+        name: backups
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 40Gi

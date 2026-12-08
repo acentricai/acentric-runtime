@@ -27,14 +27,19 @@ spec:
     spec:
       # No ACENTRIC_* variables of Services in the namespace in the server's environment.
       enableServiceLinks: false
+      # A turn that is going on is written down before the server stops.
+      terminationGracePeriodSeconds: 60
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
         runAsUser: 10001
       containers:
         - name: acentric-server
-          image: ghcr.io/acentricai/acentric-runtime:latest
+          image: ghcr.io/acentricai/acentric-runtime:0.0.1
           args: ["serve"]
+          envFrom:
+            - configMapRef:
+                name: acentric-settings
           env:
             # Where it listens: every address of the pod, on the port the Service reaches.
             - name: ACENTRIC_HOST

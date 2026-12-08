@@ -1,9 +1,16 @@
-# Copy to /etc/caddy/Caddyfile and replace acentric.example.com with your domain.
-acentric.example.com {
+# Caddy in front of the server, on the same machine: copy to /etc/caddy/Caddyfile, with the name
+# people use in place of engine.example.com. Caddy gets its certificate from Let's Encrypt and
+# renews it, which needs ports 80 and 443 of this machine reachable from the internet.
+engine.example.com {
 	encode zstd gzip
 
-	# Proxy HTTP API, SSE event streams, and machine WebSockets
 	reverse_proxy 127.0.0.1:4000 {
+		# An actor's events stream as they come: nothing is held back to be sent together.
+		# Daemons' WebSockets pass as they are, and stay open.
 		flush_interval -1
+		# While the server restarts, as for a new version, a request waits for it, a while,
+		# rather than failing.
+		lb_try_duration 60s
+		lb_try_interval 250ms
 	}
 }

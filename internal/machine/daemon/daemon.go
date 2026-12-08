@@ -154,7 +154,7 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		opts.StateDir = DefaultStateDir()
 	}
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+		opts.HTTPClient = engineClient(30 * time.Second)
 	}
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = DefaultPingInterval
@@ -367,7 +367,7 @@ func readIdentity(stateDir string) (Identity, ed25519.PrivateKey, bool) {
 // as in stateDir: from then on the daemon only connects.
 func Enrol(ctx context.Context, stateDir string, prov Provision, client *http.Client) error {
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = engineClient(30 * time.Second)
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
