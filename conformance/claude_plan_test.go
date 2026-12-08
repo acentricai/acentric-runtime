@@ -98,7 +98,7 @@ func startClaude(t *testing.T, s claudeSetup) *claudeEnv {
 	}
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "cl", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// claude",
+		Agent: "cl", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// claude",
 	}, "", nil)
 	env.account = env.signIn(t)
 	return env

@@ -50,7 +50,7 @@ func backedUpRuntime(t *testing.T, key []byte, b harness.BackupOptions) (*harnes
 	}
 	rt.RegisterScriptedBundle("// backed-up-v1", def, nil, nil, nil)
 	if r := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "backed-up", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// backed-up-v1",
+		Agent: "backed-up", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// backed-up-v1",
 	}, "", nil); r.StatusCode >= 300 {
 		t.Fatalf("deploy: %d", r.StatusCode)
 	}

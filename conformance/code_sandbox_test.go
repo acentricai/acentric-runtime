@@ -32,7 +32,7 @@ func codeAgentDef() protocol.AgentDefinition {
 func deployCodeAgent(t *testing.T, rt *harness.Runtime) string {
 	t.Helper()
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "script-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// script-agent",
+		Agent: "script-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// script-agent",
 	}, "", nil)
 	return deployCodeAgentActor(t, rt, "")
 }

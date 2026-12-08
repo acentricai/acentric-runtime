@@ -237,7 +237,7 @@ func TestServerWithoutASecretKeyKeepsNoSecrets(t *testing.T) {
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 	rt.RegisterFakeBundle("// support", sampleSupportDefinition(), nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "support", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// support",
+		Agent: "support", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// support",
 	}, "", nil)
 	var env protocol.ErrorEnvelope
 	resp := rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/agents/support/secrets/SHOP_KEY", protocol.SetSecretRequest{Value: "v"}, "", &env)

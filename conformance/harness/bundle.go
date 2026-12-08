@@ -193,14 +193,6 @@ func findWorkerdBinary() string {
 	if p, err := exec.LookPath("workerd"); err == nil {
 		return p
 	}
-	// Check sibling legacy workspace native workerd binary during local development.
-	home, _ := os.UserHomeDir()
-	candidates, _ := filepath.Glob(filepath.Join(home, "Desktop", "acentric", "acentric", "node_modules", ".pnpm", "@cloudflare+workerd-*", "node_modules", "@cloudflare", "workerd-*", "bin", "workerd"))
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
-		}
-	}
 	return ""
 }
 
