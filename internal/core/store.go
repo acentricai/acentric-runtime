@@ -250,6 +250,7 @@ type MachineRecord struct {
 	ID             string
 	Name           string
 	Kind           protocol.MachineKind
+	Agents         protocol.MachineAgents
 	Enrolled       bool
 	PublicKey      []byte // Raw 32-byte Ed25519 public key once enrolled
 	EnrolTokenHash string
@@ -466,6 +467,9 @@ type Store interface {
 	CreateMachine(ctx context.Context, m MachineRecord) error
 	GetMachine(ctx context.Context, idOrName string) (*MachineRecord, error)
 	ListMachines(ctx context.Context, name, kind, accountID string) ([]MachineRecord, error)
+	// MachinesOfActors are the machines the actors of the agents that are not archived, or the
+	// actors, work on.
+	MachinesOfActors(ctx context.Context, agentIDs, actorIDs []string) ([]string, error)
 	UpdateMachine(ctx context.Context, m MachineRecord) error
 	DeleteMachine(ctx context.Context, id string) error
 

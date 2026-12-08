@@ -43,7 +43,7 @@ func TestClientSDKCoreTypedHandleSSEAndBinaries(t *testing.T) {
 
 	// Connect a loopback daemon so machines.files.write/read work end-to-end via @acentric/client.
 	var mach protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "sdk-box"}, "", &mach)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "sdk-box", Agents: protocol.AllAgents()}, "", &mach)
 	rt.StartLoopbackDaemon(t, mach.Machine.ID, mach.Token)
 
 	// Pre-enqueue one reply for the actor turn triggered from Node.
@@ -281,7 +281,7 @@ func TestCLIFullResourceActorSSEAndOpsWorkflow(t *testing.T) {
 		t.Fatalf("accounts list missing cli-fake")
 	}
 
-	out = mustCLI("machines", "add", "cli-box", "--json")
+	out = mustCLI("machines", "add", "cli-box", "--all-agents", "--json")
 	var machTok protocol.MachineTokenResponse
 	_ = json.Unmarshal([]byte(out), &machTok)
 	rt.StartLoopbackDaemon(t, machTok.Machine.ID, machTok.Token)

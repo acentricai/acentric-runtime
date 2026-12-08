@@ -135,10 +135,14 @@ func (a *app) cmdMachines(args []string) error {
 	switch sub {
 	case "add":
 		if len(fs.pos) < 1 {
-			return errors.New("usage: acentric machines add <name>")
+			return errors.New("usage: acentric machines add <name> --agent <agent>... | --all-agents")
+		}
+		agents, err := agentsFlags(fs, true)
+		if err != nil {
+			return err
 		}
 		var res protocol.MachineTokenResponse
-		if err := a.doJSON(http.MethodPost, "/v1/machines", nil, protocol.CreateMachineRequest{Name: fs.pos[0]}, &res); err != nil {
+		if err := a.doJSON(http.MethodPost, "/v1/machines", nil, protocol.CreateMachineRequest{Name: fs.pos[0], Agents: agents}, &res); err != nil {
 			return err
 		}
 		if a.jsonOut {
@@ -147,7 +151,11 @@ func (a *app) cmdMachines(args []string) error {
 		// What is run on the computer that is to be the machine: install the machine program,
 		// enrol it with its token, and connect it, in the background ([MACH-020]).
 		minutes := max(0, (res.ExpiresAt-time.Now().UnixMilli()+30_000)/60_000)
-		_, _ = fmt.Fprintf(a.stdout, "Created machine %s (%s).\n\nOn the computer it is, run:\n\n", res.Machine.Name, res.Machine.ID)
+		forWhom := "every agent"
+		if !agents.All {
+			forWhom = strings.Join(fs.getAll("agent"), ", ")
+		}
+		_, _ = fmt.Fprintf(a.stdout, "Added the machine %s (%s), for %s.\n\nOn the computer it is, run:\n\n", res.Machine.Name, res.Machine.ID, forWhom)
 		_, _ = fmt.Fprintf(a.stdout, "  curl -fsSL %s/install.sh | sh\n", a.server)
 		_, _ = fmt.Fprintf(a.stdout, "  acentric-machine enrol --server %s --id %s --token %s\n", a.server, res.Machine.ID, res.Token)
 		_, _ = fmt.Fprintf(a.stdout, "  acentric-machine connect\n\n")
@@ -157,6 +165,12 @@ func (a *app) cmdMachines(args []string) error {
 		q := url.Values{}
 		if k := fs.get("kind"); k != "" {
 			q.Set("kind", k)
+		}
+		if agents := fs.getAll("agent"); len(agents) > 0 {
+			q.Set("agent", strings.Join(agents, ","))
+		}
+		if actors := fs.getAll("actor"); len(actors) > 0 {
+			q.Set("actor", strings.Join(actors, ","))
 		}
 		if n := fs.get("name"); n != "" {
 			q.Set("name", n)
@@ -355,8 +369,17 @@ func (a *app) cmdSandboxes(args []string) error {
 			req.IdleTimeoutSeconds, _ = strconv.Atoi(v)
 		}
 		if v := fs.get("wait"); v != "" {
-			req.Wait, _ = strconv.Atoi(v)
+			wait, err := strconv.Atoi(v)
+			if err != nil {
+				return errors.New("--wait is a number of seconds")
+			}
+			req.Wait = &wait
 		}
+		agents, err := agentsFlags(fs, false)
+		if err != nil {
+			return err
+		}
+		req.Agents = agents
 		var res protocol.Machine
 		if err := a.doJSON(http.MethodPost, "/v1/sandboxes", nil, req, &res); err != nil {
 			return err
@@ -513,4 +536,22 @@ func (a *app) cmdSandboxTemplates(args []string) error {
 	default:
 		return fmt.Errorf("unknown sandboxes templates subcommand %q", sub)
 	}
+}
+
+// agentsFlags is the agents a machine is for, from `--agent <agent>`, once for each, or
+// `--all-agents`: nil when neither is given and they are not needed.
+func agentsFlags(fs *parsedFlags, needed bool) (*protocol.MachineAgents, error) {
+	named := fs.getAll("agent")
+	all := fs.has("all-agents")
+	switch {
+	case all && len(named) > 0:
+		return nil, errors.New("say which agents the machine is for: `--agent <agent>`, once for each, or `--all-agents`, not both")
+	case all:
+		return protocol.AllAgents(), nil
+	case len(named) > 0:
+		return &protocol.MachineAgents{IDs: named}, nil
+	case needed:
+		return nil, errors.New("say which agents the machine is for: `--agent <agent>`, once for each, or `--all-agents`")
+	}
+	return nil, nil
 }

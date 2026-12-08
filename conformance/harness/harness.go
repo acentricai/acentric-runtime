@@ -417,7 +417,6 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	// Builds under way are stopped before the servers they use go.
 	t.Cleanup(machineSvc.Close)
 
-	machineSvc.SetServerURL(ts.URL)
 	rt.BaseURL = ts.URL
 	rt.MetricsURL = metricsTS.URL
 	rt.SetupToken = setupToken

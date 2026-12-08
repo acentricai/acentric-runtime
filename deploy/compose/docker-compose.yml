@@ -22,7 +22,7 @@ services:
       - --addr=:8080
       - --data-dir=/var/lib/acentric
       - --downloads-dir=/usr/local/share/acentric/downloads
-      - --public-url=${ACENTRIC_PUBLIC_URL:-http://127.0.0.1:8080}
+      - --public-url=${ACENTRIC_PUBLIC_URL:-}
 
   caddy:
     image: caddy:2-alpine

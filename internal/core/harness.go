@@ -1142,6 +1142,10 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 	switch m := bytes.TrimSpace(spawned.Machine); {
 	case len(m) == 0:
 		if def.Machine && parent.MachineID != nil {
+			// Whoever creates it: the machine says for which agents it is.
+			if _, err := h.actors.resolveMachine(ctx, *parent.MachineID, childAgent.ID); err != nil {
+				return failed("%s could not be created: %v", kind, err)
+			}
 			machineID, machineCwd = cloneStrPtr(parent.MachineID), cloneStrPtr(parent.MachineCwd)
 			if childEnv, err = h.store.ListActorEnv(ctx, parent.ID); err != nil {
 				return failed("%s could not be created: %v", kind, err)
@@ -1160,7 +1164,7 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 		if mid == "" || (!strings.HasPrefix(cwd, "/") && !strings.HasPrefix(cwd, "~")) {
 			return failed("%s could not be created: machine.id and absolute/home machine.cwd are required", kind)
 		}
-		if mid, err = h.actors.resolveMachine(ctx, mid); err != nil {
+		if mid, err = h.actors.resolveMachine(ctx, mid, childAgent.ID); err != nil {
 			return failed("%s could not be created: %v", kind, err)
 		}
 		machineID, machineCwd = &mid, &cwd

@@ -1,6 +1,10 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
 
 // MachineKind distinguishes user-hosted connected machines from engine-managed sandboxes.
 type MachineKind string
@@ -128,6 +132,57 @@ type CreateSandboxTemplateRequest struct {
 	Image  string `json:"image,omitempty"`
 }
 
+// MachineAgents are the agents whose actors may work on a machine ([MACH-021]): every agent
+// (`"*"` in JSON), or these, by ID, which may be none.
+type MachineAgents struct {
+	All bool
+	IDs []string
+}
+
+// AllAgents is every agent: `"*"`.
+func AllAgents() *MachineAgents { return &MachineAgents{All: true} }
+
+// Allows says whether an actor of the agent may work on the machine.
+func (a MachineAgents) Allows(agentID string) bool {
+	if a.All {
+		return true
+	}
+	for _, id := range a.IDs {
+		if id == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a MachineAgents) MarshalJSON() ([]byte, error) {
+	if a.All {
+		return []byte(`"*"`), nil
+	}
+	ids := a.IDs
+	if ids == nil {
+		ids = []string{}
+	}
+	return json.Marshal(ids)
+}
+
+func (a *MachineAgents) UnmarshalJSON(raw []byte) error {
+	var all string
+	if err := json.Unmarshal(raw, &all); err == nil {
+		if all != "*" {
+			return fmt.Errorf(`agents is "*" or a list of agent IDs, not %q`, all)
+		}
+		*a = MachineAgents{All: true}
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		return errors.New(`agents is "*" or a list of agent IDs`)
+	}
+	*a = MachineAgents{IDs: ids}
+	return nil
+}
+
 // SandboxSizeSpec specifies compute size when provisioning a sandbox.
 type SandboxSizeSpec struct {
 	Preset   string `json:"preset,omitempty"`
@@ -149,9 +204,11 @@ type SandboxDetails struct {
 
 // Machine is the unified runtime view for both connected hosts and sandboxes.
 type Machine struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Kind       MachineKind     `json:"kind"`
+	ID   string      `json:"id"`
+	Name string      `json:"name"`
+	Kind MachineKind `json:"kind"`
+	// Agents are the agents whose actors may work on it. It is for none until it is said which.
+	Agents     MachineAgents   `json:"agents"`
 	Enrolled   bool            `json:"enrolled"`
 	Online     bool            `json:"online"`
 	OS         *string         `json:"os"`
@@ -174,6 +231,8 @@ type MachineListResponse struct {
 // CreateMachineRequest is the body of POST /v1/machines.
 type CreateMachineRequest struct {
 	Name string `json:"name"`
+	// Agents are the agents whose actors may work on it: none without it.
+	Agents *MachineAgents `json:"agents,omitempty"`
 }
 
 // MachineTokenResponse is returned by POST /v1/machines and POST /v1/machines/{machine}/token.
@@ -185,8 +244,10 @@ type MachineTokenResponse struct {
 
 // UpdateMachineRequest is the body of PATCH /v1/machines/{machine}.
 type UpdateMachineRequest struct {
-	Name               *string `json:"name,omitempty"`
-	IdleTimeoutSeconds *int    `json:"idleTimeoutSeconds,omitempty"`
+	Name *string `json:"name,omitempty"`
+	// Agents are the agents it is for from now on. Actors that are on it stay.
+	Agents             *MachineAgents `json:"agents,omitempty"`
+	IdleTimeoutSeconds *int           `json:"idleTimeoutSeconds,omitempty"`
 }
 
 // EnrolMachineRequest is the body of POST /v1/machines/{machine}/enrol.
@@ -202,13 +263,27 @@ type EnrolMachineResponse struct {
 
 // CreateSandboxRequest is the body of POST /v1/sandboxes.
 type CreateSandboxRequest struct {
-	Account            string          `json:"account"`
-	Name               string          `json:"name,omitempty"`
-	Template           string          `json:"template,omitempty"`
-	Size               SandboxSizeSpec `json:"size"`
-	IdleTimeoutSeconds int             `json:"idleTimeoutSeconds,omitempty"`
-	Wait               int             `json:"wait,omitempty"`
+	Account  string          `json:"account"`
+	Name     string          `json:"name,omitempty"`
+	Template string          `json:"template,omitempty"`
+	Size     SandboxSizeSpec `json:"size"`
+	// Agents are the agents whose actors may work on it: none without it.
+	Agents *MachineAgents `json:"agents,omitempty"`
+	// IdleTimeoutSeconds is how long it may be idle before it sleeps: SandboxIdleDefault without it.
+	IdleTimeoutSeconds int `json:"idleTimeoutSeconds,omitempty"`
+	// Wait is the seconds the call waits for its daemon to connect: SandboxWaitDefault without it,
+	// at most SandboxWaitMax. It answers when they run out.
+	Wait *int `json:"wait,omitempty"`
 }
+
+// A sandbox's idle time, and how long its create waits, in seconds ([MACH-011]).
+const (
+	SandboxIdleDefault = 3600
+	SandboxIdleMin     = 60
+	SandboxIdleMax     = 2_592_000
+	SandboxWaitDefault = 60
+	SandboxWaitMax     = 120
+)
 
 // StartSandboxRequest is the body of POST /v1/machines/{machine}/start.
 type StartSandboxRequest struct {

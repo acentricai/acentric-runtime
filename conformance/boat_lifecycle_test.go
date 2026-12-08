@@ -389,7 +389,8 @@ func TestBoatSandboxBootsSleepsAndWakesWithItsDaemon(t *testing.T) {
 	// Made from the account's base, as no template was chosen; it is up once its daemon is.
 	var m protocol.Machine
 	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Account: acc.ID, Name: "dev", IdleTimeoutSeconds: 600, Wait: 20,
+		Agents:  protocol.AllAgents(),
+		Account: acc.ID, Name: "dev", IdleTimeoutSeconds: 600, Wait: seconds(20),
 	}, "", &m)
 	if resp.StatusCode != http.StatusCreated || m.Sandbox == nil || m.Sandbox.ProviderSandboxID == nil {
 		t.Fatalf("create Boat sandbox: %d %+v", resp.StatusCode, m)
@@ -541,6 +542,7 @@ func TestBoatTemplateBuildsInTheBackgroundAndStopsWhenDeleted(t *testing.T) {
 	}
 	var errEnv protocol.ErrorEnvelope
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:  protocol.AllAgents(),
 		Account: acc.ID, Name: "from-slow", Template: "slow",
 	}, "", &errEnv)
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(errEnv.Error.Message, "still being built") {
@@ -589,6 +591,7 @@ func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) 
 
 	var errEnv protocol.ErrorEnvelope
 	resp := rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:  protocol.AllAgents(),
 		Account: acc.ID, Name: "early",
 	}, "", &errEnv)
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(errEnv.Error.Message, "being built") {
@@ -641,6 +644,7 @@ func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) 
 
 	// A sandbox asked for now has its base built again, and is made once it is ready.
 	resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:  protocol.AllAgents(),
 		Account: acc.ID, Name: "later",
 	}, "", &errEnv)
 	if resp.StatusCode != http.StatusConflict {
@@ -651,6 +655,7 @@ func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) 
 	}
 	var m protocol.Machine
 	resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:  protocol.AllAgents(),
 		Account: acc.ID, Name: "later",
 	}, "", &m)
 	if resp.StatusCode != http.StatusCreated {
@@ -676,6 +681,7 @@ func TestBoatSandboxRemovedWhileBeingMadeIsDeletedAtBoat(t *testing.T) {
 	created := make(chan int, 1)
 	go func() {
 		resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+			Agents:  protocol.AllAgents(),
 			Account: acc.ID, Name: "racy",
 		}, "", nil)
 		created <- resp.StatusCode
@@ -803,7 +809,8 @@ func TestEngineIdleSandboxIsNotStoppedWhileACommandRuns(t *testing.T) {
 	rt.WaitSandboxTemplate(t, "idle-acct", "base")
 	var m protocol.Machine
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Account: "idle-acct", Name: "busy", IdleTimeoutSeconds: 600, Wait: 10,
+		Agents:  protocol.AllAgents(),
+		Account: "idle-acct", Name: "busy", IdleTimeoutSeconds: 600, Wait: seconds(10),
 	}, "", &m)
 	if resp.StatusCode != http.StatusCreated || !m.Online {
 		t.Fatalf("create sandbox: %d %+v", resp.StatusCode, m)

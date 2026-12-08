@@ -40,6 +40,7 @@ export const ROUTES = Object.freeze({
   'sandboxAccounts.get': { method: 'GET', path: '/v1/sandbox-accounts/{account}' },
   'sandboxAccounts.update': { method: 'PATCH', path: '/v1/sandbox-accounts/{account}' },
   'sandboxAccounts.delete': { method: 'DELETE', path: '/v1/sandbox-accounts/{account}' },
+  'sandboxAccounts.sandboxes': { method: 'GET', path: '/v1/sandbox-accounts/{account}/sandboxes' },
   'sandboxTemplates.list': { method: 'GET', path: '/v1/sandbox-accounts/{account}/templates' },
   'sandboxTemplates.create': { method: 'POST', path: '/v1/sandbox-accounts/{account}/templates' },
   'sandboxTemplates.get': { method: 'GET', path: '/v1/sandbox-accounts/{account}/templates/{template}' },
@@ -408,6 +409,7 @@ export function createClient({ baseUrl, token, fetch: customFetch } = {}) {
       get: (account, opts) => requestJSON('GET', `/v1/sandbox-accounts/${enc(account)}`, opts),
       update: (account, body, opts) => requestJSON('PATCH', `/v1/sandbox-accounts/${enc(account)}`, { body, ...opts }),
       delete: (account, opts) => requestJSON('DELETE', `/v1/sandbox-accounts/${enc(account)}`, opts),
+      sandboxes: (account, opts) => requestJSON('GET', `/v1/sandbox-accounts/${enc(account)}/sandboxes`, opts),
       templates: {
         list: (account, opts) => requestJSON('GET', `/v1/sandbox-accounts/${enc(account)}/templates`, opts),
         create: (account, body, opts) => requestJSON('POST', `/v1/sandbox-accounts/${enc(account)}/templates`, { body, ...opts }),

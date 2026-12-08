@@ -325,7 +325,7 @@ func TestMultiKeySealerAndAtomicReseal(t *testing.T) {
 	rt1.DoJSON(t, rt1.Client, http.MethodPut, "/v1/agents/rs/secrets/AGENT_SEC", protocol.SetSecretRequest{Value: "agent-secret-val"}, "", nil)
 
 	var mch protocol.MachineTokenResponse
-	rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "rs-box"}, "", &mch)
+	rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "rs-box", Agents: protocol.AllAgents()}, "", &mch)
 	var actorRes protocol.CreateActorResponse
 	rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/agents/rs/actors", protocol.CreateActorRequest{
 		Model:   protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},

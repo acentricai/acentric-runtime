@@ -185,6 +185,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}", s.requireAuth(s.handleGetSandboxAccount))
 	s.mux.HandleFunc("PATCH /v1/sandbox-accounts/{account}", s.requireAuth(s.handleUpdateSandboxAccount))
 	s.mux.HandleFunc("DELETE /v1/sandbox-accounts/{account}", s.requireAuth(s.handleDeleteSandboxAccount))
+	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}/sandboxes", s.requireAuth(s.handleListAccountSandboxes))
 	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}/templates", s.requireAuth(s.handleListSandboxTemplates))
 	s.mux.HandleFunc("POST /v1/sandbox-accounts/{account}/templates", s.requireAuth(s.handleCreateSandboxTemplate))
 	s.mux.HandleFunc("GET /v1/sandbox-accounts/{account}/templates/{template}", s.requireAuth(s.handleGetSandboxTemplate))

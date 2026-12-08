@@ -154,7 +154,7 @@ func runServe(logger *slog.Logger, args []string) {
 	addr := fs.String("addr", ":8080", "HTTP listen address")
 	metricsAddr := fs.String("metrics-addr", os.Getenv("ACENTRIC_METRICS_ADDR"), "Optional internal Prometheus /metrics listen address (e.g. 127.0.0.1:9090)")
 	dataDir := fs.String("data-dir", ".acentric", "Directory for SQLite database and master key")
-	publicURL := fs.String("public-url", "http://127.0.0.1:8080", "Public server URL used for sandbox provisioning")
+	publicURL := fs.String("public-url", "", "Where people and machines reach this server: without it, where each request came to")
 	downloadsDir := fs.String("downloads-dir", "", "Optional directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
 	releaseFeedURL := fs.String("release-feed", "", "Optional JSON release feed URL for /v1/updates")
 	updaterDir := fs.String("updater-dir", os.Getenv("ACENTRIC_UPDATER_DIR"), "Optional shared updater sidecar directory")
@@ -350,15 +350,10 @@ func runServe(logger *slog.Logger, args []string) {
 	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
 		BaseURL: *boatURL,
 	}))
-	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, *publicURL, nil)
-	// The public address when it was given: without it, the install script says the address each
-	// request came to.
-	givenPublicURL := ""
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "public-url" {
-			givenPublicURL = *publicURL
-		}
-	})
+	// The public address when it was given: without it, a sandbox's daemon and the install script
+	// are given the address each request came to.
+	givenPublicURL := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
+	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, givenPublicURL, nil)
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
