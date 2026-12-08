@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -113,41 +115,92 @@ func (s *Server) handleListAuditEvents(w http.ResponseWriter, r *http.Request, p
 	writeJSON(w, http.StatusOK, res)
 }
 
-// --- Backups ---
+// --- Backups ([SRV-019], [SRV-020]) ---
+
+// Backups is the server's own backups.
+type Backups interface {
+	// List is where they stand: nil while they are off.
+	List(ctx context.Context) (*protocol.Backups, error)
+	// Take takes one now, by by: nil while they are off.
+	Take(ctx context.Context, by protocol.Principal) (*protocol.Backup, error)
+	Settings() protocol.BackupSettings
+	Configure(ctx context.Context, req protocol.SetBackupSettingsRequest, by protocol.Principal) (protocol.BackupSettings, error)
+}
+
+// noBackups is what a server that takes none answers with.
+func (s *Server) noBackups(w http.ResponseWriter) {
+	message := "This server takes no backups of its own: they are off, in its settings or as set through the API"
+	if s.deps.Backups == nil {
+		message = "This server keeps its database in Postgres, which is backed up with Postgres's own tools: it takes no backups of its own"
+	}
+	writeError(w, http.StatusServiceUnavailable, protocol.ErrUnavailable, message, nil)
+}
+
+// backupsFor is the server's backups, for one who may manage them: false, answered, otherwise.
+func (s *Server) backupsFor(w http.ResponseWriter, p protocol.Principal) (Backups, bool) {
+	if !p.CanEngine(protocol.PermOpsManage) {
+		writeError(w, http.StatusForbidden, protocol.ErrForbidden, "backups need the ops:manage permission", nil)
+		return nil, false
+	}
+	if s.deps.Backups == nil {
+		s.noBackups(w)
+		return nil, false
+	}
+	return s.deps.Backups, true
+}
 
 func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
-	res, err := s.deps.Ops.ListBackups(r.Context(), p)
+	b, ok := s.backupsFor(w, p)
+	if !ok {
+		return
+	}
+	res, err := b.List(r.Context())
 	if err != nil {
 		writeCoreError(w, err)
+		return
+	}
+	if res == nil {
+		s.noBackups(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
-	res, err := s.deps.Ops.TriggerBackup(r.Context(), p)
+	b, ok := s.backupsFor(w, p)
+	if !ok {
+		return
+	}
+	res, err := b.Take(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, err)
+		writeCoreError(w, fmt.Errorf("%w: the backup failed: %v", core.ErrUnavailable, err))
+		return
+	}
+	if res == nil {
+		s.noBackups(w)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
 }
 
-func (s *Server) handleGetBackupSettings(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
-	res, err := s.deps.Ops.GetBackupSettings(r.Context(), p)
-	if err != nil {
-		writeCoreError(w, err)
+func (s *Server) handleGetBackupSettings(w http.ResponseWriter, _ *http.Request, p protocol.Principal) {
+	b, ok := s.backupsFor(w, p)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, b.Settings())
 }
 
 func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
-	var req protocol.UpdateBackupSettingsRequest
+	b, ok := s.backupsFor(w, p)
+	if !ok {
+		return
+	}
+	var req protocol.SetBackupSettingsRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	res, err := s.deps.Ops.UpdateBackupSettings(r.Context(), p, req)
+	res, err := b.Configure(r.Context(), req, p)
 	if err != nil {
 		writeCoreError(w, err)
 		return

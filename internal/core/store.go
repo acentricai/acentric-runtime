@@ -500,8 +500,6 @@ type Store interface {
 	ListAuditEvents(ctx context.Context, action, resource string, limit int, cursor string) ([]AuditEventRecord, *string, error)
 	GetBackupSettings(ctx context.Context) (*BackupSettingsRecord, error)
 	PutBackupSettings(ctx context.Context, rec BackupSettingsRecord) error
-	CreateBackup(ctx context.Context, rec BackupRecord) error
-	ListBackups(ctx context.Context, limit int) ([]BackupRecord, error)
 	GetUpdateState(ctx context.Context) (*UpdateStateRecord, error)
 	PutUpdateState(ctx context.Context, rec UpdateStateRecord) error
 

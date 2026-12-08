@@ -67,33 +67,26 @@ type AuditEventRecord struct {
 	Details   json.RawMessage
 }
 
-// BackupSettingsRecord stores backup destination config with S3 secrets sealed at rest.
+// BackupSettingsRecord is how the server backs itself up, as set through the API ([SRV-019]):
+// in place of the environment's from then on.
 type BackupSettingsRecord struct {
-	Destination    string
-	LocalDir       string
-	S3Endpoint     string
-	S3Region       string
-	S3Bucket       string
-	S3Prefix       string
-	S3AccessKeyID  string
-	S3SealedSecret []byte
-	Cron           string
-	TZ             string
-	Retention      int
-	UpdatedAt      int64
+	Enabled bool
+	EveryMs int64
+	Keep    int
+	// Bucket is the bucket each backup is copied to as well: nil for none.
+	Bucket    *BackupBucketRecord
+	ChangedAt int64
+	// ChangedBy is the ID of the key that set them, or "" for the owner's session.
+	ChangedBy string
 }
 
-// BackupRecord is one persisted backup execution history row.
-type BackupRecord struct {
-	ID          string
-	Destination string
-	Location    string
-	Status      string
-	SizeBytes   int64
-	SHA256      string
-	Error       *string
-	StartedAt   int64
-	FinishedAt  *int64
+// BackupBucketRecord is a bucket backups are copied to, its secret sealed.
+type BackupBucketRecord struct {
+	URL         string
+	Endpoint    string
+	Region      string
+	AccessKeyID string
+	Secret      []byte
 }
 
 // UpdateStateRecord caches release feed results and any pending update request.
@@ -101,36 +94,6 @@ type UpdateStateRecord struct {
 	CheckedAt *int64
 	Releases  []protocol.ReleaseInfo
 	Request   *protocol.UpdateRequestRecord
-}
-
-// BackupDestConfig carries unsealed backup destination parameters into BackupExecutor.
-type BackupDestConfig struct {
-	Destination   string
-	LocalDir      string
-	S3Endpoint    string
-	S3Region      string
-	S3Bucket      string
-	S3Prefix      string
-	S3AccessKeyID string
-	S3SecretKey   protocol.Secret
-}
-
-// BackupArtifact describes a completed backup archive written to a destination.
-type BackupArtifact struct {
-	Location  string
-	SizeBytes int64
-	SHA256    string
-}
-
-// BackupExecutor verifies destination writability and executes consistent DB + blob archives.
-type BackupExecutor interface {
-	Verify(ctx context.Context, dest BackupDestConfig) error
-	Run(ctx context.Context, backupID string, dest BackupDestConfig) (BackupArtifact, error)
-}
-
-// BackupDeleter is optionally implemented by BackupExecutor to prune excess archives beyond retention.
-type BackupDeleter interface {
-	Delete(ctx context.Context, dest BackupDestConfig, location string) error
 }
 
 // ReleaseFeed fetches available server releases for a release channel.

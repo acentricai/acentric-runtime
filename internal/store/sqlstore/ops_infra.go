@@ -74,6 +74,19 @@ func (s *Store) ReclaimSpace(ctx context.Context) error {
 	return nil
 }
 
+// SealedColumns are the columns of the database that hold sealed values, as table.column: what
+// ResealAll seals again, and what a backup says the keys of.
+var SealedColumns = []string{
+	"accounts.sealed_credential",
+	"agent_secrets.sealed_value",
+	"actor_secrets.sealed_value",
+	"actor_mcps.sealed_headers",
+	"actor_env.sealed_value",
+	"server_settings.sealed_secret",
+	"sandbox_accounts.sealed_api_key",
+	"backup_settings.bucket_sealed_secret",
+}
+
 // ResealAll re-encrypts every sealed column across all tables in a single atomic transaction ([SRV-027]).
 // If any ciphertext fails decryption under oldSealer, the entire transaction rolls back cleanly.
 func (s *Store) ResealAll(ctx context.Context, oldSealer, newSealer core.Sealer) (int, error) {
@@ -131,8 +144,8 @@ func (s *Store) ResealAll(ctx context.Context, oldSealer, newSealer core.Sealer)
 		},
 		{
 			label:     "backup_settings",
-			selectSQL: `SELECT CAST(id AS TEXT), '' AS k2, s3_sealed_secret FROM backup_settings WHERE s3_sealed_secret IS NOT NULL`,
-			updateSQL: `UPDATE backup_settings SET s3_sealed_secret = ? WHERE CAST(id AS TEXT) = ?`,
+			selectSQL: `SELECT CAST(id AS TEXT), '' AS k2, bucket_sealed_secret FROM backup_settings WHERE bucket_sealed_secret IS NOT NULL`,
+			updateSQL: `UPDATE backup_settings SET bucket_sealed_secret = ? WHERE CAST(id AS TEXT) = ?`,
 		},
 	}
 

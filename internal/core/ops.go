@@ -37,12 +37,11 @@ type RetentionResult struct {
 	UsageCalls      int `json:"usageCalls"`
 }
 
-// OpsService implements Usage & Stats, Immutable Audit Logging, Backups, Retention, and Self-Updates.
+// OpsService implements Usage & Stats, Immutable Audit Logging, Retention, and Self-Updates.
 type OpsService struct {
 	store     Store
 	sealer    Sealer
 	transport MachineTransport
-	backups   BackupExecutor
 	releases  ReleaseFeed
 	// releasesFailed is why the releases were last not read: "" when they were.
 	releasesMu     sync.Mutex
@@ -76,7 +75,6 @@ func NewOpsService(
 	store Store,
 	sealer Sealer,
 	transport MachineTransport,
-	backups BackupExecutor,
 	releases ReleaseFeed,
 	binaries MachineBinaryProvider,
 	now func() time.Time,
@@ -88,7 +86,6 @@ func NewOpsService(
 		store:     store,
 		sealer:    sealer,
 		transport: transport,
-		backups:   backups,
 		releases:  releases,
 		binaries:  binaries,
 		startedAt: now(),
@@ -395,243 +392,6 @@ func addActorStatus(c *protocol.ActorCounts, st protocol.ActorStatus) {
 	default:
 		c.Idle++
 	}
-}
-
-// --- Backups ([SRV-019], [SRV-020]) ---
-
-func (s *OpsService) GetBackupSettings(ctx context.Context, p protocol.Principal) (protocol.BackupSettings, error) {
-	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.BackupSettings{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
-	}
-	rec, err := s.store.GetBackupSettings(ctx)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return protocol.BackupSettings{Destination: "none"}, nil
-		}
-		return protocol.BackupSettings{}, err
-	}
-	return toBackupSettingsDTO(*rec), nil
-}
-
-func (s *OpsService) UpdateBackupSettings(ctx context.Context, p protocol.Principal, req protocol.UpdateBackupSettingsRequest) (protocol.BackupSettings, error) {
-	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.BackupSettings{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
-	}
-	dest := strings.TrimSpace(req.Destination)
-	if dest == "" {
-		dest = "none"
-	}
-	if req.Cron != "" {
-		if _, err := NextCronRun(req.Cron, req.TZ, s.now()); err != nil {
-			return protocol.BackupSettings{}, fmt.Errorf("%w: invalid backup cron: %v", ErrInvalidRequest, err)
-		}
-	}
-	if req.Retention < 0 {
-		return protocol.BackupSettings{}, fmt.Errorf("%w: retention must be non-negative", ErrInvalidRequest)
-	}
-
-	existing, _ := s.store.GetBackupSettings(ctx)
-	nowMs := s.now().UnixMilli()
-	rec := BackupSettingsRecord{
-		Destination: dest,
-		Cron:        strings.TrimSpace(req.Cron),
-		TZ:          strings.TrimSpace(req.TZ),
-		Retention:   req.Retention,
-		UpdatedAt:   nowMs,
-	}
-
-	var destCfg BackupDestConfig
-	destCfg.Destination = dest
-
-	switch dest {
-	case "none":
-	case "local":
-		if req.Local == nil || strings.TrimSpace(req.Local.Dir) == "" {
-			return protocol.BackupSettings{}, fmt.Errorf("%w: local.dir is required", ErrInvalidRequest)
-		}
-		rec.LocalDir = strings.TrimSpace(req.Local.Dir)
-		destCfg.LocalDir = rec.LocalDir
-	case "s3":
-		if req.S3 == nil || strings.TrimSpace(req.S3.Bucket) == "" {
-			return protocol.BackupSettings{}, fmt.Errorf("%w: s3.bucket is required", ErrInvalidRequest)
-		}
-		rec.S3Endpoint = strings.TrimSpace(req.S3.Endpoint)
-		rec.S3Region = strings.TrimSpace(req.S3.Region)
-		rec.S3Bucket = strings.TrimSpace(req.S3.Bucket)
-		rec.S3Prefix = strings.TrimSpace(req.S3.Prefix)
-		rec.S3AccessKeyID = strings.TrimSpace(req.S3.AccessKeyID)
-
-		rawSecret := req.S3.SecretAccessKey
-		if rawSecret != "" {
-			sealed, err := s.sealer.Seal([]byte(rawSecret))
-			if err != nil {
-				return protocol.BackupSettings{}, err
-			}
-			rec.S3SealedSecret = sealed
-		} else if existing != nil && len(existing.S3SealedSecret) > 0 {
-			rec.S3SealedSecret = existing.S3SealedSecret
-			if opened, err := s.sealer.Open(existing.S3SealedSecret); err == nil {
-				rawSecret = string(opened)
-			}
-		} else {
-			return protocol.BackupSettings{}, fmt.Errorf("%w: s3.secretAccessKey is required", ErrInvalidRequest)
-		}
-		destCfg.S3Endpoint = rec.S3Endpoint
-		destCfg.S3Region = rec.S3Region
-		destCfg.S3Bucket = rec.S3Bucket
-		destCfg.S3Prefix = rec.S3Prefix
-		destCfg.S3AccessKeyID = rec.S3AccessKeyID
-		destCfg.S3SecretKey = protocol.NewSecret(rawSecret)
-	default:
-		return protocol.BackupSettings{}, fmt.Errorf("%w: destination must be none, local, or s3", ErrInvalidRequest)
-	}
-
-	if dest != "none" && s.backups != nil {
-		if err := s.backups.Verify(ctx, destCfg); err != nil {
-			return protocol.BackupSettings{}, fmt.Errorf("%w: backup destination check failed: %v", ErrProviderFailed, err)
-		}
-	}
-
-	if err := s.store.PutBackupSettings(ctx, rec); err != nil {
-		return protocol.BackupSettings{}, err
-	}
-	s.RecordAudit(ctx, p, "backups.settings.update", "backup_settings", "default", dest, map[string]any{
-		"destination": dest,
-		"cron":        rec.Cron,
-		"retention":   rec.Retention,
-	})
-	return toBackupSettingsDTO(rec), nil
-}
-
-func (s *OpsService) TriggerBackup(ctx context.Context, p protocol.Principal) (protocol.Backup, error) {
-	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.Backup{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
-	}
-	settings, err := s.store.GetBackupSettings(ctx)
-	if err != nil || settings.Destination == "none" {
-		return protocol.Backup{}, fmt.Errorf("%w: configure a backup destination first", ErrConflict)
-	}
-	if s.backups == nil {
-		return protocol.Backup{}, fmt.Errorf("%w: backup executor unavailable", ErrUnavailable)
-	}
-
-	destCfg := BackupDestConfig{
-		Destination:   settings.Destination,
-		LocalDir:      settings.LocalDir,
-		S3Endpoint:    settings.S3Endpoint,
-		S3Region:      settings.S3Region,
-		S3Bucket:      settings.S3Bucket,
-		S3Prefix:      settings.S3Prefix,
-		S3AccessKeyID: settings.S3AccessKeyID,
-	}
-	if len(settings.S3SealedSecret) > 0 {
-		if raw, err := s.sealer.Open(settings.S3SealedSecret); err == nil {
-			destCfg.S3SecretKey = protocol.NewSecret(string(raw))
-		}
-	}
-
-	idHex, err := randomHex(13)
-	if err != nil {
-		return protocol.Backup{}, err
-	}
-	backupID := "bkp_" + idHex
-	startedAt := s.now().UnixMilli()
-
-	art, runErr := s.backups.Run(ctx, backupID, destCfg)
-	finishedAt := s.now().UnixMilli()
-	rec := BackupRecord{
-		ID:          backupID,
-		Destination: settings.Destination,
-		Location:    art.Location,
-		SizeBytes:   art.SizeBytes,
-		SHA256:      art.SHA256,
-		StartedAt:   startedAt,
-		FinishedAt:  &finishedAt,
-	}
-	if runErr != nil {
-		errMsg := runErr.Error()
-		rec.Status = "failed"
-		rec.Error = &errMsg
-	} else {
-		rec.Status = "ok"
-	}
-	if err := s.store.CreateBackup(ctx, rec); err != nil {
-		return protocol.Backup{}, err
-	}
-	s.RecordAudit(ctx, p, "backups.create", "backup", rec.ID, rec.Destination, map[string]any{
-		"status":    rec.Status,
-		"sizeBytes": rec.SizeBytes,
-	})
-	if runErr != nil {
-		return protocol.Backup{}, fmt.Errorf("%w: backup failed: %v", ErrProviderFailed, runErr)
-	}
-
-	// Prune excess archives beyond settings.Retention ([SRV-025]).
-	if settings.Retention > 0 {
-		if deleter, ok := s.backups.(BackupDeleter); ok {
-			if history, lErr := s.store.ListBackups(ctx, 500); lErr == nil {
-				kept := 0
-				for _, b := range history {
-					if b.Status != "ok" || b.Destination != settings.Destination {
-						continue
-					}
-					kept++
-					if kept > settings.Retention && b.Location != "" {
-						_ = deleter.Delete(ctx, destCfg, b.Location)
-					}
-				}
-			}
-		}
-	}
-
-	return toBackupDTO(rec), nil
-}
-
-// TickScheduledBackups checks configured backup cron/tz and executes a backup when due ([SRV-025]).
-func (s *OpsService) TickScheduledBackups(ctx context.Context) (bool, error) {
-	settings, err := s.store.GetBackupSettings(ctx)
-	if err != nil || settings == nil || settings.Destination == "none" || strings.TrimSpace(settings.Cron) == "" {
-		return false, nil
-	}
-	now := s.now()
-	ref := time.UnixMilli(settings.UpdatedAt)
-	if history, err := s.store.ListBackups(ctx, 1); err == nil && len(history) > 0 {
-		if history[0].StartedAt > settings.UpdatedAt {
-			ref = time.UnixMilli(history[0].StartedAt)
-		}
-	}
-	nextDue, err := NextCronRun(settings.Cron, settings.TZ, ref)
-	if err != nil {
-		return false, err
-	}
-	if nextDue.After(now) {
-		return false, nil
-	}
-	_, err = s.TriggerBackup(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
-	if err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (s *OpsService) ListBackups(ctx context.Context, p protocol.Principal) (protocol.BackupsResponse, error) {
-	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.BackupsResponse{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
-	}
-	recs, err := s.store.ListBackups(ctx, 100)
-	if err != nil {
-		return protocol.BackupsResponse{}, err
-	}
-	items := make([]protocol.Backup, 0, len(recs))
-	for _, r := range recs {
-		items = append(items, toBackupDTO(r))
-	}
-	var last *protocol.Backup
-	if len(items) > 0 {
-		c := items[0]
-		last = &c
-	}
-	return protocol.BackupsResponse{Items: items, Last: last}, nil
 }
 
 // --- Self-Updates ([SRV-021], [SRV-022]) ---
@@ -1047,48 +807,6 @@ func toUsageCallDTO(r UsageCallRecord) protocol.UsageCall {
 		CostSource:  r.CostSource,
 		DurationMs:  r.DurationMs,
 		At:          r.At,
-	}
-}
-
-func toBackupSettingsDTO(r BackupSettingsRecord) protocol.BackupSettings {
-	var updated *int64
-	if r.UpdatedAt > 0 {
-		u := r.UpdatedAt
-		updated = &u
-	}
-	out := protocol.BackupSettings{
-		Destination: r.Destination,
-		Cron:        r.Cron,
-		TZ:          r.TZ,
-		Retention:   r.Retention,
-		UpdatedAt:   updated,
-	}
-	if r.Destination == "local" {
-		out.Local = &protocol.BackupLocalConfig{Dir: r.LocalDir}
-	} else if r.Destination == "s3" {
-		out.S3 = &protocol.BackupS3Config{
-			Endpoint:     r.S3Endpoint,
-			Region:       r.S3Region,
-			Bucket:       r.S3Bucket,
-			Prefix:       r.S3Prefix,
-			AccessKeyID:  r.S3AccessKeyID,
-			HasSecretKey: len(r.S3SealedSecret) > 0,
-		}
-	}
-	return out
-}
-
-func toBackupDTO(r BackupRecord) protocol.Backup {
-	return protocol.Backup{
-		ID:          r.ID,
-		Destination: r.Destination,
-		Location:    r.Location,
-		Status:      r.Status,
-		SizeBytes:   r.SizeBytes,
-		SHA256:      r.SHA256,
-		Error:       r.Error,
-		StartedAt:   r.StartedAt,
-		FinishedAt:  r.FinishedAt,
 	}
 }
 

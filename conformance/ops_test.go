@@ -1,15 +1,9 @@
 package conformance_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -318,109 +312,6 @@ func TestLiveEngineStatsAndAuditLog(t *testing.T) {
 	resp = rt.DoJSON(t, anon, http.MethodGet, "/v1/audit-events?action=agent.secret.set", nil, auditKey.Token, &secEvents)
 	if resp.StatusCode != http.StatusOK || len(secEvents.Items) != 1 || secEvents.Items[0].Resource.Name != "stats-agent" {
 		t.Fatalf("expected 1 agent.secret.set event, got %d %+v", resp.StatusCode, secEvents)
-	}
-}
-
-func TestBackupsVerificationSnapshotAndS3Sealing(t *testing.T) {
-	harness.Spec(t, "SRV-019")
-	harness.Spec(t, "SRV-020")
-
-	rt := harness.Start(t)
-	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
-	rt.EnableFakeS3Backups("s3-valid-secret-xyz")
-
-	// Non-ops key is forbidden.
-	var deniedKey protocol.CreateKeyResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/keys", protocol.CreateKeyRequest{
-		Name: "no-ops", Scope: protocol.KeyScope{Kind: protocol.ScopeEngine}, Permissions: []protocol.Permission{protocol.PermActorsRead},
-	}, "", &deniedKey)
-	anon := rt.NewClient(t)
-	if r := rt.DoJSON(t, anon, http.MethodGet, "/v1/backups/settings", nil, deniedKey.Token, nil); r.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for backup settings without ops:manage, got %d", r.StatusCode)
-	}
-
-	// Default settings: destination == "none"; POST /v1/backups returns 409 conflict.
-	var cfg protocol.BackupSettings
-	resp := rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/backups/settings", nil, "", &cfg)
-	if resp.StatusCode != http.StatusOK || cfg.Destination != "none" {
-		t.Fatalf("expected default destination none, got %d %+v", resp.StatusCode, cfg)
-	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/backups", nil, "", nil)
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 triggering backup with destination none, got %d", resp.StatusCode)
-	}
-
-	// [SRV-019] S3 verification rejects bad secret (422 provider_failed), accepts valid secret, seals & never returns it!
-	var errEnv protocol.ErrorEnvelope
-	resp = rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/backups/settings", protocol.UpdateBackupSettingsRequest{
-		Destination: "s3",
-		S3:          &protocol.BackupS3Config{Bucket: "acentric-bkp", Region: "us-east-1", AccessKeyID: "AKIA123", SecretAccessKey: "wrong-secret"},
-	}, "", &errEnv)
-	if resp.StatusCode != http.StatusUnprocessableEntity || errEnv.Error.Code != protocol.ErrProviderFailed {
-		t.Fatalf("expected 422 provider_failed for bad s3 secret, got %d %+v", resp.StatusCode, errEnv)
-	}
-
-	resp = rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/backups/settings", protocol.UpdateBackupSettingsRequest{
-		Destination: "s3",
-		S3:          &protocol.BackupS3Config{Bucket: "acentric-bkp", Region: "us-east-1", AccessKeyID: "AKIA123", SecretAccessKey: "s3-valid-secret-xyz"},
-		Cron:        "0 2 * * *",
-		Retention:   7,
-	}, "", &cfg)
-	if resp.StatusCode != http.StatusOK || cfg.S3 == nil || !cfg.S3.HasSecretKey || cfg.S3.SecretAccessKey != "" {
-		t.Fatalf("expected sealed s3 config with no secret returned, got %d %+v", resp.StatusCode, cfg)
-	}
-
-	// Switch to local directory destination and trigger a real SQLite snapshot + tar.gz backup!
-	bkpDir := t.TempDir()
-	resp = rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/backups/settings", protocol.UpdateBackupSettingsRequest{
-		Destination: "local",
-		Local:       &protocol.BackupLocalConfig{Dir: bkpDir},
-		Cron:        "0 3 * * *",
-		Retention:   14,
-	}, "", &cfg)
-	if resp.StatusCode != http.StatusOK || cfg.Destination != "local" || cfg.Local == nil || cfg.Local.Dir != bkpDir {
-		t.Fatalf("PUT local backup settings: %d %+v", resp.StatusCode, cfg)
-	}
-
-	// [SRV-020] Trigger immediate backup -> 201 Backup + real valid tar.gz with manifest.json & acentric.db!
-	var bkp protocol.Backup
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/backups", nil, "", &bkp)
-	if resp.StatusCode != http.StatusCreated || bkp.Status != "ok" || bkp.SizeBytes <= 0 || bkp.SHA256 == "" {
-		t.Fatalf("POST /v1/backups: %d %+v", resp.StatusCode, bkp)
-	}
-	rawArchive, err := os.ReadFile(bkp.Location)
-	if err != nil {
-		t.Fatalf("read backup archive %s: %v", bkp.Location, err)
-	}
-	sum := sha256.Sum256(rawArchive)
-	if hex.EncodeToString(sum[:]) != bkp.SHA256 {
-		t.Fatalf("backup archive SHA-256 mismatch")
-	}
-	gr, err := gzip.NewReader(bytes.NewReader(rawArchive))
-	if err != nil {
-		t.Fatalf("open gzip backup: %v", err)
-	}
-	defer gr.Close()
-	tr := tar.NewReader(gr)
-	entries := map[string]int64{}
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("read tar entry: %v", err)
-		}
-		entries[hdr.Name] = hdr.Size
-	}
-	if entries["manifest.json"] <= 0 || entries["acentric.db"] <= 0 {
-		t.Fatalf("expected manifest.json and acentric.db inside backup tar.gz, got %+v", entries)
-	}
-
-	var bkpList protocol.BackupsResponse
-	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/backups", nil, "", &bkpList)
-	if resp.StatusCode != http.StatusOK || len(bkpList.Items) != 1 || bkpList.Last == nil || bkpList.Last.ID != bkp.ID {
-		t.Fatalf("GET /v1/backups: %d %+v", resp.StatusCode, bkpList)
 	}
 }
 

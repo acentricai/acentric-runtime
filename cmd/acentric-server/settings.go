@@ -20,6 +20,19 @@ package main
 //   ACENTRIC_AGENT_NETWORK_ALLOW  with `public`: private addresses and ranges reached as well
 //   ACENTRIC_MAX_TURNS      how many actors are in a turn at once. 1000 without it
 //   ACENTRIC_CODE_PROCESSES how many processes agents' code runs in, 1 to 64. 2 without it
+//   ACENTRIC_BACKUP_DIR     the folder the server's own backups go in: <ACENTRIC_DATA>/backups
+//                           without it, which is on the same disk as what it backs up. Another
+//                           disk's is what survives losing that one
+//   ACENTRIC_BACKUP_EVERY   how often the server backs itself up, such as 24h (without it), 6h,
+//                           30m or 7d; and before a new version changes its database. `off`, for
+//                           neither
+//   ACENTRIC_BACKUP_KEEP    how many of its backups of each kind it keeps: 3 without it
+//   ACENTRIC_BACKUP_URL     a bucket each backup is copied to as well, once it is whole, such as
+//                           s3://my-bucket/acentric: at S3, or at a store that speaks its API at
+//                           AWS_ENDPOINT_URL_S3. It keeps as many of each kind as the folder
+//                           does. Reached with AWS's own credentials: the environment's, a
+//                           profile's, or the role of the instance, container or pod. Without
+//                           it, they are in the folder only
 //   ACENTRIC_UPDATE_CHECK   `off` for a server that does not ask GitHub's releases for a newer
 //                           version. On without it
 //   ACENTRIC_UPDATER_DIR    the folder the server shares with an updater beside it
@@ -54,6 +67,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/acentricai/acentric-runtime/internal/backups"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 // invalidSettings is settings that are wrong: the message says which, and how.
@@ -100,6 +116,13 @@ type settings struct {
 	UpdateCheck bool
 	UpdaterDir  string
 
+	// BackupDir is the folder backups go in, whether the environment has them on or not.
+	BackupDir string
+	// BackupDirGiven is whether ACENTRIC_BACKUP_DIR said it: without it, it is the data's.
+	BackupDirGiven bool
+	// Backups is the server's own backups: nil when they are off.
+	Backups *backups.Env
+
 	LogFormat string
 	LogLevel  string
 
@@ -136,6 +159,8 @@ var (
 	keptFor   = regexp.MustCompile(`^(\d+)(h|d)$`)
 	shortTime = regexp.MustCompile(`^(\d+)(s|m|h)$`)
 	hexKey    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	// backupEvery is how often the server backs itself up: 30m, 24h or 7d.
+	backupEvery = regexp.MustCompile(`^(\d{1,9})(m|h|d)$`)
 )
 
 // readSettings reads a server's settings from its environment.
@@ -286,6 +311,47 @@ func readSettings(getenv func(string) string) (settings, error) {
 	s.AnthropicURL = strings.TrimRight(given("ACENTRIC_ANTHROPIC_API_URL"), "/")
 	if s.AnthropicURL != "" && !plainURL.MatchString(s.AnthropicURL) {
 		return s, invalid("ACENTRIC_ANTHROPIC_API_URL is where Anthropic's API is, such as https://api.anthropic.com, and is %s", s.AnthropicURL)
+	}
+
+	every := given("ACENTRIC_BACKUP_EVERY")
+	if every == "" {
+		every = "24h"
+	}
+	url := given("ACENTRIC_BACKUP_URL")
+	var bucket *backups.Place
+	if url != "" {
+		place, ok := backups.PlaceOf(url, getenv)
+		if !ok {
+			return s, invalid("ACENTRIC_BACKUP_URL is a bucket and the folder in it, such as s3://my-bucket/acentric, and is %s", url)
+		}
+		if every == "off" {
+			return s, invalid("ACENTRIC_BACKUP_URL is where the server copies its backups, and ACENTRIC_BACKUP_EVERY=off is for a server that takes none")
+		}
+		bucket = &place
+	}
+	backupDir := given("ACENTRIC_BACKUP_DIR")
+	s.BackupDirGiven = backupDir != ""
+	if backupDir == "" {
+		backupDir = filepath.Join(s.Data, "backups")
+	}
+	if s.BackupDir, err = filepath.Abs(backupDir); err != nil {
+		return s, invalid("ACENTRIC_BACKUP_DIR is %s, which is not a folder's path", backupDir)
+	}
+	if every != "off" {
+		m := backupEvery.FindStringSubmatch(every)
+		var ms int64
+		if m != nil {
+			n, _ := strconv.ParseInt(m[1], 10, 64)
+			ms = n * map[string]int64{"m": 60_000, "h": 3_600_000, "d": 86_400_000}[m[2]]
+		}
+		if m == nil || ms < protocol.BackupEveryLeastMs || ms > protocol.BackupEveryMostMs {
+			return s, invalid("ACENTRIC_BACKUP_EVERY is a time such as 30m, 24h or 7d, from 10m to a year, or off, and is %s", every)
+		}
+		keep, err := wholeNumber("ACENTRIC_BACKUP_KEEP", backups.DefaultKeep, protocol.BackupKeepLeast, protocol.BackupKeepMost)
+		if err != nil {
+			return s, err
+		}
+		s.Backups = &backups.Env{EveryMs: ms, Keep: keep, Bucket: bucket}
 	}
 
 	switch check := given("ACENTRIC_UPDATE_CHECK"); check {

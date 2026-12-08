@@ -288,92 +288,59 @@ func (s *Store) ListAuditEvents(ctx context.Context, action, resource string, li
 
 func (s *Store) GetBackupSettings(ctx context.Context) (*core.BackupSettingsRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT destination, local_dir, s3_endpoint, s3_region, s3_bucket, s3_prefix,
-		       s3_access_key_id, s3_sealed_secret, cron, tz, retention, updated_at
+		SELECT enabled, every_ms, keep, bucket_url, bucket_endpoint, bucket_region,
+		       bucket_access_key_id, bucket_sealed_secret, changed_at, changed_by
 		FROM backup_settings WHERE id = 1`)
-	var rec core.BackupSettingsRecord
+	var (
+		rec     core.BackupSettingsRecord
+		enabled int
+		bucket  core.BackupBucketRecord
+	)
 	if err := row.Scan(
-		&rec.Destination, &rec.LocalDir, &rec.S3Endpoint, &rec.S3Region, &rec.S3Bucket, &rec.S3Prefix,
-		&rec.S3AccessKeyID, &rec.S3SealedSecret, &rec.Cron, &rec.TZ, &rec.Retention, &rec.UpdatedAt,
+		&enabled, &rec.EveryMs, &rec.Keep, &bucket.URL, &bucket.Endpoint, &bucket.Region,
+		&bucket.AccessKeyID, &bucket.Secret, &rec.ChangedAt, &rec.ChangedBy,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, core.ErrNotFound
 		}
 		return nil, err
 	}
+	rec.Enabled = enabled != 0
+	if bucket.URL != "" {
+		rec.Bucket = &bucket
+	}
 	return &rec, nil
 }
 
 func (s *Store) PutBackupSettings(ctx context.Context, r core.BackupSettingsRecord) error {
+	enabled := 0
+	if r.Enabled {
+		enabled = 1
+	}
+	var bucket core.BackupBucketRecord
+	if r.Bucket != nil {
+		bucket = *r.Bucket
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO backup_settings (
-			id, destination, local_dir, s3_endpoint, s3_region, s3_bucket, s3_prefix,
-			s3_access_key_id, s3_sealed_secret, cron, tz, retention, updated_at
-		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			id, enabled, every_ms, keep, bucket_url, bucket_endpoint, bucket_region,
+			bucket_access_key_id, bucket_sealed_secret, changed_at, changed_by
+		) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
-			destination = excluded.destination,
-			local_dir = excluded.local_dir,
-			s3_endpoint = excluded.s3_endpoint,
-			s3_region = excluded.s3_region,
-			s3_bucket = excluded.s3_bucket,
-			s3_prefix = excluded.s3_prefix,
-			s3_access_key_id = excluded.s3_access_key_id,
-			s3_sealed_secret = excluded.s3_sealed_secret,
-			cron = excluded.cron,
-			tz = excluded.tz,
-			retention = excluded.retention,
-			updated_at = excluded.updated_at`,
-		r.Destination, r.LocalDir, r.S3Endpoint, r.S3Region, r.S3Bucket, r.S3Prefix,
-		r.S3AccessKeyID, r.S3SealedSecret, r.Cron, r.TZ, r.Retention, r.UpdatedAt,
+			enabled = excluded.enabled,
+			every_ms = excluded.every_ms,
+			keep = excluded.keep,
+			bucket_url = excluded.bucket_url,
+			bucket_endpoint = excluded.bucket_endpoint,
+			bucket_region = excluded.bucket_region,
+			bucket_access_key_id = excluded.bucket_access_key_id,
+			bucket_sealed_secret = excluded.bucket_sealed_secret,
+			changed_at = excluded.changed_at,
+			changed_by = excluded.changed_by`,
+		enabled, r.EveryMs, r.Keep, bucket.URL, bucket.Endpoint, bucket.Region,
+		bucket.AccessKeyID, bucket.Secret, r.ChangedAt, r.ChangedBy,
 	)
 	return err
-}
-
-func (s *Store) CreateBackup(ctx context.Context, r core.BackupRecord) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO backups (id, destination, location, status, size_bytes, sha256, error, started_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Destination, r.Location, r.Status, r.SizeBytes, r.SHA256, r.Error, r.StartedAt, r.FinishedAt,
-	)
-	return err
-}
-
-func (s *Store) ListBackups(ctx context.Context, limit int) ([]core.BackupRecord, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, destination, location, status, size_bytes, sha256, error, started_at, finished_at
-		FROM backups ORDER BY seq DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []core.BackupRecord
-	for rows.Next() {
-		var (
-			rec   core.BackupRecord
-			errS  sql.NullString
-			finAt sql.NullInt64
-		)
-		if err := rows.Scan(
-			&rec.ID, &rec.Destination, &rec.Location, &rec.Status, &rec.SizeBytes,
-			&rec.SHA256, &errS, &rec.StartedAt, &finAt,
-		); err != nil {
-			return nil, err
-		}
-		if errS.Valid {
-			v := errS.String
-			rec.Error = &v
-		}
-		if finAt.Valid {
-			v := finAt.Int64
-			rec.FinishedAt = &v
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
 }
 
 // --- Self-Updates ---

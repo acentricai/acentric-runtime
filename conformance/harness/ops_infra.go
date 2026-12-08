@@ -10,22 +10,11 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
-	"github.com/acentricai/acentric-runtime/internal/ops"
 )
 
 // NewMultiKeySealer exposes core.NewMultiKeySealer to black-box conformance tests.
 func NewMultiKeySealer(currentKey []byte, oldKeys ...[]byte) (Sealer, error) {
 	return core.NewMultiKeySealer(currentKey, oldKeys...)
-}
-
-// TickScheduledBackups triggers one backup-cron evaluation at the runtime's deterministic clock.
-func (r *Runtime) TickScheduledBackups(t *testing.T) bool {
-	t.Helper()
-	ran, err := r.opsSvc.TickScheduledBackups(context.Background())
-	if err != nil {
-		t.Fatalf("TickScheduledBackups: %v", err)
-	}
-	return ran
 }
 
 // RetentionPolicy mirrors core.RetentionPolicy for conformance tests.
@@ -60,14 +49,6 @@ func (r *Runtime) SweepRetention(t *testing.T, policy RetentionPolicy) Retention
 		AuditEvents:     res.AuditEvents,
 		UsageCalls:      res.UsageCalls,
 	}
-}
-
-// RestoreArchive exposes ops.RestoreArchive for backup restoration conformance tests.
-func RestoreArchive(archivePath, targetDataDir, expectedSHA256 string, force bool) (ops.RestoreResult, error) {
-	return ops.RestoreArchive(archivePath, targetDataDir, ops.RestoreOptions{
-		ExpectedSHA256: expectedSHA256,
-		Force:          force,
-	})
 }
 
 // ResealStore re-encrypts all sealed rows in this runtime's SQLite store from oldSealer to newSealer.
