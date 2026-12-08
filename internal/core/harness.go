@@ -2250,7 +2250,7 @@ func (h *Harness) buildSystemPrompt(actor *ActorRecord, dep *DeploymentRecord, p
 		HasMCP:         dep.Definition.MCP,
 		HasSubagents:   len(dep.Definition.Subagents) > 0,
 		IsSpawnedChild: actor.ParentID != nil,
-		HasImages:      prov.Spec().Capabilities.Images,
+		HasImages:      modelTakes(prov, actor.Model.ID, "image"),
 		MachineCwd:     derefStr(actor.MachineCwd),
 	})
 	if strings.TrimSpace(actor.CachedInstructions) == "" {

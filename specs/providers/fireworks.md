@@ -56,11 +56,6 @@ The engine compacts by asking the model for a written summary.
 | 402                                                   | `rate_limit`         | no          |
 | 401, 403, 412                                         | `auth`               | no          |
 
-## Differs from the docs
-
-- **GLM 5.3 takes no images.** The catalog says so, but the engine downgrades images by what the
-  provider takes, not the model. GLM 5.3 is sent images.
-
 ## Checked with real calls
 
 On 2026-12-09:

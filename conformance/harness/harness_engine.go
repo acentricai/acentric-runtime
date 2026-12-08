@@ -385,6 +385,11 @@ func (r *Runtime) SetFakeMaxInput(providerID string, tokens int) {
 	r.fakeByID(providerID).SetMaxInput(tokens)
 }
 
+// SetFakeModelInput sets what a fake provider's catalog says one of its models takes.
+func (r *Runtime) SetFakeModelInput(providerID, model string, input []string) {
+	r.fakeByID(providerID).SetModelInput(model, input)
+}
+
 // EnqueueFakeContent queues an answer made of the given content blocks, with the given usage.
 func (r *Runtime) EnqueueFakeContent(providerID string, content []map[string]any, usage protocol.Usage) {
 	r.fakeByID(providerID).EnqueueResult(core.GenerateResult{

@@ -43,6 +43,13 @@ input?            string[]    What it takes: `text`, `image`, `file`
 price?            ModelPrice  What its calls cost; absent when it is not known
 ```
 
+### An image or file goes only to a model that takes it
+
+An image or a file is sent to a model only when its provider takes that kind, in
+`capabilities`, and the model does too, in `input`. A model with no `input` takes what its
+provider does. Otherwise it is sent as a line of text that says it was left out, and the
+model's instructions do not say it can look at images.
+
 ## ModelPrice
 
 US dollars a million tokens. A call's cost is worked out from its model's price, a plan's call
