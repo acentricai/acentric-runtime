@@ -23,6 +23,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
+	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 	"github.com/acentricai/acentric-runtime/internal/provider/responses"
 )
 
@@ -141,7 +142,7 @@ func (p *Provider) Spec() protocol.Provider {
 		ID:      "chatgpt",
 		Name:    "ChatGPT",
 		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: protocol.SignInFlowCallbackURL},
-		Billing: protocol.BillingPlan,
+		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch:  true,
 			Images:     true,
@@ -512,7 +513,7 @@ var profile = responses.Profile{
 	ID:              "chatgpt",
 	Label:           "ChatGPT",
 	API:             apiFormat,
-	Pricing:         openai.CatalogPricing(),
+	Pricing:         pricing.ByModel(openai.CatalogModels()),
 	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
 	SearchPrice:     webSearchPrice,
 	HasSearchPrice:  true,

@@ -749,11 +749,9 @@ func aggregateUsage(calls []UsageCallRecord, by, split string, loc *time.Locatio
 	return rep
 }
 
-// EstimateModelCost returns (cost, source) given provider usage and credential kind.
-func EstimateModelCost(model string, u protocol.Usage, credKind protocol.CredentialKind) (*float64, *string) {
-	if credKind != protocol.CredentialAPIKey {
-		return nil, nil
-	}
+// EstimateModelCost returns (cost, source) given provider usage. A plan's call has a cost too:
+// what the same call through the API would.
+func EstimateModelCost(model string, u protocol.Usage) (*float64, *string) {
 	if u.Cost != nil {
 		v := u.Cost.USD
 		src := string(u.Cost.Source)

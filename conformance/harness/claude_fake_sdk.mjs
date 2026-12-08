@@ -154,10 +154,12 @@ export function query(params) {
             type: 'message_start',
             message: {
               id,
+              model: options.model,
               usage: answer.usage ?? {
                 input_tokens: 10,
                 cache_read_input_tokens: 90,
                 cache_creation_input_tokens: 5,
+                cache_creation: { ephemeral_5m_input_tokens: 5, ephemeral_1h_input_tokens: 0 },
               },
             },
           },

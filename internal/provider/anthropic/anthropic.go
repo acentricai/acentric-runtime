@@ -35,24 +35,30 @@ func CatalogModels() []protocol.ProviderModel {
 		{
 			ID: "claude-fable-5-2", Name: "Claude Fable 5.2",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 8, OutputCostPer1M: 40,
+			Input: []string{"text", "image", "file"},
+			Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 8, Output: 40, CacheRead: f(0.2), CacheWrite: f(10), CacheWrite1h: f(16)}},
 		},
 		{
 			ID: "claude-opus-5-5", Name: "Claude Opus 5.5",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 4, OutputCostPer1M: 20,
+			Input: []string{"text", "image", "file"},
+			Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 4, Output: 20, CacheRead: f(0.2), CacheWrite: f(5), CacheWrite1h: f(8)}},
 		},
 		{
 			ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 2, OutputCostPer1M: 10,
+			Input: []string{"text", "image", "file"},
+			Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 2, Output: 10, CacheRead: f(0.1), CacheWrite: f(2.5), CacheWrite1h: f(4)}},
 		},
 		{
 			ID: "claude-haiku-5-5", Name: "Claude Haiku 5.5",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 0.1, OutputCostPer1M: 0.5,
+			Input: []string{"text", "image", "file"},
 			// Its long-context price is for the whole request once the prompt is over 100,000 tokens.
-			DearerAbove: 100_000,
+			Price: &protocol.ModelPrice{
+				Prices: protocol.Prices{Input: 0.1, Output: 0.5, CacheRead: f(0.01), CacheWrite: f(0.125), CacheWrite1h: f(0.2)},
+				Above:  []protocol.PriceTier{{InputTokens: 100_000, Prices: protocol.Prices{Input: 0.5, Output: 2.5, CacheRead: f(0.05), CacheWrite: f(0.625), CacheWrite1h: f(1)}}},
+			},
 		},
 	}
 	for i := range models {
@@ -63,41 +69,10 @@ func CatalogModels() []protocol.ProviderModel {
 
 var bindsReasoning = true
 
-var modelPricing = map[string]*pricing.ModelPricing{
-	"claude-fable-5-2": {
-		Base: pricing.ModelCost{
-			Input: 8, Output: 40,
-			CacheWrite: pricing.FloatPtr(10), CacheWrite1h: pricing.FloatPtr(16), CacheRead: pricing.FloatPtr(0.2),
-		},
-	},
-	"claude-opus-5-5": {
-		Base: pricing.ModelCost{
-			Input: 4, Output: 20,
-			CacheWrite: pricing.FloatPtr(5), CacheWrite1h: pricing.FloatPtr(8), CacheRead: pricing.FloatPtr(0.2),
-		},
-	},
-	"claude-sonnet-5-5": {
-		Base: pricing.ModelCost{
-			Input: 2, Output: 10,
-			CacheWrite: pricing.FloatPtr(2.5), CacheWrite1h: pricing.FloatPtr(4), CacheRead: pricing.FloatPtr(0.1),
-		},
-	},
-	"claude-haiku-5-5": {
-		Base: pricing.ModelCost{
-			Input: 0.1, Output: 0.5,
-			CacheWrite: pricing.FloatPtr(0.125), CacheWrite1h: pricing.FloatPtr(0.2), CacheRead: pricing.FloatPtr(0.01),
-		},
-		Tiers: []pricing.Tier{
-			{
-				AboveInputTokens: 100_000,
-				Cost: pricing.ModelCost{
-					Input: 0.5, Output: 2.5,
-					CacheWrite: pricing.FloatPtr(0.625), CacheWrite1h: pricing.FloatPtr(1), CacheRead: pricing.FloatPtr(0.05),
-				},
-			},
-		},
-	},
-}
+// modelPricing is each model's price, from the catalog.
+var modelPricing = pricing.ByModel(CatalogModels())
+
+var f = pricing.FloatPtr
 
 // Provider implements core.ModelProvider for the Anthropic Messages API.
 type Provider struct {

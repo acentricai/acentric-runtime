@@ -77,14 +77,8 @@ func NewFromInstallation(inst SDKInstallation, opts BootstrapOptions) *Provider 
 	if report == nil {
 		report = func(line string) { slog.Warn(line, "from", "claude") }
 	}
-	// Anthropic's models, without prices: a plan's calls are not paid by the token.
-	raw := anthropic.CatalogModels()
-	models := make([]protocol.ProviderModel, len(raw))
-	for i, m := range raw {
-		m.InputCostPer1M = 0
-		m.OutputCostPer1M = 0
-		models[i] = m
-	}
+	// Anthropic's models, at their API prices: a plan's call costs what the same call would.
+	models := anthropic.CatalogModels()
 	prog := program{binary: inst.BinaryPath, accounts: filepath.Join(inst.HomeDir, "accounts"), env: os.Getenv}
 	p := &Provider{
 		program: prog,
@@ -115,7 +109,7 @@ func (p *Provider) Spec() protocol.Provider {
 		ID:      providerID,
 		Name:    "Claude",
 		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: protocol.SignInFlowCode},
-		Billing: protocol.BillingPlan,
+		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch: true,
 			Images:    true,

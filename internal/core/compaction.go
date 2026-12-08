@@ -593,14 +593,14 @@ func compactionNumbers(dep *DeploymentRecord, spec protocol.Provider, modelID st
 			if m.ContextWindow > 0 {
 				window = m.ContextWindow
 			}
-			dearer = m.DearerAbove
+			dearer = m.DearerAbove()
 			break
 		}
 	}
 	threshold = int(math.Floor(float64(window) * defaultCompactionShare))
 	// Before the conversation reaches a size its every token costs more at, where there is one
-	// and its calls are paid by the token.
-	if dearer > 0 && spec.Billing != protocol.BillingPlan && dearer < threshold {
+	// and its calls are paid by the token: not a plan's, which is signed in to.
+	if dearer > 0 && spec.Auth.Type != protocol.ProviderAuthSignIn && dearer < threshold {
 		threshold = dearer
 	}
 	reserve = defaultRetainRecentTokens

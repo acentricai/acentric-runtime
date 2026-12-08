@@ -34,65 +34,46 @@ func CatalogModels() []protocol.ProviderModel {
 		{
 			ID: "gpt-6.2-astra", Name: "GPT-6.2 Astra",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 8, OutputCostPer1M: 40,
+			Input: []string{"text", "image", "file"},
+			Price: longContext(protocol.Prices{Input: 8, Output: 40, CacheRead: f(0.4), CacheWrite: f(10)}, protocol.Prices{Input: 16, Output: 60, CacheRead: f(0.8), CacheWrite: f(20)}),
 		},
 		{
 			ID: "gpt-6.2-sol", Name: "GPT-6.2 Sol",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 2, OutputCostPer1M: 10,
+			Input: []string{"text", "image", "file"},
+			Price: longContext(protocol.Prices{Input: 2, Output: 10, CacheRead: f(0.1), CacheWrite: f(2.5)}, protocol.Prices{Input: 4, Output: 15, CacheRead: f(0.2), CacheWrite: f(5)}),
 		},
 		{
 			ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 1, OutputCostPer1M: 5,
+			Input: []string{"text", "image", "file"},
+			Price: longContext(protocol.Prices{Input: 1, Output: 5, CacheRead: f(0.05), CacheWrite: f(1.25)}, protocol.Prices{Input: 2, Output: 7.5, CacheRead: f(0.1), CacheWrite: f(2.5)}),
 		},
 		{
 			ID: "gpt-6-luna", Name: "GPT-6 Luna",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"}, InputCostPer1M: 0.1, OutputCostPer1M: 0.5,
+			Input: []string{"text", "image", "file"},
+			Price: longContext(protocol.Prices{Input: 0.1, Output: 0.5, CacheRead: f(0.01), CacheWrite: f(0.125)}, protocol.Prices{Input: 0.2, Output: 0.75, CacheRead: f(0.02), CacheWrite: f(0.25)}),
 		},
 	}
 	binds := map[string]bool{"gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.1-terra": false, "gpt-6-luna": false}
 	for i := range models {
 		b := binds[models[i].ID]
 		models[i].BindsReasoning = &b
-		models[i].DearerAbove = 272_000
 	}
 	return models
 }
 
-func longContextPricing(base, high pricing.ModelCost) *pricing.ModelPricing {
-	return &pricing.ModelPricing{
-		Base: base,
-		Tiers: []pricing.Tier{
-			{AboveInputTokens: 272_000, Cost: high},
-		},
-	}
+// longContext is a price that is dearer for the whole of a call once its prompt is over 272,000
+// tokens.
+func longContext(base, high protocol.Prices) *protocol.ModelPrice {
+	return &protocol.ModelPrice{Prices: base, Above: []protocol.PriceTier{{InputTokens: 272_000, Prices: high}}}
 }
 
-// CatalogPricing maps OpenAI model IDs to their tiered pricing schedules.
-func CatalogPricing() map[string]*pricing.ModelPricing {
-	return modelPricing
-}
+var f = pricing.FloatPtr
 
-var modelPricing = map[string]*pricing.ModelPricing{
-	"gpt-6.2-astra": longContextPricing(
-		pricing.ModelCost{Input: 8, Output: 40, CacheRead: pricing.FloatPtr(0.4), CacheWrite: pricing.FloatPtr(10)},
-		pricing.ModelCost{Input: 16, Output: 60, CacheRead: pricing.FloatPtr(0.8), CacheWrite: pricing.FloatPtr(20)},
-	),
-	"gpt-6.2-sol": longContextPricing(
-		pricing.ModelCost{Input: 2, Output: 10, CacheRead: pricing.FloatPtr(0.1), CacheWrite: pricing.FloatPtr(2.5)},
-		pricing.ModelCost{Input: 4, Output: 15, CacheRead: pricing.FloatPtr(0.2), CacheWrite: pricing.FloatPtr(5)},
-	),
-	"gpt-6.1-terra": longContextPricing(
-		pricing.ModelCost{Input: 1, Output: 5, CacheRead: pricing.FloatPtr(0.05), CacheWrite: pricing.FloatPtr(1.25)},
-		pricing.ModelCost{Input: 2, Output: 7.5, CacheRead: pricing.FloatPtr(0.1), CacheWrite: pricing.FloatPtr(2.5)},
-	),
-	"gpt-6-luna": longContextPricing(
-		pricing.ModelCost{Input: 0.1, Output: 0.5, CacheRead: pricing.FloatPtr(0.01), CacheWrite: pricing.FloatPtr(0.125)},
-		pricing.ModelCost{Input: 0.2, Output: 0.75, CacheRead: pricing.FloatPtr(0.02), CacheWrite: pricing.FloatPtr(0.25)},
-	),
-}
+// modelPricing is each model's price, from the catalog.
+var modelPricing = pricing.ByModel(CatalogModels())
 
 // Provider implements core.ModelProvider for the OpenAI Responses API.
 type Provider struct {

@@ -3,27 +3,6 @@ package pricing
 
 import "github.com/acentricai/acentric-runtime/internal/protocol"
 
-// ModelCost holds US dollars per 1,000,000 tokens for a pricing tier.
-type ModelCost struct {
-	Input        float64
-	Output       float64
-	CacheRead    *float64
-	CacheWrite   *float64
-	CacheWrite1h *float64
-}
-
-// Tier applies Cost to the entire request once totalInput strictly exceeds AboveInputTokens.
-type Tier struct {
-	AboveInputTokens int
-	Cost             ModelCost
-}
-
-// ModelPricing defines base rates and optional long-context tiers (sorted lowest AboveInputTokens first).
-type ModelPricing struct {
-	Base  ModelCost
-	Tiers []Tier
-}
-
 // Options customizes cost estimation for a single provider response.
 type Options struct {
 	Multiplier      float64 // defaults to 1.0 (e.g. 0.5 for OpenAI flex service tier)
@@ -35,9 +14,20 @@ type Options struct {
 // FloatPtr is a small helper for constructing optional rate fields.
 func FloatPtr(v float64) *float64 { return &v }
 
+// ByModel is each model's price, by its ID, for those that have one.
+func ByModel(models []protocol.ProviderModel) map[string]*protocol.ModelPrice {
+	out := make(map[string]*protocol.ModelPrice, len(models))
+	for _, m := range models {
+		if m.Price != nil {
+			out[m.ID] = m.Price
+		}
+	}
+	return out
+}
+
 // Estimate computes estimated USD cost for usage using the highest applicable tier.
 // Returns nil if pricing is nil or if billed tokens exist without a configured rate.
-func Estimate(usage protocol.Usage, p *ModelPricing, opts Options) *protocol.Cost {
+func Estimate(usage protocol.Usage, p *protocol.ModelPrice, opts Options) *protocol.Cost {
 	if p == nil {
 		return nil
 	}
@@ -49,10 +39,10 @@ func Estimate(usage protocol.Usage, p *ModelPricing, opts Options) *protocol.Cos
 		return nil
 	}
 
-	rates := p.Base
-	for _, tier := range p.Tiers {
-		if usage.TotalInput > tier.AboveInputTokens {
-			rates = tier.Cost
+	rates := p.Prices
+	for _, tier := range p.Above {
+		if usage.TotalInput > tier.InputTokens {
+			rates = tier.Prices
 		}
 	}
 

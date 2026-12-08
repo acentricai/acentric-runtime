@@ -26,13 +26,11 @@ type ProviderAuth struct {
 	Flow          SignInFlow       `json:"flow,omitempty"`
 }
 
-// BillingKind indicates metered API usage vs flat subscription plan billing.
+// BillingKind is how a provider's calls are counted. Every call is metered: a plan's too, which
+// is priced as the same call through the API would be.
 type BillingKind string
 
-const (
-	BillingMetered BillingKind = "metered"
-	BillingPlan    BillingKind = "plan"
-)
+const BillingMetered BillingKind = "metered"
 
 // CompactionMode indicates how a provider compacts long conversation histories.
 type CompactionMode string
@@ -59,16 +57,47 @@ type ProviderModel struct {
 	ContextWindow   int      `json:"contextWindow,omitempty"`
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	Input           []string `json:"input,omitempty"`
-	InputCostPer1M  float64  `json:"-"`
-	OutputCostPer1M float64  `json:"-"`
+	// Price is what its calls cost; nil when it is not known. A call's cost is worked out from it.
+	Price *ModelPrice `json:"price,omitempty"`
 	// BindsReasoning says whether the model's reasoning is tied to what came before it (the
 	// instructions, the tools, the account and every earlier message), so that reasoning sent
 	// after any of those changed is refused or thrown away. Nil takes the provider's
 	// Provider.BindsReasoning.
 	BindsReasoning *bool `json:"-"`
-	// DearerAbove is the prompt size, in tokens, from which every token of a call costs more,
-	// for a model that has such a price. Compaction keeps a metered conversation under it.
-	DearerAbove int `json:"-"`
+}
+
+// ModelPrice is a model's prices, in US dollars a million tokens.
+type ModelPrice struct {
+	Prices
+	// Above are dearer prices, lowest first, each for the whole of a call whose prompt is over
+	// its size.
+	Above []PriceTier `json:"above,omitempty"`
+}
+
+// Prices are a million tokens' prices. A kind of token with no price makes a call that has
+// some of it unpriced.
+type Prices struct {
+	Input  float64 `json:"input"`
+	Output float64 `json:"output"`
+	// CacheRead is a token read from the cache.
+	CacheRead *float64 `json:"cacheRead,omitempty"`
+	// CacheWrite is a token written to the cache; CacheWrite1h one kept there for an hour.
+	CacheWrite   *float64 `json:"cacheWrite,omitempty"`
+	CacheWrite1h *float64 `json:"cacheWrite1h,omitempty"`
+}
+
+// PriceTier is the prices of a call whose prompt is over InputTokens.
+type PriceTier struct {
+	InputTokens int `json:"inputTokens"`
+	Prices
+}
+
+// DearerAbove is the prompt size from which every token of a call costs more, or 0.
+func (m ProviderModel) DearerAbove() int {
+	if m.Price == nil || len(m.Price.Above) == 0 {
+		return 0
+	}
+	return m.Price.Above[0].InputTokens
 }
 
 // Provider is the read-only metadata returned by GET /v1/providers.
