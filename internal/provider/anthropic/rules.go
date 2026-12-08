@@ -14,11 +14,16 @@ const (
 )
 
 // ModelRules are the catalog's models' rules. Each keeps its thinking from one turn to the next
-// and ties it to the instructions, the tools and every earlier message. Only Fable 5.2 refuses
-// thinking sent after a change; the others may read it as if nothing changed. Opus 5.5 is not
-// said to be bound to its account, but is taken as bound: that is the safe answer.
-func ModelRules(levelInPlace bool) []provider.ModelRules {
+// and ties it to the instructions, the tools and every earlier message. Opus 5.5 is not said to
+// be bound to its account, but is taken as bound: that is the safe answer.
+//
+// Thinking sent after a change is dropped when the calls say drop_block. Without it, only
+// Fable 5.2 refuses it; the others may read it as if nothing changed.
+func ModelRules(levelInPlace, dropsStale bool) []provider.ModelRules {
 	model := func(id string, mismatch provider.Mismatch, reads ...string) provider.ModelRules {
+		if dropsStale {
+			mismatch = provider.MismatchDropped
+		}
 		return provider.ModelRules{
 			ID:     id,
 			Levels: provider.Each(),
@@ -41,13 +46,17 @@ func ModelRules(levelInPlace bool) []provider.ModelRules {
 
 // OtherModel is the rules of a model that is not in the catalog: a newer one, and the newer
 // ones all bind their thinking.
-func OtherModel(levelInPlace bool) provider.ModelRules {
+func OtherModel(levelInPlace, dropsStale bool) provider.ModelRules {
+	mismatch := provider.MismatchStale
+	if dropsStale {
+		mismatch = provider.MismatchDropped
+	}
 	return provider.ModelRules{
 		Levels: provider.Each(),
 		Reasoning: provider.ReasoningRules{
 			Kept:         true,
 			BoundTo:      provider.BoundToAll,
-			OnMismatch:   provider.MismatchStale,
+			OnMismatch:   mismatch,
 			LevelInPlace: levelInPlace,
 		},
 	}
@@ -63,8 +72,9 @@ func ProviderRules() provider.Rules {
 			Summary:          CompactionSummary,
 			KeptAtTurnChange: true,
 		},
-		Models: ModelRules(true),
-		Other:  OtherModel(true),
+		// Every call says drop_block.
+		Models: ModelRules(true, true),
+		Other:  OtherModel(true, true),
 	}
 }
 

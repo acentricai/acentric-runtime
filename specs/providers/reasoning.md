@@ -10,10 +10,10 @@ rules.
 
 | Model                      | Kept | Bound to                                  | After a change | Reads reasoning of            |
 | -------------------------- | ---- | ----------------------------------------- | -------------- | ----------------------------- |
-| `claude-fable-5-2`         | yes  | instructions, tools, webSearch, account   | refused        | Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 |
-| `claude-opus-5-5`          | yes  | instructions, tools, webSearch, account*  | stale          | Opus 5.5, Sonnet 5.5, Haiku 5.5 |
-| `claude-sonnet-5-5`        | yes  | instructions, tools, webSearch, account   | stale          | Sonnet 5.5, Haiku 5.5         |
-| `claude-haiku-5-5`         | yes  | instructions, tools, webSearch, account   | stale          | Haiku 5.5                     |
+| `claude-fable-5-2`         | yes  | instructions, tools, webSearch, account   | dropped        | Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 |
+| `claude-opus-5-5`          | yes  | instructions, tools, webSearch, account*  | dropped        | Opus 5.5, Sonnet 5.5, Haiku 5.5 |
+| `claude-sonnet-5-5`        | yes  | instructions, tools, webSearch, account   | dropped        | Sonnet 5.5, Haiku 5.5         |
+| `claude-haiku-5-5`         | yes  | instructions, tools, webSearch, account   | dropped        | Haiku 5.5                     |
 | `gpt-6.2-astra`            | yes  | instructions, tools, webSearch, account   | dropped        | Astra, Sol, Luna              |
 | `gpt-6.2-sol`              | yes  | instructions, tools, webSearch, account   | dropped        | Sol, Luna                     |
 | `gpt-6.1-terra`            | yes  | none                                      |                | Terra, Luna                   |
@@ -21,7 +21,8 @@ rules.
 | Fireworks models           | yes  | none                                      |                | any                           |
 
 The Claude plan's models are Anthropic's and declare the same, but Claude Code keeps that
-conversation. ChatGPT's models are OpenAI's and declare the same.
+conversation. It does not ask for thinking after a change to be dropped, so there Fable 5.2
+refuses it, and the others are `stale`. ChatGPT's models are OpenAI's and declare the same.
 
 \* Anthropic does not list Opus 5.5 as bound to its account. It is declared bound anyway,
 because that is the safe answer: losing reasoning costs some tokens, while sending reasoning that
