@@ -103,6 +103,8 @@ type GenerateParams struct {
 	Compact bool
 	// SessionID names the conversation, as the harness does for a provider's cache.
 	SessionID string
+	// CacheRetention names how long the provider is to keep what the call caches.
+	CacheRetention string
 	// Context is what the call is made under; nil is one that is never cancelled.
 	Context context.Context
 }
@@ -740,16 +742,17 @@ func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateT
 		ctx = context.Background()
 	}
 	res, err := prov.Generate(ctx, core.GenerateRequest{
-		Credential:   protocol.NewSecret(p.APIKey),
-		BaseURL:      p.BaseURL,
-		Model:        p.Model,
-		SystemPrompt: p.SystemPrompt,
-		Messages:     msgs,
-		Tools:        tools,
-		Reasoning:    p.Reasoning,
-		WebSearch:    p.WebSearch,
-		Compact:      p.Compact,
-		SessionID:    p.SessionID,
+		Credential:     protocol.NewSecret(p.APIKey),
+		BaseURL:        p.BaseURL,
+		Model:          p.Model,
+		SystemPrompt:   p.SystemPrompt,
+		Messages:       msgs,
+		Tools:          tools,
+		Reasoning:      p.Reasoning,
+		WebSearch:      p.WebSearch,
+		Compact:        p.Compact,
+		SessionID:      p.SessionID,
+		CacheRetention: p.CacheRetention,
 	})
 	if err != nil {
 		return GenerateTurnResult{}, err

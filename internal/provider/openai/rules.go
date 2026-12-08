@@ -77,6 +77,7 @@ var rules = ProviderRules()
 // Cache is how OpenAI caches: on its own, up to the end of the newest message it can, for 30
 // minutes, or 12 hours when prompt_cache_options.ttl says "12h".
 var Cache = provider.CacheRules{
+	Chosen: true,
 	Retentions: []provider.CacheRetention{
 		{Name: "30m", TTL: 30 * time.Minute, Write: 1.25},
 		{Name: "12h", TTL: 12 * time.Hour, Write: 2.5},

@@ -425,6 +425,9 @@ func (p *Provider) EndAccount(ctx context.Context, credBytes []byte) error {
 }
 
 func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+	if req.CacheRetention != "" {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "ChatGPT cannot be asked how long to keep its cache"}
+	}
 	start := p.now()
 	model := req.Model
 	if model == "" {
@@ -515,6 +518,8 @@ var profile = responses.Profile{
 	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
 	SearchPrice:     webSearchPrice,
 	HasSearchPrice:  true,
+	// A token written to be kept 12 hours, should a plan's call be.
+	LongWriteOfInput: openai.Cache.Retentions[1].Write,
 	Classify: func(f responses.Failure, message string) *core.ProviderError {
 		code := f.Code
 		if code == "" {

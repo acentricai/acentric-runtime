@@ -79,8 +79,15 @@ time again.
 | Haiku, above 100,000 | 0.5   | 0.625     | 1         | 0.05  |
 
 US dollars a million tokens. The engine marks the instructions and the newest block it can, at
-`5m`. A mark with the longer time has to come before one with the shorter. Usage says how many
-tokens were written at each, in `cache_creation`.
+`5m` unless the call asks for `1h`. A mark with the longer time has to come before one with the
+shorter. Usage says how many tokens were written at each, in `cache_creation`
+(`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`), and each is priced at its own.
+
+### A call can ask for its cache to be kept an hour
+
+A call that asks for `1h` puts `ttl: "1h"` on every mark it makes, so all of them are kept as
+long. One that asks for `5m`, or for none, marks as before. Any other retention is
+`invalid_request`, and nothing is sent.
 
 ## Failures
 
@@ -123,3 +130,8 @@ On 2026-12-09:
 
 Whether Opus 5.5's thinking is bound to its account needs two organisations, which we do not
 have.
+
+On 2026-12-09, asking for `1h`:
+
+- `ttl: "1h"` is taken with no beta. Usage puts the write in
+  `cache_creation.ephemeral_1h_input_tokens`, and the engine prices it at 2×.

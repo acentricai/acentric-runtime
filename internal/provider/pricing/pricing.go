@@ -5,10 +5,13 @@ import "github.com/acentricai/acentric-runtime/internal/protocol"
 
 // Options customizes cost estimation for a single provider response.
 type Options struct {
-	Multiplier      float64 // defaults to 1.0 (e.g. 0.5 for OpenAI flex service tier)
-	CacheWrite1h    int     // subset of usage.CacheWrite billed at the 1-hour TTL rate
-	WebSearchUSD    float64 // optional per-search fee (e.g. $0.01 for OpenAI hosted search)
-	HasWebSearchFee bool
+	Multiplier   float64 // defaults to 1.0 (e.g. 0.5 for OpenAI flex service tier)
+	CacheWrite1h int     // subset of usage.CacheWrite written at the longer retention (Anthropic's 1h, OpenAI's 12h)
+	// LongWriteOfInput, when not zero, is what a token written at the longer retention costs as
+	// a multiple of the input price; otherwise it costs the catalog's CacheWrite1h.
+	LongWriteOfInput float64
+	WebSearchUSD     float64 // optional per-search fee (e.g. $0.01 for OpenAI hosted search)
+	HasWebSearchFee  bool
 }
 
 // FloatPtr is a small helper for constructing optional rate fields.
@@ -55,7 +58,12 @@ func Estimate(usage protocol.Usage, p *protocol.ModelPrice, opts Options) *proto
 	if !ok {
 		return nil
 	}
-	hourWriteUSD, ok := partCost(opts.CacheWrite1h, rates.CacheWrite1h)
+	longRate := rates.CacheWrite1h
+	if opts.LongWriteOfInput > 0 {
+		rate := rates.Input * opts.LongWriteOfInput
+		longRate = &rate
+	}
+	hourWriteUSD, ok := partCost(opts.CacheWrite1h, longRate)
 	if !ok {
 		return nil
 	}
