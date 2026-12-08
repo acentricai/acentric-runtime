@@ -1,0 +1,40 @@
+/* Acentric base: fonts, reset, type roles. Needs tokens.css first. */
+@font-face{font-family:Gelasio;src:url(../fonts/gelasio.woff2) format('woff2');font-weight:400 700;font-display:swap}
+@font-face{font-family:Gelasio;src:url(../fonts/gelasio-italic.woff2) format('woff2');font-weight:400 700;font-style:italic;font-display:swap}
+@font-face{font-family:Inter;src:url(../fonts/inter.woff2) format('woff2');font-weight:100 900;font-display:swap}
+@font-face{font-family:'JetBrains Mono';src:url(../fonts/jetbrains-mono.woff2) format('woff2');font-weight:100 800;font-display:swap}
+
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--c-bg);color:var(--c-text);font:var(--type-body-weight) var(--type-body-size)/var(--type-body-line) var(--font-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-feature-settings:'cv11','ss01';transition:background-color var(--motion-base) var(--motion-ease-out),color var(--motion-base) var(--motion-ease-out)}
+::selection{background:var(--c-selection)}
+img,svg{display:block;max-width:100%}
+img{height:auto}
+:focus-visible{outline:2px solid var(--c-focus);outline-offset:2px;border-radius:var(--radius-sm)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:1ms!important;animation-duration:1ms!important}}
+
+/* Type roles */
+.t-display,.t-h1,.t-h2,.t-h3,.t-h4,.t-statement{font-family:var(--font-serif);font-weight:400;margin:0;text-wrap:balance}
+.t-display{font-size:var(--type-display-size);line-height:var(--type-display-line);letter-spacing:var(--type-display-tracking)}
+.t-h1{font-size:var(--type-h1-size);line-height:var(--type-h1-line);letter-spacing:var(--type-h1-tracking)}
+.t-h2{font-size:var(--type-h2-size);line-height:var(--type-h2-line);letter-spacing:var(--type-h2-tracking)}
+.t-h3{font-size:var(--type-h3-size);line-height:var(--type-h3-line);letter-spacing:var(--type-h3-tracking)}
+.t-h4{font-size:var(--type-h4-size);line-height:var(--type-h4-line);letter-spacing:var(--type-h4-tracking)}
+/* Statement: a serif paragraph that says what something is (home page). Not balanced: it wraps like prose. */
+.t-statement{font-size:var(--type-statement-size);line-height:var(--type-statement-line);letter-spacing:var(--type-statement-tracking);text-wrap:pretty}
+.t-title{font:var(--type-title-weight) var(--type-title-size)/var(--type-title-line) var(--font-sans);letter-spacing:var(--type-title-tracking);margin:0}
+.t-label{font:var(--type-label-weight) var(--type-label-size)/var(--type-label-line) var(--font-sans)}
+.t-body-lg{font-size:var(--type-body-lg-size);line-height:var(--type-body-lg-line);letter-spacing:var(--type-body-lg-tracking)}
+.t-body{font-size:var(--type-body-size);line-height:var(--type-body-line)}
+.t-small{font-size:var(--type-small-size);line-height:var(--type-small-line)}
+.t-code,code,kbd,pre{font-family:var(--font-mono);font-size:var(--type-code-size);line-height:var(--type-code-line)}
+.t-display em,.t-h1 em,.t-h2 em,.t-h3 em,.t-h4 em,.t-statement em{font-style:italic}
+.muted{color:var(--c-text-muted)}.faint{color:var(--c-text-faint)}
+.tabular{font-variant-numeric:tabular-nums}
+.prose{max-width:var(--layout-prose)}
+.prose p{margin:0 0 1em}
+/* Essay: long reading in the serif */
+.prose--essay{max-width:none;font:var(--type-essay-weight) var(--type-essay-size)/var(--type-essay-line) var(--font-serif)}
+.prose--essay p{margin:0 0 1.15em}
+.prose--essay a{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px;text-decoration-color:var(--c-border-strong)}
+.prose--essay a:hover{text-decoration-color:currentColor}
