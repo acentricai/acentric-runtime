@@ -155,9 +155,12 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		}
 	}
 
+	// Nothing is kept at Fireworks: every call sends the whole conversation, so a call that
+	// Fireworks stored would only be kept there, for up to 30 days.
 	payload := map[string]any{
 		"model": model,
 		"input": input,
+		"store": false,
 	}
 	if req.SystemPrompt != "" {
 		payload["instructions"] = req.SystemPrompt
@@ -202,7 +205,9 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	return result, nil
 }
 
-var tooLong = regexp.MustCompile(`(?i)prompt is too long|exceeds maximum context length`)
+// tooLong is what Fireworks says of a call longer than its model reads: "This model's maximum
+// context length is 1048576 tokens. However, your messages resulted in 1100013 tokens."
+var tooLong = regexp.MustCompile(`(?i)prompt is too long|maximum context length`)
 
 // profile is how Fireworks' responses are read. A response does not say which tier served it,
 // and a call here asks for no other.
@@ -243,8 +248,10 @@ func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {
 				}
 			}
 		case "reasoning":
-			if summaries, ok := item["summary"].([]any); ok {
-				for _, raw := range summaries {
+			// Fireworks gives the reasoning itself as its content, and its summary empty.
+			for _, key := range []string{"content", "summary"} {
+				parts, _ := item[key].([]any)
+				for _, raw := range parts {
 					if part, ok := raw.(map[string]any); ok {
 						if t, _ := part["text"].(string); t != "" {
 							reasonParts = append(reasonParts, t)
