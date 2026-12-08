@@ -67,9 +67,6 @@ OpenAI never refuses reasoning: it drops what is no good without a word. So ther
 
 ## Differs from the docs
 
-- **No input limit.** OpenAI reads at most 922,000 tokens of the 1,050,000-token context. The
-  catalog has only the context, so the engine's 80% threshold of 840,000 is under the limit, but
-  only just.
 - **Tools change in place on OpenAI.** The docs add tools with an `additional_tools` item, so the
   prefix stays the same. We send the whole list each call, so a change drops the reasoning on the
   6.2 models.
@@ -89,7 +86,8 @@ On 2026-12-09, reading `input_transformations`:
 - Astra and Sol take `low` to `max`. Terra and Luna take `none` too. All four refuse `minimal`,
   and default to `medium` and `all_turns`. All four take `all_turns` and `current_turn`.
 - A call of 915,000 tokens is taken, and one of 930,000 is `context_length_exceeded`: "Your
-  input exceeds the context window of this model".
+  input exceeds the context window of this model". On Luna, 921,006 tokens are taken and
+  923,006 are not: the limit is 922,000.
 - `configuration_update` and `additional_tools` items are taken.
 - A `compaction_trigger` call returns only the compaction item, with no `configuration_update`.
   After a compaction, the engine sends calls with the actor's own level again, so nothing is

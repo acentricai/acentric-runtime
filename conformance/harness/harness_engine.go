@@ -380,6 +380,11 @@ func (r *Runtime) SetFakeBindsReasoning(providerID string, binds bool) {
 	r.fakeByID(providerID).SetBindsReasoning(binds)
 }
 
+// SetFakeMaxInput sets the most tokens a fake provider's models read; zero is their whole window.
+func (r *Runtime) SetFakeMaxInput(providerID string, tokens int) {
+	r.fakeByID(providerID).SetMaxInput(tokens)
+}
+
 // EnqueueFakeContent queues an answer made of the given content blocks, with the given usage.
 func (r *Runtime) EnqueueFakeContent(providerID string, content []map[string]any, usage protocol.Usage) {
 	r.fakeByID(providerID).EnqueueResult(core.GenerateResult{

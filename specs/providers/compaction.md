@@ -28,9 +28,10 @@ after a switch: the engine sends an earlier compaction it can use, or the whole 
 
 ### A conversation is compacted at 80% of what its model reads
 
-The threshold is 80% of the model's `contextWindow`. A model with no window declared is taken as
-200,000 tokens. An agent can set its own threshold for
-a model.
+The threshold is 80% of what the model reads: its `contextWindow`, or its `maxInput` when that
+is less. A model with no window declared is taken as 200,000 tokens. OpenAI's models read
+922,000 of their 1,050,000, so a ChatGPT conversation is compacted at 737,600. An agent can set
+its own threshold for a model.
 
 ### A model with a dearer long context is compacted before it
 

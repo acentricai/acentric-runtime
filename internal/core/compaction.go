@@ -588,6 +588,8 @@ func compactionNumbers(dep *DeploymentRecord, prov ModelProvider, modelID string
 			break
 		}
 	}
+	// What the model reads of its window, which can be less.
+	window = rules.Model(modelID).InputLimit(window)
 	threshold = int(math.Floor(float64(window) * defaultCompactionShare))
 	// Before the conversation reaches a size its every token costs more at, where there is one
 	// and its calls are charged by the token.

@@ -26,6 +26,9 @@ func TestRulesAreWhatCallsShowed(t *testing.T) {
 		if !slices.Equal(rules.Reasoning.ReadableFrom, reads[m.ID]) {
 			t.Errorf("%s reads %v, want %v", m.ID, rules.Reasoning.ReadableFrom, reads[m.ID])
 		}
+		if rules.InputLimit(m.ContextWindow) != 922_000 {
+			t.Errorf("%s reads %d of %d", m.ID, rules.InputLimit(m.ContextWindow), m.ContextWindow)
+		}
 		if rules.Level(protocol.ReasoningLow) != "low" || !rules.Reasoning.LevelInPlace {
 			t.Errorf("%s: levels %v", m.ID, rules.Levels)
 		}

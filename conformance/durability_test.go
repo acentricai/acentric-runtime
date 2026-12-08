@@ -447,6 +447,61 @@ func TestDetachedAsyncBashAndCodeTasks(t *testing.T) {
 	}
 }
 
+// A model that reads less than its context window is compacted at 80% of what it reads.
+func TestCompactionThresholdIsOfWhatTheModelReads(t *testing.T) {
+	t.Run("A conversation is compacted at 80% of what its model reads", func(t *testing.T) {
+		rt := setupHarnessRuntime(t)
+		// Only the threshold is left to the model; a small part is kept, so there is something
+		// to compact.
+		retain := 20
+		def := protocol.AgentDefinition{
+			Providers: []protocol.AgentProviderDef{{ID: "fake", Compaction: map[string]protocol.ModelCompaction{
+				"fake-default": {RetainRecentTokens: &retain},
+			}}},
+			Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Input limit agent."},
+			Inputs:       []protocol.AgentInputDef{{Type: "msg", Schema: map[string]any{"type": "object"}}},
+		}
+		rt.RegisterScriptedBundle("// limit-v1", def, nil, nil, nil)
+		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
+			Agent: "limited", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// limit-v1",
+		}, "", nil)
+		var created protocol.CreateActorResponse
+		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/limited/actors", protocol.CreateActorRequest{
+			Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},
+		}, "", &created)
+		actorID := created.Actor.ID
+		send := func(text string) {
+			rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{
+				Type: "msg", Payload: json.RawMessage(`{"text":"` + text + `"}`),
+			}, "", nil)
+			rt.WaitActorIdle(t, actorID)
+		}
+		compactions := func() int {
+			var comps protocol.CompactionListResponse
+			rt.GetJSON(t, "/v1/actors/"+actorID+"/compactions", &comps)
+			return len(comps.Items)
+		}
+
+		// 900 tokens each time: far under 80% of the 128,000-token window.
+		rt.EnqueueFakeReplyWithUsage("fake", "Turn 1 answer.", protocol.Usage{TotalInput: 900, Input: 900, Output: 10})
+		send("turn 1")
+		rt.EnqueueFakeReplyWithUsage("fake", "Turn 2 answer.", protocol.Usage{TotalInput: 900, Input: 900, Output: 10})
+		send("turn 2")
+		if n := compactions(); n != 0 {
+			t.Fatalf("expected no compaction under the window's threshold, got %d", n)
+		}
+
+		// A model that reads 1,000 tokens of it is compacted at 800.
+		rt.SetFakeMaxInput("fake", 1000)
+		rt.EnqueueFakeReply("fake", "Summary of the conversation.")
+		rt.EnqueueFakeReply("fake", "Turn 3 answer.")
+		send("turn 3")
+		if n := compactions(); n != 1 {
+			t.Fatalf("expected one compaction at 80%% of what the model reads, got %d", n)
+		}
+	})
+}
+
 func TestAutoAndReactiveCompaction(t *testing.T) {
 	harness.Spec(t, "HAR-021")
 

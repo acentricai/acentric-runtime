@@ -24,6 +24,7 @@ They are declared in `internal/provider`, by each provider's adapter, as its `Ru
 
 ```shape ModelRules
 id         string                    The model's ID, as in the catalog
+maxInput?  integer                   The most tokens it reads, when that is less than its `contextWindow`
 levels     LevelMap                  What each of the engine's reasoning levels is sent as
 reasoning  ReasoningRules            What its reasoning needs to stay good
 ```
