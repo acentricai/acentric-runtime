@@ -160,19 +160,22 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	}
 	dc.machineID = rec.ID
 
-	if err := dc.send(handshakeCtx, protocol.DaemonFrame{Type: "ready", ID: rec.ID}); err != nil {
-		_ = ws.Close(websocket.StatusInternalError, "ready failed")
-		return
-	}
-
 	info := protocol.DaemonInfo{}
 	if authFrame.Info != nil {
 		info = *authFrame.Info
 	}
 	dc.info = info
 	_ = auth.MarkDaemonOnline(context.Background(), rec.ID, info)
+	ready, err := json.Marshal(protocol.DaemonFrame{Type: "ready", ID: rec.ID})
+	if err != nil {
+		_ = ws.Close(websocket.StatusInternalError, "ready failed")
+		return
+	}
 
-	// Register active connection and wake any WaitOnline waiters.
+	// Registered as the machine's connection before the daemon is told it is ready, so that what
+	// it does once it is (a command asked for as soon as it says it is connected) finds it
+	// online. Its writer is held meanwhile: nothing is sent on it before "ready" is.
+	dc.writeMu.Lock()
 	dc.since = time.Now()
 	dc.heard.Store(dc.since.UnixNano())
 	h.mu.Lock()
@@ -181,14 +184,6 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	waiters := h.waiters[rec.ID]
 	delete(h.waiters, rec.ID)
 	h.mu.Unlock()
-
-	for _, ch := range waiters {
-		close(ch)
-	}
-	// Closed without waiting on it: a daemon that went away, or froze, answers no close.
-	if old != nil {
-		_ = old.ws.CloseNow()
-	}
 
 	defer func() {
 		close(dc.done)
@@ -205,6 +200,19 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 		}
 		_ = ws.Close(websocket.StatusNormalClosure, "bye")
 	}()
+
+	err = ws.Write(handshakeCtx, websocket.MessageText, ready)
+	dc.writeMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+	// Closed without waiting on it: a daemon that went away, or froze, answers no close.
+	if old != nil {
+		_ = old.ws.CloseNow()
+	}
+	if err != nil {
+		return
+	}
 	go dc.watchSilence(h)
 
 	// Step 3: Multiplexed read loop.

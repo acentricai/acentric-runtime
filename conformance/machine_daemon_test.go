@@ -509,3 +509,25 @@ func TestMachineInstallServiceAndUpgrade(t *testing.T) {
 		t.Fatalf("expected %q among the service manager's calls:\n%s", wantStop, calls)
 	}
 }
+
+func TestAMachineIsOnlineOnceItsDaemonIsReady(t *testing.T) {
+	harness.Spec(t, "MACH-003")
+
+	rt := harness.Start(t)
+	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
+	machineID, token := enrolledMachine(t, rt, "ready-box")
+	stateDir := t.TempDir()
+
+	// [MACH-003] Each time the daemon says it is connected, a command asked for at once is run:
+	// the server had the machine online before it told the daemon it was ready.
+	for round := 0; round < 5; round++ {
+		ld := rt.StartLoopbackDaemonAs(t, harness.DaemonSetup{StateDir: stateDir, Home: t.TempDir(), MachineID: machineID, Token: token})
+		token = ""
+		resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+machineID+"/commands", protocol.RunMachineCommandRequest{Command: "echo ready"}, "", nil)
+		if resp.StatusCode == http.StatusConflict {
+			t.Fatalf("round %d: the machine was offline when its daemon was ready", round)
+		}
+		ld.Stop()
+		waitMachineOnline(t, rt, machineID, false, 5*time.Second)
+	}
+}
