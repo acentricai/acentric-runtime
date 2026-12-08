@@ -20,7 +20,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -35,10 +34,16 @@ import (
 )
 
 const (
-	maxShownImages   = 5
-	maxImageBytes    = 5 << 20 // 5 MiB
-	maxTailBytes     = 16 << 10
-	defaultTimeoutMs = 60_000
+	maxShownImages = 5
+	maxImageBytes  = 5 << 20 // 5 MiB
+	maxTailBytes   = 16 << 10
+
+	// DefaultStopGrace is how long a command asked to end has before it is killed.
+	DefaultStopGrace = 5 * time.Second
+	// DefaultOutputLimit is how many bytes a command may write before it is stopped.
+	DefaultOutputLimit = 256 << 20
+	// commandsKept is how long a command's folder is kept after its ending was acknowledged.
+	commandsKept = 7 * 24 * time.Hour
 
 	// StateDirName is the daemon's folder in its user's home: its identity, lock, logs and actors.
 	StateDirName = ".acentric-machine"
@@ -94,15 +99,22 @@ type Options struct {
 	// and gives up a connection the engine has been silent on, as after the sandbox slept.
 	PingInterval   time.Duration
 	SilenceTimeout time.Duration
-}
-
-type runningCmd struct {
-	actorID  string
-	hasTools bool
-	cancel   context.CancelFunc
-	pgid     int
-	imgMu    sync.Mutex
-	images   []protocol.ShownImage
+	// Home is what `~` is for a command: the user's home without it.
+	Home string
+	// Shell is the shell whose environment commands run in, asked once when the daemon starts
+	// ([MACH-017]). Empty leaves commands the daemon's own environment.
+	Shell string
+	// StopGrace is how long a command asked to end has before it is killed (5 s).
+	StopGrace time.Duration
+	// OutputLimit is how many bytes a command may write before it is stopped (256 MiB).
+	OutputLimit int64
+	// Poll is how often the commands that run are looked at (100 ms).
+	Poll time.Duration
+	// Program is the daemon's program, which an upgrade replaces: its own without it.
+	Program string
+	// OnReplaced is called once the program was replaced by an upgrade and the engine told:
+	// the daemon is to become the new program ([MACH-019]).
+	OnReplaced func()
 }
 
 // Daemon is a running acentric-machine instance.
@@ -115,6 +127,7 @@ type Daemon struct {
 	binDir     string
 	ipcPath    string
 	ipcLn      net.Listener
+	commands   *commands
 
 	wsMu      sync.Mutex
 	ws        *websocket.Conn
@@ -122,15 +135,20 @@ type Daemon struct {
 	proxyMu   sync.Mutex
 	proxyWait map[string]chan protocol.DaemonFrame
 	proxySeq  atomic.Int64
+	// announceMu keeps a connection's hello and the endings sent on it in order: an ending is
+	// either in the hello or sent after it, never both.
+	announceMu sync.Mutex
+	// upgrading is set while an upgrade is taken: one at a time.
+	upgrading atomic.Bool
 
-	cmdMu     sync.Mutex
-	byToken   map[string]*runningCmd
-	byCmdID   map[string]*runningCmd
 	connected chan struct{}
 	connOnce  sync.Once
+	stop      context.CancelFunc
 }
 
-// Start enrolls (if needed), acquires OS flock, launches local IPC, and connects outbound WS.
+// Start enrolls (if needed), acquires OS flock, finds the commands on its folder, launches
+// local IPC, and connects outbound WS. Commands it finds keep running, and those it starts
+// outlive it ([MACH-016]).
 func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = DefaultStateDir()
@@ -144,16 +162,30 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	if opts.SilenceTimeout <= 0 {
 		opts.SilenceTimeout = DefaultSilenceTimeout
 	}
+	if opts.Home == "" {
+		opts.Home, _ = os.UserHomeDir()
+	}
+	if opts.StopGrace <= 0 {
+		opts.StopGrace = DefaultStopGrace
+	}
+	if opts.OutputLimit <= 0 {
+		opts.OutputLimit = DefaultOutputLimit
+	}
+	if opts.Poll <= 0 {
+		opts.Poll = 100 * time.Millisecond
+	}
 	if err := os.MkdirAll(opts.StateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
 	}
-	for _, sub := range []string{"logs", "actors", "bin"} {
+	for _, sub := range []string{"tasks", "actors", "bin"} {
 		if err := os.MkdirAll(filepath.Join(opts.StateDir, sub), 0o700); err != nil {
 			return nil, err
 		}
 	}
 
-	// Acquire kernel flock instance lock (no stale PID files).
+	// Acquire kernel flock instance lock (no stale PID files). The file is not inherited by
+	// the commands, which outlive the daemon, nor by the program it becomes when it is upgraded,
+	// which takes the lock again.
 	lockPath := filepath.Join(opts.StateDir, "daemon.lock")
 	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -164,11 +196,12 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("another acentric-machine instance holds %s: %w", lockPath, err)
 	}
 
+	// The socket's path is the same each time the daemon starts on its folder: commands that
+	// outlived a daemon reach the next one by it.
 	ipcPath := filepath.Join(opts.StateDir, "ipc.sock")
 	if len(ipcPath) > 95 {
-		b := make([]byte, 8)
-		_, _ = rand.Read(b)
-		ipcPath = filepath.Join("/tmp", "am-"+hex.EncodeToString(b)+".sock")
+		sum := sha256.Sum256([]byte(opts.StateDir))
+		ipcPath = filepath.Join(os.TempDir(), "am-"+hex.EncodeToString(sum[:8])+".sock")
 	}
 
 	d := &Daemon{
@@ -178,8 +211,6 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		binDir:     filepath.Join(opts.StateDir, "bin"),
 		ipcPath:    ipcPath,
 		proxyWait:  make(map[string]chan protocol.DaemonFrame),
-		byToken:    make(map[string]*runningCmd),
-		byCmdID:    make(map[string]*runningCmd),
 		connected:  make(chan struct{}),
 	}
 	if d.opts.Version == "" {
@@ -194,13 +225,65 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		_ = d.Close()
 		return nil, err
 	}
+	environ := OwnEnvironment()
+	if opts.Shell != "" {
+		program := opts.BinaryPath
+		if program == "" {
+			program, _ = OwnProgram()
+		}
+		asked := time.Now()
+		if env, err := CaptureEnvironment(opts.Shell, opts.Home, program, EnvironmentWait); err == nil {
+			environ = env
+			logf("environment read from %s in %d ms", opts.Shell, time.Since(asked).Milliseconds())
+		} else {
+			logf("the environment could not be read from %s: %v. Commands run in the daemon's own", opts.Shell, err)
+		}
+	}
+	cmds, err := openCommands(commandsOptions{
+		dir: filepath.Join(opts.StateDir, "tasks"), home: opts.Home, bin: d.binDir,
+		stopGrace: opts.StopGrace, outputMax: opts.OutputLimit, tailBytes: maxTailBytes,
+		keep: commandsKept, actorsDir: filepath.Join(opts.StateDir, "actors"), ipcSocket: ipcPath,
+		environ: environ, bootMillis: bootMillis,
+	})
+	if err != nil {
+		_ = d.Close()
+		return nil, err
+	}
+	d.commands = cmds
 	if err := d.startIPC(); err != nil {
 		_ = d.Close()
 		return nil, err
 	}
 
+	ctx, d.stop = context.WithCancel(ctx)
+	go d.watchCommands(ctx)
 	go d.connectLoop(ctx)
 	return d, nil
+}
+
+// logf says what the daemon has to say of itself, on its stderr: a service keeps it.
+func logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "acentric-machine: "+format+"\n", args...)
+}
+
+// watchCommands looks at the commands that run, whether there is a connection or not: what
+// ended is stored, and sent when there is one.
+func (d *Daemon) watchCommands(ctx context.Context) {
+	ticker := time.NewTicker(d.opts.Poll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		d.announceMu.Lock()
+		ended := d.commands.tick()
+		for _, e := range ended {
+			_ = d.sendWS(ctx, e.frame())
+		}
+		d.announceMu.Unlock()
+	}
 }
 
 // WaitConnected blocks until the daemon completes its first Ed25519 WS handshake.
@@ -213,18 +296,22 @@ func (d *Daemon) WaitConnected(ctx context.Context) error {
 	}
 }
 
-// Close releases IPC socket, WS connection, and flock cleanly.
+// Close releases IPC socket, WS connection, and flock cleanly. The commands that run go on.
 func (d *Daemon) Close() error {
+	if d.stop != nil {
+		d.stop()
+	}
 	if d.ipcLn != nil {
 		_ = d.ipcLn.Close()
 		_ = os.Remove(d.ipcPath)
 	}
 	d.wsMu.Lock()
-	if d.ws != nil {
-		_ = d.ws.Close(websocket.StatusNormalClosure, "daemon closing")
-		d.ws = nil
-	}
+	ws := d.ws
+	d.ws = nil
 	d.wsMu.Unlock()
+	if ws != nil {
+		_ = ws.Close(websocket.StatusNormalClosure, "daemon closing")
+	}
 	if d.lockFile != nil {
 		_ = syscall.Flock(int(d.lockFile.Fd()), syscall.LOCK_UN)
 		_ = d.lockFile.Close()
@@ -431,23 +518,23 @@ func (d *Daemon) handleIPCConn(conn net.Conn) {
 		return
 	}
 
-	d.cmdMu.Lock()
-	rc := d.byToken[req.Token]
-	d.cmdMu.Unlock()
-	if rc == nil {
+	meta, dir, ok := d.commands.byToken(req.Token)
+	if !ok {
 		writeIPCResp(conn, ipcResponse{Error: "invalid or expired command token"})
 		return
 	}
 
 	switch req.Op {
 	case "show":
-		if err := d.captureShownImages(rc, req.Paths); err != nil {
-			writeIPCResp(conn, ipcResponse{Error: err.Error()})
-			return
+		for _, p := range req.Paths {
+			if err := d.commands.showImage(dir, p); err != nil {
+				writeIPCResp(conn, ipcResponse{Error: err.Error()})
+				return
+			}
 		}
 		writeIPCResp(conn, ipcResponse{OK: true})
 	case "tools":
-		if !rc.hasTools {
+		if !meta.HasTools {
 			writeIPCResp(conn, ipcResponse{Error: "tools CLI is not enabled for this command"})
 			return
 		}
@@ -456,7 +543,7 @@ func (d *Daemon) handleIPCConn(conn net.Conn) {
 			return
 		}
 		toolReq := *req.ToolReq
-		toolReq.ActorID = rc.actorID
+		toolReq.ActorID = meta.ActorID
 		raw, err := d.forwardToolProxy(context.Background(), toolReq)
 		if err != nil {
 			writeIPCResp(conn, ipcResponse{Error: err.Error()})
@@ -466,40 +553,6 @@ func (d *Daemon) handleIPCConn(conn net.Conn) {
 	default:
 		writeIPCResp(conn, ipcResponse{Error: "unknown IPC op: " + req.Op})
 	}
-}
-
-func (d *Daemon) captureShownImages(rc *runningCmd, paths []string) error {
-	for _, p := range paths {
-		rc.imgMu.Lock()
-		count := len(rc.images)
-		rc.imgMu.Unlock()
-		if count >= maxShownImages {
-			return fmt.Errorf("at most %d images may be shown per command", maxShownImages)
-		}
-		info, err := os.Stat(p)
-		if err != nil {
-			return err
-		}
-		if info.Size() > maxImageBytes {
-			return fmt.Errorf("%s exceeds 5 MiB image limit", p)
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		mt := detectImageMediaType(data)
-		if mt == "" {
-			return fmt.Errorf("%s is not a supported PNG, JPEG, GIF, or WebP image", p)
-		}
-		rc.imgMu.Lock()
-		rc.images = append(rc.images, protocol.ShownImage{
-			Path:      p,
-			MediaType: mt,
-			Data:      base64.StdEncoding.EncodeToString(data),
-		})
-		rc.imgMu.Unlock()
-	}
-	return nil
 }
 
 func (d *Daemon) forwardToolProxy(ctx context.Context, req protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
@@ -622,9 +675,31 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 		return fmt.Errorf("auth rejected: %s", ready.Error)
 	}
 
-	d.wsMu.Lock()
-	d.ws = ws
-	d.wsMu.Unlock()
+	// What the machine has is said first: the commands that run, and each ending the engine
+	// has not acknowledged, which it is sent again ([MACH-016]).
+	d.announceMu.Lock()
+	hello := protocol.DaemonFrame{Type: "hello", Running: d.commands.runningRefs()}
+	unacked := d.commands.unackedEndings()
+	for _, e := range unacked {
+		hello.Ended = append(hello.Ended, protocol.DaemonCommandRef{ActorID: e.ActorID, Task: e.Task})
+	}
+	announced := writeFrame(ctx, ws, hello)
+	for _, e := range unacked {
+		if announced != nil {
+			break
+		}
+		announced = writeFrame(ctx, ws, e.frame())
+	}
+	if announced == nil {
+		d.wsMu.Lock()
+		d.ws = ws
+		d.wsMu.Unlock()
+	}
+	d.announceMu.Unlock()
+	if announced != nil {
+		_ = ws.CloseNow()
+		return announced
+	}
 	d.connOnce.Do(func() { close(d.connected) })
 
 	defer func() {
@@ -656,9 +731,11 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 		}
 		switch f.Type {
 		case "exec":
-			go d.handleExec(ctx, f)
+			d.handleExec(ctx, f)
 		case "stop_cmd":
-			d.handleStopCmd(f.ID)
+			_ = d.commands.stop(f.ActorID, f.Task, "stop")
+		case "ack":
+			d.commands.acked(f.ActorID, f.Task)
 		case "file_read":
 			go d.handleFileRead(ctx, f)
 		case "file_write":
@@ -703,60 +780,59 @@ func (d *Daemon) watchConnection(ctx context.Context, ws *websocket.Conn, heard 
 	}
 }
 
+// handleUpgrade takes the engine's build in place of this one, answers, and has the daemon
+// become it ([MACH-019]).
 func (d *Daemon) handleUpgrade(ctx context.Context, f protocol.DaemonFrame) {
-	if strings.TrimSpace(f.URL) == "" {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: "upgrade URL is required"})
+	answer := func(frame protocol.DaemonFrame) {
+		frame.Type, frame.ID = "upgrade_result", f.ID
+		_ = d.sendWS(context.Background(), frame)
+	}
+	if !d.upgrading.CompareAndSwap(false, true) {
+		answer(protocol.DaemonFrame{Error: "an upgrade is under way already"})
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
+	program := d.opts.Program
+	if program == "" {
+		var err error
+		if program, err = OwnProgram(); err != nil {
+			d.upgrading.Store(false)
+			answer(protocol.DaemonFrame{Error: err.Error()})
+			return
+		}
+	}
+	client := &http.Client{Transport: d.httpClient.Transport, Timeout: 10 * time.Minute}
+	url := f.URL
+	// A path is of the engine the daemon enrolled with.
+	if strings.HasPrefix(url, "/") {
+		url = d.identity.ServerURL + url
+	}
+	updated, err := fetchProgram(ctx, client, url, program, f.SHA256)
 	if err != nil {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
+		d.upgrading.Store(false)
+		answer(protocol.DaemonFrame{Error: err.Error()})
 		return
-	}
-	resp, err := d.httpClient.Do(req)
-	if err != nil {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: fmt.Sprintf("download HTTP %d", resp.StatusCode)})
-		return
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
-	if err != nil {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
-		return
-	}
-	sum := sha256.Sum256(data)
-	gotHex := hex.EncodeToString(sum[:])
-	if f.SHA256 != "" && !strings.EqualFold(gotHex, strings.TrimSpace(f.SHA256)) {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{
-			Type:  "upgrade_result",
-			ID:    f.ID,
-			Error: fmt.Sprintf("sha256 mismatch: got %s expected %s", gotHex, f.SHA256),
-		})
-		return
-	}
-	// Atomically stage the verified binary inside StateDir/bin/acentric-machine.staged.
-	staged := filepath.Join(d.binDir, "acentric-machine.staged")
-	if err := os.WriteFile(staged, data, 0o755); err != nil {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "upgrade_result", ID: f.ID, Error: err.Error()})
-		return
-	}
-	newVer := f.Version
-	if newVer == "" {
-		newVer = protocol.Version
 	}
 	d.wsMu.Lock()
-	d.opts.Version = newVer
+	version := d.opts.Version
 	d.wsMu.Unlock()
+	answer(protocol.DaemonFrame{Updated: updated, Version: version})
+	if !updated {
+		d.upgrading.Store(false)
+		return
+	}
+	logf("the program was replaced by the engine's build: it starts again as that")
+	if d.opts.OnReplaced != nil {
+		d.opts.OnReplaced()
+	}
+}
 
-	_ = d.sendWS(context.Background(), protocol.DaemonFrame{
-		Type:    "upgrade_result",
-		ID:      f.ID,
-		Version: newVer,
-	})
+// writeFrame writes one frame on a connection that is not yet the daemon's own.
+func writeFrame(ctx context.Context, ws *websocket.Conn, frame protocol.DaemonFrame) error {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	return ws.Write(ctx, websocket.MessageText, raw)
 }
 
 func (d *Daemon) sendWS(ctx context.Context, frame protocol.DaemonFrame) error {
@@ -775,142 +851,15 @@ func (d *Daemon) sendWS(ctx context.Context, frame protocol.DaemonFrame) error {
 	return ws.Write(ctx, websocket.MessageText, raw)
 }
 
+// handleExec starts a command, and answers once it runs, with where its output goes. Its
+// ending is sent when it ends ([MACH-016]).
 func (d *Daemon) handleExec(ctx context.Context, f protocol.DaemonFrame) {
-	timeoutMs := f.TimeoutMs
-	if timeoutMs <= 0 {
-		timeoutMs = defaultTimeoutMs
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
-
-	tokBytes := make([]byte, 16)
-	_, _ = rand.Read(tokBytes)
-	cmdToken := hex.EncodeToString(tokBytes)
-
-	rc := &runningCmd{
-		actorID:  f.ActorID,
-		hasTools: f.HasTools,
-		cancel:   cancel,
-	}
-	d.cmdMu.Lock()
-	d.byToken[cmdToken] = rc
-	if f.ID != "" {
-		d.byCmdID[f.ID] = rc
-	}
-	d.cmdMu.Unlock()
-	defer func() {
-		d.cmdMu.Lock()
-		delete(d.byToken, cmdToken)
-		if f.ID != "" {
-			delete(d.byCmdID, f.ID)
-		}
-		d.cmdMu.Unlock()
-	}()
-
-	cwd := expandHome(f.Cwd)
-	if cwd == "" {
-		cwd, _ = os.UserHomeDir()
-	}
-
-	env := append([]string(nil), os.Environ()...)
-	// Prepend binDir so `show` and `tools` symlinks are on PATH.
-	pathVal := d.binDir + string(os.PathListSeparator) + os.Getenv("PATH")
-	env = setEnvVar(env, "PATH", pathVal)
-	env = setEnvVar(env, "ACENTRIC_IPC_SOCKET", d.ipcPath)
-	env = setEnvVar(env, "ACENTRIC_CMD_TOKEN", cmdToken)
-
-	if f.ActorID != "" {
-		actorDir := filepath.Join(d.opts.StateDir, "actors", f.ActorID)
-		_ = os.MkdirAll(actorDir, 0o700)
-		env = setEnvVar(env, "ACTOR_DIR", actorDir)
-	}
-	for k, v := range f.Env {
-		env = setEnvVar(env, k, v)
-	}
-
-	logID := f.ID
-	if logID == "" {
-		logID = cmdToken[:8]
-	}
-	logPath := filepath.Join(d.opts.StateDir, "logs", logID+".log")
-
-	cmd := exec.CommandContext(cmdCtx, "bash", "-c", f.Command)
-	cmd.Dir = cwd
-	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	var stdoutBuf, stderrBuf, combinedBuf bytes.Buffer
-	cmd.Stdout = io.MultiWriter(&stdoutBuf, &combinedBuf)
-	cmd.Stderr = io.MultiWriter(&stderrBuf, &combinedBuf)
-
-	start := time.Now()
-	if err := cmd.Start(); err != nil {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "exec_result", ID: f.ID, Error: err.Error()})
+	logPath, err := d.commands.run(f)
+	if err != nil {
+		_ = d.sendWS(ctx, protocol.DaemonFrame{Type: "exec_started", ID: f.ID, ActorID: f.ActorID, Task: f.Task, Error: err.Error()})
 		return
 	}
-	d.cmdMu.Lock()
-	rc.pgid = cmd.Process.Pid
-	d.cmdMu.Unlock()
-
-	waitErr := cmd.Wait()
-	ranMs := time.Since(start).Milliseconds()
-
-	combined := combinedBuf.Bytes()
-	_ = os.WriteFile(logPath, combined, 0o600)
-
-	exitCode := 0
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else {
-			exitCode = -1
-		}
-	}
-
-	tail := string(combined)
-	if len(tail) > maxTailBytes {
-		tail = tail[len(tail)-maxTailBytes:]
-	}
-	lines := bytes.Count(combined, []byte{'\n'})
-	if len(combined) > 0 && combined[len(combined)-1] != '\n' {
-		lines++
-	}
-
-	rc.imgMu.Lock()
-	imgs := append([]protocol.ShownImage(nil), rc.images...)
-	rc.imgMu.Unlock()
-
-	_ = d.sendWS(context.Background(), protocol.DaemonFrame{
-		Type:   "exec_result",
-		ID:     f.ID,
-		Exit:   &exitCode,
-		RanMs:  ranMs,
-		Bytes:  int64(len(combined)),
-		Lines:  lines,
-		Tail:   tail,
-		Stdout: stdoutBuf.String(),
-		Stderr: stderrBuf.String(),
-		Log:    logPath,
-		Images: imgs,
-	})
-}
-
-func (d *Daemon) handleStopCmd(cmdID string) {
-	d.cmdMu.Lock()
-	rc := d.byCmdID[cmdID]
-	var pgid int
-	if rc != nil {
-		pgid = rc.pgid
-	}
-	d.cmdMu.Unlock()
-	if rc == nil {
-		return
-	}
-	if pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	}
-	rc.cancel()
+	_ = d.sendWS(ctx, protocol.DaemonFrame{Type: "exec_started", ID: f.ID, ActorID: f.ActorID, Task: f.Task, Log: logPath})
 }
 
 func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
@@ -1007,17 +956,6 @@ func expandHome(p string) string {
 		return filepath.Join(home, p)
 	}
 	return p
-}
-
-func setEnvVar(env []string, key, val string) []string {
-	prefix := key + "="
-	for i, e := range env {
-		if strings.HasPrefix(e, prefix) {
-			env[i] = prefix + val
-			return env
-		}
-	}
-	return append(env, prefix+val)
 }
 
 func detectImageMediaType(data []byte) string {

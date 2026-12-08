@@ -189,6 +189,40 @@ func (s *Server) handleCancelUpdate(w http.ResponseWriter, r *http.Request, p pr
 	writeJSON(w, http.StatusOK, res)
 }
 
+// handleInstallScript hands out the script that installs the machine program from this engine,
+// with the engine's address written in ([MACH-020]).
+func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
+	if s.deps.InstallScript == nil {
+		writeError(w, http.StatusNotFound, protocol.ErrNotFound, "this engine hands out no install script", nil)
+		return
+	}
+	text, ok := s.deps.InstallScript(s.serverOf(r))
+	if !ok {
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "the server's address is not one the install script can carry", nil)
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write([]byte(text))
+}
+
+// serverOf is where this engine is reached, as a request to it says: its public address when it
+// has one. Behind a proxy that ends HTTPS, the request came in over HTTPS.
+func (s *Server) serverOf(r *http.Request) string {
+	if s.deps.PublicURL != "" {
+		return strings.TrimRight(s.deps.PublicURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); proto == "http" || proto == "https" {
+		scheme = proto
+	}
+	return scheme + "://" + r.Host
+}
+
 func (s *Server) handleDownloadMachineBinary(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Ops == nil {
 		writeError(w, http.StatusNotFound, protocol.ErrNotFound, "downloads unavailable", nil)

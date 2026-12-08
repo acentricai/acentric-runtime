@@ -27,6 +27,13 @@ type Deps struct {
 	MachineWS     MachineConnector
 	Ops           *core.OpsService
 	OnHTTPRequest func(method, route string, status int, dur time.Duration)
+	// PublicURL is where people reach the server, when it was told: without it, where each
+	// request says it came to.
+	PublicURL string
+	// InstallScript is the script that installs the machine program from the engine at server,
+	// or false when server is not an address it can carry ([MACH-020]). Without it, the engine
+	// serves none.
+	InstallScript func(server string) (string, bool)
 }
 
 // Server exposes Acentric's /v1 HTTP and WebSocket API.
@@ -216,6 +223,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/updates", s.requireAuth(s.handleGetUpdates))
 	s.mux.HandleFunc("POST /v1/updates/request", s.requireAuth(s.handleRequestUpdate))
 	s.mux.HandleFunc("DELETE /v1/updates/request", s.requireAuth(s.handleCancelUpdate))
+	s.mux.HandleFunc("GET /install.sh", s.handleInstallScript)
 	s.mux.HandleFunc("GET /downloads/machine/{os}/{arch}/acentric-machine", s.handleDownloadMachineBinary)
 	s.mux.HandleFunc("GET /downloads/machine/{os}/{arch}/acentric-machine.sha256", s.handleDownloadMachineBinarySHA256)
 

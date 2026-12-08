@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/crypto v0.60.0
+	golang.org/x/sys v0.50.0
 	modernc.org/quickjs v0.27.0
 	modernc.org/sqlite v1.64.0
 )
@@ -20,7 +21,6 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/libquickjs v0.14.0 // indirect

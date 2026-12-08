@@ -3,6 +3,8 @@ package harness
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -22,30 +24,50 @@ func HostPlatform() (string, string) {
 	return runtime.GOOS, runtime.GOARCH
 }
 
-// StartOutdatedLoopbackDaemon starts a real loopback daemon reporting an older version (e.g. "0.0.1-old").
+// StartOutdatedLoopbackDaemon starts a real loopback daemon reporting an older version (e.g.
+// "0.0.1-old"). Its program is a copy of the built one, which an upgrade replaces; once replaced,
+// the daemon starts again on its folder, in place of becoming the new program, as the version
+// the engine hands out.
 func (r *Runtime) StartOutdatedLoopbackDaemon(t *testing.T, machineID, token, version string) *LoopbackDaemon {
 	t.Helper()
 	bin := MachineBinaryPath(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	d, err := daemon.Start(ctx, daemon.Options{
-		StateDir:   t.TempDir(),
-		BinaryPath: bin,
-		Version:    version,
-		Provision: &daemon.Provision{
-			ServerURL: r.BaseURL,
-			MachineID: machineID,
-			Token:     token,
-		},
-	})
+	program := filepath.Join(t.TempDir(), "acentric-machine")
+	data, err := os.ReadFile(bin)
 	if err != nil {
-		cancel()
-		t.Fatalf("start outdated daemon: %v", err)
+		t.Fatalf("read the machine program: %v", err)
 	}
-	ld := &LoopbackDaemon{StateDir: "", d: d, cancel: cancel}
+	if err := os.WriteFile(program, data, 0o755); err != nil {
+		t.Fatalf("copy the machine program: %v", err)
+	}
+	ld := &LoopbackDaemon{StateDir: t.TempDir(), Program: program}
+	var start func(version string, prov *daemon.Provision)
+	start = func(version string, prov *daemon.Provision) {
+		ctx, cancel := context.WithCancel(context.Background())
+		d, err := daemon.Start(ctx, daemon.Options{
+			StateDir:   ld.StateDir,
+			BinaryPath: bin,
+			Program:    program,
+			Version:    version,
+			Provision:  prov,
+			OnReplaced: func() {
+				go func() {
+					ld.Stop()
+					start(protocol.Version, nil)
+				}()
+			},
+		})
+		if err != nil {
+			cancel()
+			t.Errorf("start outdated daemon: %v", err)
+			return
+		}
+		ld.set(d, cancel)
+	}
+	start(version, &daemon.Provision{ServerURL: r.BaseURL, MachineID: machineID, Token: token})
 	t.Cleanup(ld.Stop)
 	waitCtx, wCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer wCancel()
-	if err := d.WaitConnected(waitCtx); err != nil {
+	if err := ld.current().WaitConnected(waitCtx); err != nil {
 		t.Fatalf("outdated daemon WaitConnected: %v", err)
 	}
 	return ld

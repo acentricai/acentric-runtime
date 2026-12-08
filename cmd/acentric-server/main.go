@@ -24,6 +24,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/executor/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/executor/workerd"
 	"github.com/acentricai/acentric-runtime/internal/machine"
+	"github.com/acentricai/acentric-runtime/internal/machine/install"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -350,6 +351,14 @@ func runServe(logger *slog.Logger, args []string) {
 		BaseURL: *boatURL,
 	}))
 	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, *publicURL, nil)
+	// The public address when it was given: without it, the install script says the address each
+	// request came to.
+	givenPublicURL := ""
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "public-url" {
+			givenPublicURL = *publicURL
+		}
+	})
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
@@ -392,6 +401,8 @@ func runServe(logger *slog.Logger, args []string) {
 	srv := &http.Server{
 		Addr: *addr,
 		Handler: server.New(server.Deps{
+			PublicURL:     givenPublicURL,
+			InstallScript: install.Script,
 			Auth:          authSvc,
 			Accounts:      accountSvc,
 			Agents:        agentSvc,
@@ -437,6 +448,11 @@ func runServe(logger *slog.Logger, args []string) {
 		}()
 	}
 
+	// Commands that went on on machines while the engine was away are waited for again, before
+	// any daemon connects to say how they ended.
+	if err := machineSvc.ResumeCommands(ctx); err != nil {
+		logger.Error("machine command recovery failed", "error", err)
+	}
 	if recovered, err := harnessSvc.RecoverAll(ctx); err != nil {
 		logger.Error("boot recovery failed", "error", err)
 	} else if recovered > 0 {

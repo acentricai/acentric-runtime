@@ -36,6 +36,11 @@ type MachineService struct {
 	waking  map[string]chan error
 	stateMu sync.Mutex
 	life    *sandboxLife
+	// direct are the direct commands whose ending is waited for: each closed once it is stored.
+	directMu sync.Mutex
+	direct   map[string]chan struct{}
+	// changing keeps one change of a direct command's row from undoing another.
+	changing sync.Mutex
 }
 
 // NewMachineService constructs a MachineService.
@@ -62,6 +67,7 @@ func NewMachineService(
 		now:       now,
 		waking:    make(map[string]chan error),
 		life:      newSandboxLife(),
+		direct:    make(map[string]chan struct{}),
 	}
 }
 
@@ -307,6 +313,8 @@ func (s *MachineService) DeleteMachine(ctx context.Context, p protocol.Principal
 	}
 	if s.transport != nil {
 		s.transport.Disconnect(rec.ID)
+		// What was waited for there is lost with it.
+		s.transport.Forget(rec.ID)
 	}
 	if err := s.store.DeleteMachine(ctx, rec.ID); err != nil {
 		return err
@@ -389,7 +397,9 @@ func (s *MachineService) upgradeOneOnline(ctx context.Context, p protocol.Princi
 		upd.Error = &msg
 		return upd
 	}
-	dlURL := strings.TrimRight(s.serverURL, "/") + "/downloads/machine/" + osName + "/" + arch + "/acentric-machine"
+	// A path: the daemon fetches it from the engine it enrolled with, which is where it reaches
+	// this one, whatever this one was told its address is.
+	dlURL := "/downloads/machine/" + osName + "/" + arch + "/acentric-machine"
 	newVer, err := s.transport.Upgrade(ctx, rec.ID, protocol.Version, dlURL, shaHex)
 	if err != nil {
 		msg := err.Error()
@@ -427,6 +437,23 @@ func (s *MachineService) RunDirectCommand(ctx context.Context, p protocol.Princi
 	if strings.TrimSpace(req.Command) == "" {
 		return protocol.MachineCommand{}, fmt.Errorf("%w: command is required", ErrInvalidRequest)
 	}
+	cwd := req.Cwd
+	if cwd == "" {
+		cwd = "~"
+	}
+	if !strings.HasPrefix(cwd, "/") && cwd != "~" && !strings.HasPrefix(cwd, "~/") {
+		return protocol.MachineCommand{}, fmt.Errorf("%w: cwd is a path that starts with / or ~", ErrInvalidRequest)
+	}
+	if req.Timeout < 0 {
+		return protocol.MachineCommand{}, fmt.Errorf("%w: timeout is a number of seconds", ErrInvalidRequest)
+	}
+	wait := protocol.CommandWaitDefault
+	if req.Wait != nil {
+		wait = *req.Wait
+	}
+	if wait < 0 || wait > protocol.CommandWaitMax {
+		return protocol.MachineCommand{}, fmt.Errorf("%w: wait is from 0 to %d seconds", ErrInvalidRequest, protocol.CommandWaitMax)
+	}
 	rec, err := s.ensureOnline(ctx, idOrName)
 	if err != nil {
 		return protocol.MachineCommand{}, err
@@ -436,48 +463,170 @@ func (s *MachineService) RunDirectCommand(ctx context.Context, p protocol.Princi
 	if err != nil {
 		return protocol.MachineCommand{}, err
 	}
-	timeout := req.Timeout
-	if timeout <= 0 {
-		timeout = 60
-	}
-	nowMs := s.now().UnixMilli()
 	cmdRec := MachineCommandRecord{
 		ID:        cmdID,
 		MachineID: rec.ID,
 		Command:   req.Command,
-		Cwd:       req.Cwd,
-		Timeout:   timeout,
-		Status:    "running",
-		StartedAt: nowMs,
+		Cwd:       cwd,
+		Timeout:   req.Timeout,
+		// Until its machine has said that it has it.
+		Status:    "starting",
+		StartedAt: s.now().UnixMilli(),
 	}
 	if err := s.store.CreateMachineCommand(ctx, cmdRec); err != nil {
 		return protocol.MachineCommand{}, err
 	}
-
-	execRes, execErr := s.ExecOnMachine(ctx, rec.ID, MachineExecRequest{
-		CmdID:     cmdID,
-		Command:   req.Command,
-		Cwd:       req.Cwd,
-		TimeoutMs: int64(timeout) * 1000,
+	// It goes on, and its ending is stored, whether or not this call is still waiting for it.
+	s.waitDirect(rec.ID, cmdID, func(ctx context.Context) (MachineExecResult, error) {
+		return s.ExecOnMachine(ctx, rec.ID, MachineExecRequest{
+			CmdID:     cmdID,
+			Command:   req.Command,
+			Cwd:       cwd,
+			TimeoutMs: int64(req.Timeout) * 1000,
+			OnStarted: func(log string) { s.directStarted(rec.ID, cmdID, log) },
+		})
 	})
-	endMs := s.now().UnixMilli()
-	cmdRec.EndedAt = &endMs
-	if execErr != nil {
-		cmdRec.Status = "failed"
-		cmdRec.Error = execErr.Error()
-	} else {
-		exit := execRes.Exit
-		cmdRec.Status = "exited"
-		cmdRec.Exit = &exit
-		cmdRec.RanMs = execRes.RanMs
-		cmdRec.Bytes = execRes.Bytes
-		cmdRec.Lines = execRes.Lines
-		cmdRec.Tail = execRes.Tail
-		cmdRec.Log = execRes.Log
-		cmdRec.Images = execRes.Images
+	return s.waitedDirect(ctx, rec.ID, cmdID, cmdRec, time.Duration(wait)*time.Second)
+}
+
+// directStarted marks a direct command its machine has said it has: running, with its log.
+func (s *MachineService) directStarted(machineID, cmdID, log string) {
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	cmd, err := s.store.GetMachineCommand(context.Background(), machineID, cmdID)
+	if err != nil || cmd.Status != "starting" {
+		return
 	}
-	_ = s.store.UpdateMachineCommand(ctx, cmdRec)
-	return toMachineCommandDTO(cmdRec), nil
+	cmd.Status = "running"
+	cmd.Log = log
+	_ = s.store.UpdateMachineCommand(context.Background(), *cmd)
+}
+
+// waitedDirect is a direct command once it has ended, or as it stands after wait, or when the
+// caller goes. One that has not ended is given with the end of what it has written so far.
+func (s *MachineService) waitedDirect(ctx context.Context, machineID, cmdID string, given MachineCommandRecord, wait time.Duration) (protocol.MachineCommand, error) {
+	s.directMu.Lock()
+	done := s.direct[machineID+"/"+cmdID]
+	s.directMu.Unlock()
+	if done != nil && wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	cmd, err := s.directCommand(machineID, cmdID, given)
+	if err != nil || (cmd.Status != "starting" && cmd.Status != "running") {
+		return cmd, err
+	}
+	// The end of its output is kept once it ends: until then, it is read from its log.
+	if cmd.Log != "" && s.transport != nil {
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, size, err := s.transport.ReadFile(readCtx, machineID, cmd.Log, 0, 1); err == nil {
+			from := max(0, size-protocol.RunningOutputBytes)
+			if data, _, err := s.transport.ReadFile(readCtx, machineID, cmd.Log, from, protocol.RunningOutputBytes); err == nil {
+				output := strings.ToValidUTF8(string(data), "\uFFFD")
+				cmd.Output = &output
+			}
+		}
+	}
+	return cmd, nil
+}
+
+// directCommand is a direct command as it is stored, or as it was given when it cannot be read.
+func (s *MachineService) directCommand(machineID, cmdID string, given MachineCommandRecord) (protocol.MachineCommand, error) {
+	if stored, err := s.store.GetMachineCommand(context.Background(), machineID, cmdID); err == nil {
+		return toMachineCommandDTO(*stored), nil
+	}
+	return toMachineCommandDTO(given), nil
+}
+
+// waitDirect waits, in the background, for a direct command's ending, and stores it. What it
+// gives is closed once it is stored.
+func (s *MachineService) waitDirect(machineID, cmdID string, wait func(ctx context.Context) (MachineExecResult, error)) <-chan struct{} {
+	key := machineID + "/" + cmdID
+	s.directMu.Lock()
+	if done, ok := s.direct[key]; ok {
+		s.directMu.Unlock()
+		return done
+	}
+	done := make(chan struct{})
+	s.direct[key] = done
+	s.directMu.Unlock()
+	go func() {
+		defer func() {
+			s.directMu.Lock()
+			delete(s.direct, key)
+			s.directMu.Unlock()
+			close(done)
+		}()
+		res, err := wait(context.Background())
+		ctx := context.Background()
+		s.changing.Lock()
+		defer s.changing.Unlock()
+		cmd, gErr := s.store.GetMachineCommand(ctx, machineID, cmdID)
+		if gErr != nil {
+			return
+		}
+		endMs := s.now().UnixMilli()
+		cmd.EndedAt = &endMs
+		switch {
+		case errors.Is(err, ErrCommandLost):
+			cmd.Status = protocol.CommandLost
+			cmd.Error = err.Error()
+		case err != nil:
+			cmd.Status = "failed"
+			cmd.Error = err.Error()
+		default:
+			exit := res.Exit
+			cmd.Status = res.Status
+			if cmd.Status == "" {
+				cmd.Status = protocol.CommandExited
+			}
+			cmd.StoppedBy = res.StoppedBy
+			cmd.Exit = &exit
+			cmd.RanMs = res.RanMs
+			cmd.Bytes = res.Bytes
+			cmd.Lines = res.Lines
+			cmd.Tail = res.Tail
+			cmd.Log = res.Log
+			cmd.Images = res.Images
+		}
+		_ = s.store.UpdateMachineCommand(ctx, *cmd)
+	}()
+	return done
+}
+
+// ResumeCommands waits again for the direct commands that had not ended when the engine
+// stopped: their machines say on their next connection how each ended, or that it is lost
+// ([MACH-016]). Called before daemons can connect.
+func (s *MachineService) ResumeCommands(ctx context.Context) error {
+	if s.transport == nil {
+		return nil
+	}
+	machines, err := s.store.ListMachines(ctx, "", "", "")
+	if err != nil {
+		return err
+	}
+	for _, m := range machines {
+		cmds, err := s.store.ListMachineCommands(ctx, m.ID, 1000)
+		if err != nil {
+			return err
+		}
+		for _, c := range cmds {
+			if c.Status != "running" && c.Status != "starting" {
+				continue
+			}
+			machineID, cmdID := m.ID, c.ID
+			s.waitDirect(machineID, cmdID, func(ctx context.Context) (MachineExecResult, error) {
+				return s.AwaitOnMachine(ctx, machineID, protocol.DaemonOwnActor, cmdID)
+			})
+		}
+	}
+	return nil
 }
 
 func (s *MachineService) ListDirectCommands(ctx context.Context, p protocol.Principal, idOrName string, limit int) (protocol.MachineCommandListResponse, error) {
@@ -500,9 +649,13 @@ func (s *MachineService) ListDirectCommands(ctx context.Context, p protocol.Prin
 	return protocol.MachineCommandListResponse{Items: items}, nil
 }
 
-func (s *MachineService) GetDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string) (protocol.MachineCommand, error) {
+// GetDirectCommand is a direct command, once it has ended or as it stands after wait.
+func (s *MachineService) GetDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string, wait int) (protocol.MachineCommand, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
 		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+	}
+	if wait < 0 || wait > protocol.CommandWaitMax {
+		return protocol.MachineCommand{}, fmt.Errorf("%w: wait is from 0 to %d seconds", ErrInvalidRequest, protocol.CommandWaitMax)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
@@ -512,9 +665,11 @@ func (s *MachineService) GetDirectCommand(ctx context.Context, p protocol.Princi
 	if err != nil {
 		return protocol.MachineCommand{}, err
 	}
-	return toMachineCommandDTO(*cmd), nil
+	return s.waitedDirect(ctx, rec.ID, cmdID, *cmd, time.Duration(wait)*time.Second)
 }
 
+// StopDirectCommand asks a direct command to stop, and gives it once it has ended, or as it
+// stands after CommandStopWait. A machine that is not connected is asked when it connects.
 func (s *MachineService) StopDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string) (protocol.MachineCommand, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
 		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
@@ -527,17 +682,17 @@ func (s *MachineService) StopDirectCommand(ctx context.Context, p protocol.Princ
 	if err != nil {
 		return protocol.MachineCommand{}, err
 	}
-	if s.transport != nil && s.transport.IsOnline(rec.ID) {
-		_ = s.transport.StopCommand(ctx, rec.ID, cmdID)
+	if cmd.Status != "running" && cmd.Status != "starting" {
+		return toMachineCommandDTO(*cmd), nil
 	}
-	if cmd.Status == "running" || cmd.Status == "starting" {
-		endMs := s.now().UnixMilli()
-		cmd.Status = "stopped"
-		cmd.StoppedBy = "user"
-		cmd.EndedAt = &endMs
-		_ = s.store.UpdateMachineCommand(ctx, *cmd)
+	// The asking is kept, and sent again when the machine connects: its ending arrives as
+	// every ending does.
+	wait := time.Duration(protocol.CommandStopWait) * time.Second
+	if s.transport == nil || s.transport.StopCommand(ctx, rec.ID, protocol.DaemonOwnActor, cmdID) != nil {
+		// A machine that is not connected ends nothing until it is: the command still runs.
+		wait = 0
 	}
-	return toMachineCommandDTO(*cmd), nil
+	return s.waitedDirect(ctx, rec.ID, cmdID, *cmd, wait)
 }
 
 func (s *MachineService) ReadMachineFile(ctx context.Context, p protocol.Principal, idOrName, path string, from, max int64) ([]byte, int64, error) {
@@ -574,8 +729,20 @@ func (s *MachineService) ExecOnMachine(ctx context.Context, idOrName string, req
 	return res, err
 }
 
-// StopCommandInternal requests cancellation of a running command on an online machine.
-func (s *MachineService) StopCommandInternal(ctx context.Context, idOrName, cmdID string) {
+// AwaitOnMachine waits for the ending of a command asked for before, as by an engine that
+// restarted since ([MACH-016]).
+func (s *MachineService) AwaitOnMachine(ctx context.Context, machineID, actorID, cmdID string) (MachineExecResult, error) {
+	if s.transport == nil {
+		return MachineExecResult{}, fmt.Errorf("%w: machine runtime unavailable", ErrUnavailable)
+	}
+	s.commandStarted(machineID)
+	defer s.commandEnded(machineID)
+	return s.transport.AwaitCommand(ctx, machineID, actorID, cmdID)
+}
+
+// StopCommandInternal asks for an actor's command to be stopped: the asking is kept until its
+// machine connects.
+func (s *MachineService) StopCommandInternal(ctx context.Context, idOrName, actorID, cmdID string) {
 	if s.transport == nil {
 		return
 	}
@@ -583,9 +750,7 @@ func (s *MachineService) StopCommandInternal(ctx context.Context, idOrName, cmdI
 	if err != nil {
 		return
 	}
-	if s.transport.IsOnline(rec.ID) {
-		_ = s.transport.StopCommand(ctx, rec.ID, cmdID)
-	}
+	_ = s.transport.StopCommand(ctx, rec.ID, actorID, cmdID)
 }
 
 func (s *MachineService) ReadFileInternal(ctx context.Context, idOrName, path string, from, max int64) ([]byte, int64, error) {
@@ -1368,13 +1533,21 @@ func toSandboxTemplateDTO(r SandboxTemplateRecord) protocol.SandboxTemplate {
 	}
 }
 
+// timeoutOf is a command's limit as the API gives it: null for none.
+func timeoutOf(seconds int) *int {
+	if seconds <= 0 {
+		return nil
+	}
+	return &seconds
+}
+
 func toMachineCommandDTO(r MachineCommandRecord) protocol.MachineCommand {
 	return protocol.MachineCommand{
 		ID:        r.ID,
 		Machine:   r.MachineID,
 		Command:   r.Command,
 		Cwd:       r.Cwd,
-		Timeout:   r.Timeout,
+		Timeout:   timeoutOf(r.Timeout),
 		Status:    r.Status,
 		Exit:      r.Exit,
 		StoppedBy: r.StoppedBy,

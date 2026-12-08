@@ -10,7 +10,8 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-// MachineExecRequest specifies a bash command to run on a connected daemon.
+// MachineExecRequest specifies a bash command to run on a connected daemon. A command is named
+// by its actor and CmdID, its task: a machine runs a command of one name once ([MACH-016]).
 type MachineExecRequest struct {
 	CmdID     string
 	Command   string
@@ -19,17 +20,25 @@ type MachineExecRequest struct {
 	ActorID   string
 	HasTools  bool
 	TimeoutMs int64
+	// WantStdout asks for the command's stdout apart from its output, as a scheduled check's is.
+	WantStdout bool
+	// OnStarted, when set, is told once the machine has said that it has the command, with the
+	// file its output is in there.
+	OnStarted func(log string)
 }
 
 // MachineExecResult holds the completed output, log path, and `show` images from a daemon command.
 type MachineExecResult struct {
+	// Status is how it ended: exited, or stopped (by StoppedBy: stop, timeout or output).
+	Status    string
+	StoppedBy string
+	// Exit is its exit status: that of the shell it ran under when it was stopped.
 	Exit   int
 	RanMs  int64
 	Bytes  int64
 	Lines  int
 	Tail   string
 	Stdout string
-	Stderr string
 	Log    string
 	Images []protocol.ShownImage
 }
@@ -42,8 +51,18 @@ type ToolProxyHandler interface {
 // MachineTransport is the engine <-> daemon live WebSocket transport seam.
 type MachineTransport interface {
 	IsOnline(machineID string) bool
+	// RunCommand asks a connected machine to run a command, and waits for its ending: across
+	// lost connections, until ctx ends. A command the machine no longer has fails with
+	// ErrCommandLost ([MACH-016]).
 	RunCommand(ctx context.Context, machineID string, req MachineExecRequest) (MachineExecResult, error)
-	StopCommand(ctx context.Context, machineID, cmdID string) error
+	// AwaitCommand waits for the ending of a command that was asked for before, as by an engine
+	// that restarted since: the machine says on its next connection whether it has it.
+	AwaitCommand(ctx context.Context, machineID, actorID, cmdID string) (MachineExecResult, error)
+	// StopCommand asks for a command to be stopped. The asking is kept, and sent again when its
+	// machine connects; the ending arrives as every ending does.
+	StopCommand(ctx context.Context, machineID, actorID, cmdID string) error
+	// Forget gives up every command waited for on a machine that was removed: each is lost.
+	Forget(machineID string)
 	ReadFile(ctx context.Context, machineID, path string, from, max int64) (data []byte, totalSize int64, err error)
 	WriteFile(ctx context.Context, machineID, path string, from int64, data []byte) (int64, error)
 	Upgrade(ctx context.Context, machineID, targetVersion, downloadURL, sha256Hex string) (newVersion string, err error)

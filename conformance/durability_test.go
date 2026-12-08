@@ -403,7 +403,8 @@ func TestDetachedAsyncBashAndCodeTasks(t *testing.T) {
 	}
 	rt.GetJSON(t, "/v1/actors/"+actorID+"/messages", &msgs)
 	for _, m := range msgs.Items {
-		if m.Role == "notice" && strings.Contains(string(m.Data), "b2") {
+		// By its name as a notice gives it: a path in another notice may hold "b2" by chance.
+		if m.Role == "notice" && strings.Contains(string(m.Data), "task b2 ") {
 			t.Fatalf("expected NO completion notice for stopped task b2, found: %s", string(m.Data))
 		}
 	}

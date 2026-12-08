@@ -65,20 +65,40 @@ func execError(out string, err error) error {
 // LoopbackDaemon wraps a real in-process acentric-machine daemon instance bound to a Runtime.
 type LoopbackDaemon struct {
 	StateDir string
-	d        *daemon.Daemon
-	cancel   context.CancelFunc
+	// Program is the program an upgrade replaces, when the daemon has one of its own.
+	Program string
+	mu      sync.Mutex
+	d       *daemon.Daemon
+	cancel  context.CancelFunc
 }
 
-// Stop disconnects and shuts down the loopback daemon cleanly (releasing flock).
+func (ld *LoopbackDaemon) set(d *daemon.Daemon, cancel context.CancelFunc) {
+	ld.mu.Lock()
+	defer ld.mu.Unlock()
+	ld.d, ld.cancel = d, cancel
+}
+
+func (ld *LoopbackDaemon) current() *daemon.Daemon {
+	ld.mu.Lock()
+	defer ld.mu.Unlock()
+	return ld.d
+}
+
+// Stop disconnects and shuts down the loopback daemon cleanly (releasing flock). The commands it
+// started go on: a daemon started again on its folder finds them.
 func (ld *LoopbackDaemon) Stop() {
 	if ld == nil {
 		return
 	}
-	if ld.cancel != nil {
-		ld.cancel()
+	ld.mu.Lock()
+	d, cancel := ld.d, ld.cancel
+	ld.d, ld.cancel = nil, nil
+	ld.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	if ld.d != nil {
-		_ = ld.d.Close()
+	if d != nil {
+		_ = d.Close()
 	}
 }
 
@@ -95,18 +115,47 @@ func (r *Runtime) StartLoopbackDaemon(t *testing.T, machineID, token string) *Lo
 // StartLoopbackDaemonInDir starts a real acentric-machine daemon using stateDir and optional provision payload.
 func (r *Runtime) StartLoopbackDaemonInDir(t *testing.T, stateDir string, prov *daemon.Provision) *LoopbackDaemon {
 	t.Helper()
-	bin := MachineBinaryPath(t)
+	return r.startLoopbackDaemon(t, daemon.Options{StateDir: stateDir, Provision: prov})
+}
+
+// DaemonSetup is a loopback daemon's folder and the user it runs for.
+type DaemonSetup struct {
+	StateDir string
+	// Home is the user's home: the test's own without it.
+	Home string
+	// Shell is the user's login shell, whose environment commands run in: the daemon's own
+	// environment without it.
+	Shell string
+	// MachineID and Token enrol it, for one that has not.
+	MachineID, Token string
+}
+
+// StartLoopbackDaemonAs starts a real acentric-machine daemon as setup says, and waits for it to
+// connect.
+func (r *Runtime) StartLoopbackDaemonAs(t *testing.T, setup DaemonSetup) *LoopbackDaemon {
+	t.Helper()
+	opts := daemon.Options{StateDir: setup.StateDir, Home: setup.Home, Shell: setup.Shell}
+	if setup.Token != "" {
+		opts.Provision = &daemon.Provision{ServerURL: r.BaseURL, MachineID: setup.MachineID, Token: setup.Token}
+	}
+	return r.startLoopbackDaemon(t, opts)
+}
+
+// startLoopbackDaemon starts a real acentric-machine daemon with opts, its programs being the
+// built ones unless opts says otherwise, and waits for it to connect.
+func (r *Runtime) startLoopbackDaemon(t *testing.T, opts daemon.Options) *LoopbackDaemon {
+	t.Helper()
+	if opts.BinaryPath == "" {
+		opts.BinaryPath = MachineBinaryPath(t)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d, err := daemon.Start(ctx, daemon.Options{
-		StateDir:   stateDir,
-		BinaryPath: bin,
-		Provision:  prov,
-	})
+	d, err := daemon.Start(ctx, opts)
 	if err != nil {
 		cancel()
 		t.Fatalf("start loopback daemon: %v", err)
 	}
-	ld := &LoopbackDaemon{StateDir: stateDir, d: d, cancel: cancel}
+	ld := &LoopbackDaemon{StateDir: opts.StateDir}
+	ld.set(d, cancel)
 	t.Cleanup(ld.Stop)
 
 	waitCtx, wCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -394,4 +443,39 @@ func (r *Runtime) MachineConnectedSince(id string) (time.Time, bool) {
 // server does as it stops.
 func (r *Runtime) StopSandboxBuilds() {
 	r.machineSvc.Close()
+}
+
+// DropMachineConnection closes a machine's connection from the engine's side, as a network that
+// drops it would: the daemon connects again on its own.
+func (r *Runtime) DropMachineConnection(id string) {
+	r.machineHub.Disconnect(id)
+}
+
+var (
+	versionedBinMu sync.Mutex
+	versionedBins  = map[string]string{}
+)
+
+// MachineBinaryOfVersion builds cmd/acentric-machine once per test run as version, for a daemon
+// that runs as its own process and reports it.
+func MachineBinaryOfVersion(t *testing.T, version string) string {
+	t.Helper()
+	versionedBinMu.Lock()
+	defer versionedBinMu.Unlock()
+	if path, ok := versionedBins[version]; ok {
+		return path
+	}
+	dir, err := os.MkdirTemp("", "acentric-machine-v-*")
+	if err != nil {
+		t.Fatalf("make a folder for the machine program: %v", err)
+	}
+	out := filepath.Join(dir, "acentric-machine")
+	cmd := exec.Command("go", "build", "-o", out,
+		"-ldflags", "-X github.com/acentricai/acentric-runtime/internal/protocol.Version="+version,
+		"../cmd/acentric-machine")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build acentric-machine %s: %v: %s", version, err, b)
+	}
+	versionedBins[version] = out
+	return out
 }
