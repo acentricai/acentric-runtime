@@ -1,0 +1,65 @@
+package openai
+
+import (
+	"github.com/acentricai/acentric-runtime/internal/provider"
+)
+
+// ModelRules are the catalog's models' rules (specs/providers/openai.md, checked with real
+// calls on 2026-12-09). The 6.2 models drop reasoning after a change to the prefix of what
+// they are sent: the developer message that holds the instructions, or the tools. Terra and Luna
+// keep it. Each reads the reasoning of only some others after a switch.
+func ModelRules(levelInPlace bool) []provider.ModelRules {
+	model := func(id string, bound []provider.Binding, reads ...string) provider.ModelRules {
+		r := provider.ModelRules{
+			ID:     id,
+			Levels: provider.Each(),
+			Reasoning: provider.ReasoningRules{
+				Kept:         true,
+				BoundTo:      bound,
+				ReadableFrom: reads,
+				LevelInPlace: levelInPlace,
+			},
+		}
+		if len(bound) > 0 {
+			r.Reasoning.OnMismatch = provider.MismatchDropped
+		}
+		return r
+	}
+	return []provider.ModelRules{
+		model("gpt-6.2-astra", provider.BoundToAll, "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"),
+		model("gpt-6.2-sol", provider.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
+		model("gpt-6.1-terra", nil, "gpt-6.1-terra", "gpt-6-luna"),
+		model("gpt-6-luna", nil, "gpt-6-luna"),
+	}
+}
+
+// OtherModel is the rules of a model that is not in the catalog: a newer one, and the newer
+// ones all bind their reasoning.
+func OtherModel(levelInPlace bool) provider.ModelRules {
+	return provider.ModelRules{
+		Levels: provider.Each(),
+		Reasoning: provider.ReasoningRules{
+			Kept:         true,
+			BoundTo:      provider.BoundToAll,
+			OnMismatch:   provider.MismatchDropped,
+			LevelInPlace: levelInPlace,
+		},
+	}
+}
+
+// ProviderRules is what OpenAI is declared to do. What its compaction leaves is sealed, and
+// cannot be read.
+func ProviderRules() provider.Rules {
+	return provider.Rules{
+		Format:          apiFormat,
+		CallIDs:         provider.AnyCallID,
+		ChargedPerToken: true,
+		Models:          ModelRules(true),
+		Other:           OtherModel(true),
+	}
+}
+
+// Rules is what OpenAI is declared to do.
+func (p *Provider) Rules() provider.Rules { return rules }
+
+var rules = ProviderRules()

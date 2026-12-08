@@ -183,8 +183,8 @@ func summaryItem(summary string) storedItem {
 }
 
 // summaryIn is the summary an entry holds, if it is one a compaction left: a written one, or a
-// provider's block that can be read.
-func summaryIn(e sentEntry) (string, bool) {
+// provider's block its provider says can be read.
+func summaryIn(e sentEntry, reader ModelProvider) (string, bool) {
 	switch e.item.Role {
 	case itemSummary:
 		text := e.msg.Text
@@ -194,20 +194,7 @@ func summaryIn(e sentEntry) (string, bool) {
 		return text, true
 	case itemAssistant:
 		if e.msg.Assistant != nil {
-			return compactionBlockText(*e.msg.Assistant)
-		}
-	}
-	return "", false
-}
-
-// compactionBlockText is the text of a provider's compaction block that can be read, such as
-// Anthropic's.
-func compactionBlockText(am protocol.AssistantMessage) (string, bool) {
-	for _, block := range am.Content {
-		if block["type"] == "compaction" {
-			if text, ok := block["content"].(string); ok {
-				return text, true
-			}
+			return reader.Rules().SummaryOf(*e.msg.Assistant)
 		}
 	}
 	return "", false
@@ -226,11 +213,11 @@ func seqOf(kept []sentEntry, nextSeq int64) int64 {
 
 // --- A provider that compacts the older part ---
 
-// cutsAt says whether the kept part can start at index at. The message there and the one
-// before it have to be one the model's and one not, or the provider joins the two. A tool's
-// result is never where it starts: it belongs with its call. Nor does it start inside what an
-// earlier compaction put there.
-func cutsAt(entries []sentEntry, at int) bool {
+// cutsAt says whether the kept part can start at index at. Where the provider says so
+// (turnChange), the message there and the one before it have to be one the model's and one
+// not, or the provider joins the two. A tool's result is never where it starts: it belongs with
+// its call. Nor does it start inside what an earlier compaction put there.
+func cutsAt(entries []sentEntry, at int, turnChange bool) bool {
 	if at <= 0 || at >= len(entries) {
 		return false
 	}
@@ -246,6 +233,9 @@ func cutsAt(entries []sentEntry, at int) bool {
 	if first.msg.Role != "user" && first.msg.Role != "assistant" {
 		return false
 	}
+	if !turnChange {
+		return true
+	}
 	return (first.msg.Role == "assistant") != (before.msg.Role == "assistant")
 }
 
@@ -253,7 +243,7 @@ func cutsAt(entries []sentEntry, at int) bool {
 // that brings the kept part to reserve tokens is where to cut, or the nearest point after it
 // where a cut can be made, or else the nearest before. False when all of it fits, or when it
 // can be cut nowhere.
-func olderCut(entries []sentEntry, reserve int) (int, bool) {
+func olderCut(entries []sentEntry, reserve int, turnChange bool) (int, bool) {
 	tokens := 0
 	for index := len(entries) - 1; index >= 0; index-- {
 		tokens += estimateMessageTokens(entries[index].msg)
@@ -261,12 +251,12 @@ func olderCut(entries []sentEntry, reserve int) (int, bool) {
 			continue
 		}
 		for at := max(index, 1); at < len(entries); at++ {
-			if cutsAt(entries, at) {
+			if cutsAt(entries, at, turnChange) {
 				return at, true
 			}
 		}
 		for at := index - 1; at >= 1; at-- {
-			if cutsAt(entries, at) {
+			if cutsAt(entries, at, turnChange) {
 				return at, true
 			}
 		}
@@ -282,8 +272,8 @@ func olderCut(entries []sentEntry, reserve int) (int, bool) {
 // directly and unchanged, starting where the model's turn and another's change over, and the
 // instructions and tools have to be the same on this call as on the calls around it. It is the
 // actor's own step that asks, so they are.
-func planOlder(entries []sentEntry, reserve int, nextSeq int64, compactor NativeCompactor) *compactionPlan {
-	cut, ok := olderCut(entries, reserve)
+func planOlder(entries []sentEntry, reserve int, nextSeq int64, compactor NativeCompactor, turnChange bool) *compactionPlan {
+	cut, ok := olderCut(entries, reserve, turnChange)
 	if !ok {
 		return nil
 	}
@@ -472,7 +462,7 @@ type summarySplit struct {
 func splitForSummary(entries []sentEntry, reserve int, nextSeq int64, reader ModelProvider) (summarySplit, bool) {
 	var s summarySplit
 	if len(entries) > 0 {
-		s.previous, s.hasPrevious = summaryIn(entries[0])
+		s.previous, s.hasPrevious = summaryIn(entries[0], reader)
 	}
 	from := -1
 	if !s.hasPrevious && len(entries) > 0 && entries[0].seq > 0 {
@@ -585,7 +575,8 @@ func (c *chunkedSummary) finish(summary string) []storedItem {
 
 // compactionNumbers are the size a conversation may reach before it is compacted, how much of
 // its end is kept as it is, and the model's window.
-func compactionNumbers(dep *DeploymentRecord, spec protocol.Provider, modelID string) (threshold, reserve, window int) {
+func compactionNumbers(dep *DeploymentRecord, prov ModelProvider, modelID string) (threshold, reserve, window int) {
+	spec, rules := prov.Spec(), prov.Rules()
 	window = defaultContextWindow
 	dearer := 0
 	for _, m := range spec.Models {
@@ -593,14 +584,14 @@ func compactionNumbers(dep *DeploymentRecord, spec protocol.Provider, modelID st
 			if m.ContextWindow > 0 {
 				window = m.ContextWindow
 			}
-			dearer = m.DearerAbove()
+			dearer = rules.DearerAbove(m)
 			break
 		}
 	}
 	threshold = int(math.Floor(float64(window) * defaultCompactionShare))
 	// Before the conversation reaches a size its every token costs more at, where there is one
-	// and its calls are paid by the token: not a plan's, which is signed in to.
-	if dearer > 0 && spec.Auth.Type != protocol.ProviderAuthSignIn && dearer < threshold {
+	// and its calls are charged by the token.
+	if dearer > 0 && dearer < threshold {
 		threshold = dearer
 	}
 	reserve = defaultRetainRecentTokens

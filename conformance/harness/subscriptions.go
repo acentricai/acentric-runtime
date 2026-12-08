@@ -4,16 +4,21 @@ import (
 	"context"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/provider"
+	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
 )
 
 // ValidateSubscriptionConfig exposes the single-node SQLite subscription gate to black-box conformance tests.
 func ValidateSubscriptionConfig(storageBackend string, enableChatGPT, enableClaude bool) error {
-	return core.ValidateSubscriptionConfig(core.SubscriptionConfig{
-		StorageBackend: core.StorageBackend(storageBackend),
-		EnableChatGPT:  enableChatGPT,
-		EnableClaude:   enableClaude,
-	})
+	enabled := map[string]provider.Rules{}
+	if enableChatGPT {
+		enabled["chatgpt"] = chatgpt.ProviderRules()
+	}
+	if enableClaude {
+		enabled["claude"] = claude.ProviderRules()
+	}
+	return core.ValidateProviderStorage(core.StorageBackend(storageBackend), enabled)
 }
 
 // EnsureClaudeSDK exposes the lazy Claude SDK installer for conformance verification.

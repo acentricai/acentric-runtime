@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 // ProviderError represents a normalized error returned by any ModelProvider.
@@ -173,18 +174,6 @@ type NativeCompactor interface {
 	Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool)
 }
 
-// BindsReasoning says whether a model's reasoning is tied to what came before it: what the
-// provider's catalog says of the model, or else what the provider says of models it does not
-// list.
-func BindsReasoning(spec protocol.Provider, model string) bool {
-	for _, m := range spec.Models {
-		if m.ID == model && m.BindsReasoning != nil {
-			return *m.BindsReasoning
-		}
-	}
-	return spec.BindsReasoning
-}
-
 // PendingSignInData holds provider-returned interactive sign-in state.
 type PendingSignInData struct {
 	Flow      protocol.SignInFlow
@@ -204,6 +193,9 @@ type SignInCredential struct {
 // ModelProvider is the uniform runtime contract implemented by every LLM backend.
 type ModelProvider interface {
 	Spec() protocol.Provider
+	// Rules is what the provider declares of itself and its models, which the harness acts on
+	// and decides nothing beyond.
+	Rules() provider.Rules
 
 	// Verification & Sign-In lifecycle
 	VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error
@@ -281,6 +273,16 @@ func (r *ProviderRegistry) Get(id string) (ModelProvider, bool) {
 	defer r.mu.RUnlock()
 	p, ok := r.providers[id]
 	return p, ok
+}
+
+// SummaryOf is the text of what a provider's compaction left in one of its answers, where
+// that provider says it can be read.
+func (r *ProviderRegistry) SummaryOf(msg protocol.AssistantMessage) (string, bool) {
+	p, ok := r.Get(msg.Provider)
+	if !ok {
+		return "", false
+	}
+	return p.Rules().SummaryOf(msg)
 }
 
 // ListSpecs returns sorted read-only metadata for all enabled providers.

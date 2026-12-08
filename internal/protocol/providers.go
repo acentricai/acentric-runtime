@@ -59,11 +59,6 @@ type ProviderModel struct {
 	Input           []string `json:"input,omitempty"`
 	// Price is what its calls cost; nil when it is not known. A call's cost is worked out from it.
 	Price *ModelPrice `json:"price,omitempty"`
-	// BindsReasoning says whether the model's reasoning is tied to what came before it (the
-	// instructions, the tools, the account and every earlier message), so that reasoning sent
-	// after any of those changed is refused or thrown away. Nil takes the provider's
-	// Provider.BindsReasoning.
-	BindsReasoning *bool `json:"-"`
 }
 
 // ModelPrice is a model's prices, in US dollars a million tokens.
@@ -92,14 +87,6 @@ type PriceTier struct {
 	Prices
 }
 
-// DearerAbove is the prompt size from which every token of a call costs more, or 0.
-func (m ProviderModel) DearerAbove() int {
-	if m.Price == nil || len(m.Price.Above) == 0 {
-		return 0
-	}
-	return m.Price.Above[0].InputTokens
-}
-
 // Provider is the read-only metadata returned by GET /v1/providers.
 type Provider struct {
 	ID           string               `json:"id"`
@@ -109,9 +96,6 @@ type Provider struct {
 	Capabilities ProviderCapabilities `json:"capabilities"`
 	DefaultModel string               `json:"defaultModel"`
 	Models       []ProviderModel      `json:"models"`
-	// BindsReasoning is ProviderModel.BindsReasoning for a model that is not in Models. True
-	// is the safe answer: reasoning left out is never refused, and reasoning sent may be.
-	BindsReasoning bool `json:"-"`
 }
 
 // ProviderListResponse is returned by GET /v1/providers.

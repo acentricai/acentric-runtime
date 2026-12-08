@@ -12,8 +12,13 @@ callIds          string           The pattern a tool call ID it is sent must mat
 chargedPerToken  boolean          Its calls cost money by the token; false for a plan, whose use is a share of a subscription
 needsSQLite      boolean          It keeps sign-ins or sessions only one SQLite server can hold, so it is refused on Postgres
 renewBefore?     number           Milliseconds before an access token ends that it is renewed
+signedOutOnAuthFailure  boolean   A call refused as unauthorised means the account's sign-in has ended: it is kept signed out until it is signed in again
 compaction       CompactionRules  How its conversations are made shorter
+models           ModelRules[]     Its models' rules, by the catalog's IDs
+other            ModelRules       The rules of a model it has that is not in `models`
 ```
+
+They are declared in `internal/provider`, by each provider's adapter, as its `Rules()`.
 
 ## Model
 

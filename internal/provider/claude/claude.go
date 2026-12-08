@@ -119,8 +119,6 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "claude-opus-5-5",
 		Models:       p.models,
-		// Claude's thinking is tied to what came before it, on a plan as on a key.
-		BindsReasoning: true,
 	}
 }
 

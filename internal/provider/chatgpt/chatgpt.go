@@ -151,8 +151,6 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "gpt-6.2-sol",
 		Models:       p.models,
-		// A model that is not known here is a newer one, and the newer ones all bind it.
-		BindsReasoning: true,
 	}
 }
 

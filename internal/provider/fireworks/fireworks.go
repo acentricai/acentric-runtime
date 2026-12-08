@@ -80,8 +80,6 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "accounts/fireworks/models/kimi-k3p1-pro",
 		Models:       p.models,
-		// Its models' reasoning is not tied to what came before it: it is kept across changes.
-		BindsReasoning: false,
 	}
 }
 
@@ -164,7 +162,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if req.SystemPrompt != "" {
 		payload["instructions"] = req.SystemPrompt
 	}
-	if effort := mapReasoningEffort(model, req.Reasoning); effort != "" {
+	if effort := rules.Model(model).Level(req.Reasoning); effort != "" {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 	// What it has read of a conversation is kept for the calls that name it.
@@ -311,31 +309,6 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	}
 	msg.Content = filtered
 	return msg
-}
-
-func mapReasoningEffort(model string, r protocol.Reasoning) string {
-	if model == "accounts/fireworks/models/deepseek-v4p1-flash-1017" {
-		switch r {
-		case protocol.ReasoningLow:
-			return "low"
-		case protocol.ReasoningMedium, protocol.ReasoningHigh, protocol.ReasoningXHigh:
-			return "high"
-		case protocol.ReasoningMax:
-			return "max"
-		default:
-			return ""
-		}
-	}
-	switch r {
-	case protocol.ReasoningLow:
-		return "low"
-	case protocol.ReasoningMedium, protocol.ReasoningHigh:
-		return "high"
-	case protocol.ReasoningXHigh, protocol.ReasoningMax:
-		return "max"
-	default:
-		return ""
-	}
 }
 
 func resolveBase(custom, fallback string) string {
