@@ -24,6 +24,7 @@ const (
 	ErrMachineRefused       ErrorCode = "machine_refused"
 	ErrSandboxProviderError ErrorCode = "sandbox_provider_failed"
 	ErrTooLarge             ErrorCode = "too_large"
+	ErrRateLimited          ErrorCode = "rate_limited"
 	ErrInternal             ErrorCode = "internal_error"
 )
 
@@ -32,11 +33,21 @@ type ErrorBody struct {
 	Code    ErrorCode      `json:"code"`
 	Message string         `json:"message"`
 	Details map[string]any `json:"details,omitempty"`
+	// RequestID is the request's, as its X-Request-Id header says ([SRV-038]).
+	RequestID string `json:"requestId,omitempty"`
 }
 
 // ErrorEnvelope is the canonical /v1 HTTP error response shape.
 type ErrorEnvelope struct {
 	Error ErrorBody `json:"error"`
+}
+
+// Readiness is returned by GET /health and GET /health/live ([SRV-038]): Problems are what
+// keep the server from taking requests now, and only /health has any.
+type Readiness struct {
+	OK       bool     `json:"ok"`
+	Version  string   `json:"version"`
+	Problems []string `json:"problems,omitempty"`
 }
 
 // HealthResponse is returned by GET /v1/health.

@@ -43,18 +43,19 @@ spec:
               containerPort: 4000
             - name: metrics
               containerPort: 9090
+          # /health/live answers while the process is there; /health once the server takes
+          # requests, and says it is stopping for three seconds before it takes no more.
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
           readinessProbe:
-            httpGet:
-              path: /v1/health
-              port: http
-            initialDelaySeconds: 3
+            httpGet: { path: /health, port: http }
             periodSeconds: 10
           livenessProbe:
-            httpGet:
-              path: /v1/health
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 30
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
           volumeMounts:
             - name: data
               mountPath: /var/lib/acentric

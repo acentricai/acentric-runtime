@@ -34,6 +34,7 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 				writeCoreError(w, err)
 				return
 			}
+			whose(w, p)
 			next(w, r, p)
 			return
 		}
@@ -48,6 +49,7 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 			writeCoreError(w, err)
 			return
 		}
+		whose(w, p)
 		next(w, r, p)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/mail"
 	"strings"
 	"sync"
@@ -39,6 +40,74 @@ type AuthService struct {
 	setupTokenHash string
 	// adminKeyHash is the hash of the key the server was started with: "" for none ([SRV-037]).
 	adminKeyHash string
+	// failed is each email's failed sign-ins, while they count ([SRV-038]).
+	failed map[string]failedSignIns
+}
+
+// Signing in as an email that failed too many times is refused for a while, whatever is given
+// ([SRV-038]): after the fifth failure 30 s, doubling with each one after, at most 15 min.
+// Failures a day apart are no try at a password: the count starts again.
+const (
+	signInAttempts   = 5
+	signInFirstWait  = 30 * time.Second
+	signInLongest    = 15 * time.Minute
+	signInForgetting = 24 * time.Hour
+)
+
+type failedSignIns struct {
+	count int
+	until time.Time
+	at    time.Time
+}
+
+// TooManyAttempts is a sign-in refused as its email failed too many times.
+type TooManyAttempts struct{ Wait time.Duration }
+
+func (e *TooManyAttempts) Error() string {
+	return fmt.Sprintf("Signing in failed too many times: try again in %d seconds", int64(math.Ceil(e.Wait.Seconds())))
+}
+
+func (e *TooManyAttempts) Is(target error) bool { return target == ErrRateLimited }
+
+// RetryAfter is how long until signing in is taken again.
+func (e *TooManyAttempts) RetryAfter() time.Duration { return e.Wait }
+
+// throttled is the refusal for signing in as email now, or nil.
+func (a *AuthService) throttled(email string, now time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// A wait is never longer than a day: failures as old as that are refused for nothing.
+	if failed, ok := a.failed[email]; ok && failed.until.After(now) {
+		return &TooManyAttempts{Wait: failed.until.Sub(now)}
+	}
+	return nil
+}
+
+// signInFailed counts a failed sign-in as email, and forgets those of a day ago.
+func (a *AuthService) signInFailed(email string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.failed == nil {
+		a.failed = map[string]failedSignIns{}
+	}
+	failed := a.failed[email]
+	if now.Sub(failed.at) > signInForgetting {
+		failed = failedSignIns{}
+	}
+	count := failed.count + 1
+	var wait time.Duration
+	if count >= signInAttempts {
+		wait = signInLongest
+		if shift := count - signInAttempts; shift < 16 {
+			wait = min(signInFirstWait<<shift, signInLongest)
+		}
+	}
+	a.failed[email] = failedSignIns{count: count, until: now.Add(wait), at: now}
+	for other, f := range a.failed {
+		if now.Sub(f.at) > signInForgetting {
+			delete(a.failed, other)
+		}
+	}
 }
 
 // AdminKeyID is the ID of the key a server is started with, ACENTRIC_ADMIN_KEY ([SRV-037]).
@@ -161,16 +230,25 @@ func (a *AuthService) SignIn(ctx context.Context, req protocol.SignInRequest) (p
 	if err != nil {
 		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", ErrUnauthorized)
 	}
+	now := a.now()
+	if err := a.throttled(email, now); err != nil {
+		return protocol.AuthResponse{}, "", err
+	}
 	owner, err := a.store.GetOwner(ctx)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
+			a.signInFailed(email, now)
 			return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", ErrUnauthorized)
 		}
 		return protocol.AuthResponse{}, "", err
 	}
 	if owner.Email != email || !verifyPassword(req.Password, owner.PasswordHash) {
+		a.signInFailed(email, now)
 		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", ErrUnauthorized)
 	}
+	a.mu.Lock()
+	delete(a.failed, email)
+	a.mu.Unlock()
 
 	sess, rawToken, err := a.newSession(ctx)
 	if err != nil {

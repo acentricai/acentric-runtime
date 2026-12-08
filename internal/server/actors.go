@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -426,10 +428,25 @@ func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p pro
 		}
 	}
 
+	// A stream with nothing to say says it is there, so that what is between does not close it
+	// as idle ([SRV-038]).
+	every := s.deps.KeepAlive
+	if every <= 0 {
+		every = 25 * time.Second
+	}
+	beat := time.NewTicker(every)
+	defer beat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.streams.Done():
+			return
+		case <-beat.C:
+			if _, err := io.WriteString(w, ": alive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
 		case raw, open := <-liveCh:
 			if !open {
 				return

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -168,7 +169,31 @@ type Runtime struct {
 
 	clockMu sync.Mutex
 	now     time.Time
+
+	log *lockedBuffer
 }
+
+// lockedBuffer is the runtime's log, which tests read as it is written.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Log is all the runtime has said of what it answered and what its actors did, a line each,
+// from debug up ([SRV-038]).
+func (rt *Runtime) Log() string { return rt.log.String() }
 
 // ChatGPTOptions configures an optional ChatGPT Plan provider in RuntimeOptions.
 type ChatGPTOptions struct {
@@ -205,6 +230,8 @@ type RuntimeOptions struct {
 	Claude             *ClaudeOptions
 	BoatURL            string
 	UpdaterDir         string
+	// KeepAlive is how often a stream of events with nothing to say says it is there.
+	KeepAlive time.Duration
 }
 
 // Start creates and starts a fresh isolated Runtime and registers automatic cleanup on t.
@@ -381,7 +408,10 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	metricsReg := ops.NewMetrics(func(ctx context.Context) (protocol.EngineStats, error) {
 		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
 	})
-	opsSvc.SetModelUsageHook(metricsReg.ObserveModelCall)
+	rt.log = &lockedBuffer{}
+	told := ops.NewObserving(slog.New(slog.NewTextHandler(rt.log, &slog.HandlerOptions{Level: slog.LevelDebug})), metricsReg)
+	opsSvc.SetModelUsageHook(told.ModelCalled)
+	actorSvc.SetObserver(told.Observer())
 	authSvc.SetAudit(opsSvc)
 	accountSvc.SetAudit(opsSvc)
 	agentSvc.SetAudit(opsSvc)
@@ -412,7 +442,17 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		Machines:      machineSvc,
 		MachineWS:     machineHub,
 		Ops:           opsSvc,
-		OnHTTPRequest: metricsReg.ObserveHTTPRequest,
+		Answered: func(a server.Answered) {
+			told.Answered(a.Method, a.Route, a.Status, a.Duration, a.RequestID, a.By)
+		},
+		Report:    told.Failed,
+		KeepAlive: opts.KeepAlive,
+		Ready: func(ctx context.Context) []string {
+			if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, core.ErrNotFound) {
+				return []string{"its database does not answer: " + err.Error()}
+			}
+			return nil
+		},
 	}))
 	t.Cleanup(ts.Close)
 	// The providers' own processes are stopped once the server is.

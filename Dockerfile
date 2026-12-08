@@ -65,6 +65,6 @@ USER acentric
 VOLUME ["/var/lib/acentric"]
 EXPOSE 4000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${ACENTRIC_PORT}/v1/health" || exit 1
+  CMD curl -fsS "http://127.0.0.1:${ACENTRIC_PORT}/health" || exit 1
 ENTRYPOINT ["/usr/local/bin/acentric-server"]
 CMD ["serve"]

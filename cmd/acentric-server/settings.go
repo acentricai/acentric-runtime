@@ -19,6 +19,7 @@ package main
 //                           `public` (without it), or `any`
 //   ACENTRIC_AGENT_NETWORK_ALLOW  with `public`: private addresses and ranges reached as well
 //   ACENTRIC_MAX_TURNS      how many actors are in a turn at once. 1000 without it
+//   ACENTRIC_CODE_PROCESSES how many processes agents' code runs in, 1 to 64. 2 without it
 //   ACENTRIC_UPDATE_CHECK   `off` for a server that does not ask GitHub's releases for a newer
 //                           version. On without it
 //   ACENTRIC_UPDATER_DIR    the folder the server shares with an updater beside it
@@ -89,10 +90,12 @@ type settings struct {
 	NetworkAny   bool
 	NetworkAllow []string
 
-	MaxTurns     int
-	Downloads    string
-	BoatURL      string
-	AnthropicURL string
+	MaxTurns int
+	// CodeProcesses is how many workerd processes agents' code runs in ([SRV-038]).
+	CodeProcesses int
+	Downloads     string
+	BoatURL       string
+	AnthropicURL  string
 
 	UpdateCheck bool
 	UpdaterDir  string
@@ -266,6 +269,9 @@ func readSettings(getenv func(string) string) (settings, error) {
 	}
 
 	if s.MaxTurns, err = wholeNumber("ACENTRIC_MAX_TURNS", 1000, 1, 10000); err != nil {
+		return s, err
+	}
+	if s.CodeProcesses, err = wholeNumber("ACENTRIC_CODE_PROCESSES", 2, 1, 64); err != nil {
 		return s, err
 	}
 	if d := given("ACENTRIC_DOWNLOADS"); d != "" {

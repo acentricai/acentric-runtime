@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -42,20 +43,74 @@ type Options struct {
 	CompatibilityDate string
 	LoadConcurrency   int
 	StartTimeout      time.Duration
+	// Processes is how many workerd processes agents' code runs in, each with all of its
+	// isolates on one thread: 2 by default ([SRV-038]).
+	Processes int
+	// Log is told each line workerd writes. Without it, they are kept only to say why a
+	// process did not start.
+	Log func(line string)
 }
 
-// Executor implements core.Executor backed by a supervised workerd process.
+// lines tells log of each line written to it.
+type lines struct {
+	mu   sync.Mutex
+	log  func(string)
+	part []byte
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.part = append(l.part, p...)
+	for {
+		i := bytes.IndexByte(l.part, '\n')
+		if i < 0 {
+			break
+		}
+		if line := strings.TrimRight(string(l.part[:i]), "\r"); strings.TrimSpace(line) != "" {
+			l.log(line)
+		}
+		l.part = l.part[i+1:]
+	}
+	// A line longer than this is told in parts.
+	if len(l.part) > 16*1024 {
+		l.log(string(l.part))
+		l.part = nil
+	}
+	return len(p), nil
+}
+
+// Executor implements core.Executor backed by supervised workerd processes. Each key goes to
+// one of a fixed number of slots, the one with the fewest keys when it is first seen, and stays
+// there. A slot's process that died is started again when it is next needed.
 type Executor struct {
 	opts Options
 
 	mu     sync.Mutex
-	proc   *process
-	closed bool
+	slots  []*slot
+	keys   map[string]int
+	counts []int
+	closed atomic.Bool
+}
+
+// slot is one of the processes: started again, under its own lock, when it died.
+type slot struct {
+	mu   sync.Mutex
+	proc *process
+}
+
+func (s *slot) live() *process {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proc != nil && !s.proc.isDead() {
+		return s.proc
+	}
+	return nil
 }
 
 var _ core.Executor = (*Executor)(nil)
 
-// New constructs a workerd Executor (process starts lazily or via EnsureStarted).
+// New constructs a workerd Executor (processes start lazily or via Start).
 func New(opts Options) (*Executor, error) {
 	if opts.Binary == "" {
 		opts.Binary = "workerd"
@@ -69,12 +124,63 @@ func New(opts Options) (*Executor, error) {
 	if opts.StartTimeout <= 0 {
 		opts.StartTimeout = 15 * time.Second
 	}
-	return &Executor{opts: opts}, nil
+	if opts.Processes <= 0 {
+		opts.Processes = 2
+	}
+	slots := make([]*slot, opts.Processes)
+	for i := range slots {
+		slots[i] = &slot{}
+	}
+	return &Executor{
+		opts:   opts,
+		slots:  slots,
+		keys:   map[string]int{},
+		counts: make([]int, opts.Processes),
+	}, nil
+}
+
+// Start starts every process, and fails when workerd does not start on this machine.
+func (e *Executor) Start(ctx context.Context) error {
+	for slot := range e.opts.Processes {
+		if _, err := e.ensureProcess(ctx, slot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Live is how many of the processes run now.
+func (e *Executor) Live() int {
+	live := 0
+	for _, s := range e.slots {
+		if s.live() != nil {
+			live++
+		}
+	}
+	return live
+}
+
+// slotOf is the slot key goes to.
+func (e *Executor) slotOf(key string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if slot, ok := e.keys[key]; ok {
+		return slot
+	}
+	best := 0
+	for slot, n := range e.counts {
+		if n < e.counts[best] {
+			best = slot
+		}
+	}
+	e.keys[key] = best
+	e.counts[best]++
+	return best
 }
 
 // Inspect loads the bundle in workerd and extracts its validated AgentDefinition.
 func (e *Executor) Inspect(ctx context.Context, key, code string) (protocol.AgentDefinition, error) {
-	proc, err := e.ensureProcess(ctx)
+	proc, err := e.ensureProcess(ctx, e.slotOf(key))
 	if err != nil {
 		return protocol.AgentDefinition{}, err
 	}
@@ -104,7 +210,7 @@ func (e *Executor) Inspect(ctx context.Context, key, code string) (protocol.Agen
 
 // Call invokes one tagged BundleOp inside workerd with GuardedHost and real AbortSignal cancellation.
 func (e *Executor) Call(ctx context.Context, params core.BundleCallParams) (protocol.CallOutcome, error) {
-	proc, err := e.ensureProcess(ctx)
+	proc, err := e.ensureProcess(ctx, e.slotOf(params.Key))
 	if err != nil {
 		return protocol.CallOutcome{}, err
 	}
@@ -120,56 +226,69 @@ func (e *Executor) Call(ctx context.Context, params core.BundleCallParams) (prot
 	return outcome, nil
 }
 
-// Ping checks isolate health and returns loaded/loading/queued metrics.
+// Ping checks every process's isolates and returns their loaded/loading/queued counts, summed.
 func (e *Executor) Ping(ctx context.Context) (core.ExecutorTelemetry, error) {
-	proc, err := e.ensureProcess(ctx)
-	if err != nil {
-		return core.ExecutorTelemetry{}, err
+	var sum core.ExecutorTelemetry
+	for slot := range e.opts.Processes {
+		proc, err := e.ensureProcess(ctx, slot)
+		if err != nil {
+			return core.ExecutorTelemetry{}, err
+		}
+		tel, err := proc.ping(ctx)
+		if err != nil {
+			return core.ExecutorTelemetry{}, err
+		}
+		sum.Loaded += tel.Loaded
+		sum.Loading += tel.Loading
+		sum.Queued += tel.Queued
 	}
-	return proc.ping(ctx)
+	return sum, nil
 }
 
-// PID returns the current workerd OS process ID (0 if not running). Useful for resilience tests.
+// PID returns the OS process ID of the first process that runs (0 if none). Useful for
+// resilience tests.
 func (e *Executor) PID() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.proc == nil || e.proc.isDead() {
-		return 0
+	for _, s := range e.slots {
+		if p := s.live(); p != nil {
+			return p.cmd.Process.Pid
+		}
 	}
-	return e.proc.cmd.Process.Pid
+	return 0
 }
 
-// Close shuts down the supervised workerd process and removes temporary config files.
+// Close shuts down the supervised workerd processes and removes temporary config files.
 func (e *Executor) Close() error {
-	e.mu.Lock()
-	e.closed = true
-	p := e.proc
-	e.proc = nil
-	e.mu.Unlock()
-	if p != nil {
-		p.stop()
+	e.closed.Store(true)
+	for _, s := range e.slots {
+		s.mu.Lock()
+		if s.proc != nil {
+			s.proc.stop()
+			s.proc = nil
+		}
+		s.mu.Unlock()
 	}
 	return nil
 }
 
-func (e *Executor) ensureProcess(ctx context.Context) (*process, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed {
+func (e *Executor) ensureProcess(ctx context.Context, i int) (*process, error) {
+	s := e.slots[i]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e.closed.Load() {
 		return nil, errors.New("executor is closed")
 	}
-	if e.proc != nil && !e.proc.isDead() {
-		return e.proc, nil
+	if s.proc != nil && !s.proc.isDead() {
+		return s.proc, nil
 	}
-	if e.proc != nil {
-		e.proc.stop()
-		e.proc = nil
+	if s.proc != nil {
+		s.proc.stop()
+		s.proc = nil
 	}
 	p, err := startProcess(ctx, e.opts)
 	if err != nil {
 		return nil, err
 	}
-	e.proc = p
+	s.proc = p
 	return p, nil
 }
 
@@ -276,6 +395,9 @@ func startProcess(ctx context.Context, opts Options) (*process, error) {
 	cmd := exec.Command(opts.Binary, "serve", cfgPath, "--experimental", "--control-fd=3")
 	cmd.ExtraFiles = []*os.File{ctrlW}
 	cmd.Stderr = stderrBuf
+	if opts.Log != nil {
+		cmd.Stderr = io.MultiWriter(stderrBuf, &lines{log: opts.Log})
+	}
 
 	if err := cmd.Start(); err != nil {
 		_ = ctrlR.Close()
