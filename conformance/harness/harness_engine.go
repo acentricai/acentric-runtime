@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -20,7 +22,13 @@ type fakeSearchClient struct {
 	queries []string
 }
 
+// RejectedSearchKey is the API key the fake search providers refuse.
+const RejectedSearchKey = "rejected-search-key"
+
 func (f *fakeSearchClient) Search(_ context.Context, provider, apiKey, query string) ([]core.SearchResult, error) {
+	if apiKey == RejectedSearchKey {
+		return nil, fmt.Errorf("%w: search HTTP 401", core.ErrSearchKeyRejected)
+	}
 	f.mu.Lock()
 	f.queries = append(f.queries, provider+":"+apiKey+":"+query)
 	f.mu.Unlock()
@@ -94,7 +102,52 @@ func (r *Runtime) SeedPendingCrash(t *testing.T, actorID string, calls []Pending
 	if err := r.store.SavePendingToolCalls(context.Background(), actorID, recs); err != nil {
 		t.Fatalf("SavePendingToolCalls: %v", err)
 	}
+	for _, c := range calls {
+		if len(c.Result) == 0 {
+			continue
+		}
+		if err := r.store.SetPendingToolCallResult(context.Background(), actorID, c.CallID, c.Result); err != nil {
+			t.Fatalf("SetPendingToolCallResult: %v", err)
+		}
+	}
 	r.SetActorStatus(t, actorID, protocol.ActorWorking, nil)
+}
+
+// SeedModelCutOff leaves actorID as a restart would that cut off its model's call for the
+// cutOffs-th time before: working, with no calls owed.
+func (r *Runtime) SeedModelCutOff(t *testing.T, actorID string, cutOffs int) {
+	t.Helper()
+	turn, err := r.store.GetActorTurn(context.Background(), actorID)
+	if errors.Is(err, core.ErrNotFound) {
+		turn = core.ActorTurnRecord{ActorID: actorID, StartSeq: 1}
+	} else if err != nil {
+		t.Fatalf("GetActorTurn: %v", err)
+	}
+	turn.CutOffs = cutOffs
+	if err := r.store.PutActorTurn(context.Background(), turn); err != nil {
+		t.Fatalf("PutActorTurn: %v", err)
+	}
+	r.SetActorStatus(t, actorID, protocol.ActorWorking, nil)
+}
+
+// ActorTurn is what the engine keeps of actorID's turn: where it started, and its cut-offs.
+func (r *Runtime) ActorTurn(t *testing.T, actorID string) core.ActorTurnRecord {
+	t.Helper()
+	turn, err := r.store.GetActorTurn(context.Background(), actorID)
+	if err != nil {
+		t.Fatalf("GetActorTurn: %v", err)
+	}
+	return turn
+}
+
+// PendingToolCalls is what actorID owes of its tool calls, with the results of those that ended.
+func (r *Runtime) PendingToolCalls(t *testing.T, actorID string) []core.PendingToolCallRecord {
+	t.Helper()
+	calls, err := r.store.ListPendingToolCalls(context.Background(), actorID)
+	if err != nil {
+		t.Fatalf("ListPendingToolCalls: %v", err)
+	}
+	return calls
 }
 
 // PendingCrashCall describes one owed tool call seeded for crash-recovery fault injection.
@@ -103,6 +156,8 @@ type PendingCrashCall struct {
 	ToolName  string
 	ArgsJSON  json.RawMessage
 	RetrySafe bool
+	// Result is the call's result, kept as it ended before the restart: none, it had not.
+	Result json.RawMessage
 }
 
 // RecoverActor triggers crash-recovery resumption on actorID.
@@ -164,6 +219,12 @@ func (r *Runtime) RegisterScriptedBundle(
 
 // ScriptedProvider exposes deterministic turn scripting for a fake provider in conformance tests.
 func (r *Runtime) EnqueueFakeReply(providerID, text string, toolCalls ...protocol.ToolCall) {
+	r.EnqueueFakeStop(providerID, "", text, toolCalls...)
+}
+
+// EnqueueFakeStop queues an answer that stopped as stop says ("refusal", "length", ...; empty is
+// as the provider decides).
+func (r *Runtime) EnqueueFakeStop(providerID, stop, text string, toolCalls ...protocol.ToolCall) {
 	p := r.fakeProvider(providerID)
 	content := []map[string]any{
 		{"type": "reasoning", "text": "internal thought from " + providerID},
@@ -191,7 +252,8 @@ func (r *Runtime) EnqueueFakeReply(providerID, text string, toolCalls ...protoco
 			Model:    providerID + "-default",
 			Content:  content,
 		},
-		Usage: protocol.Usage{TotalInput: 20, Input: 20, Output: 10, DurationMs: 1},
+		Usage:      protocol.Usage{TotalInput: 20, Input: 20, Output: 10, DurationMs: 1},
+		StopReason: core.StopReason(stop),
 	})
 }
 

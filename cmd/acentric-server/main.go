@@ -171,7 +171,14 @@ func runServe(logger *slog.Logger, args []string) {
 	boatURL := fs.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
 	databaseWait := fs.Duration("database-wait", parseEnvDurationOr("ACENTRIC_DATABASE_WAIT", 30*time.Second), "With postgres: how long a server waits for another server to let the database go before it gives up")
 	workerdBin := fs.String("workerd-bin", os.Getenv("ACENTRIC_WORKERD_BIN"), "The workerd program agents' code runs in (default: workerd on PATH)")
+	maxTurnsRaw := fs.String("max-turns", os.Getenv("ACENTRIC_MAX_TURNS"), "How many actors are in a turn at once, from 1 to 10000 (default 1000); the rest wait their turn, in order")
 	_ = fs.Parse(args)
+
+	maxTurns, err := wholeNumber("ACENTRIC_MAX_TURNS", *maxTurnsRaw, 1000, 1, 10000)
+	if err != nil {
+		logger.Error("invalid settings", "error", err)
+		os.Exit(1)
+	}
 
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
 	if err := core.ValidateSubscriptionConfig(core.SubscriptionConfig{
@@ -336,7 +343,7 @@ func runServe(logger *slog.Logger, args []string) {
 	harnessSvc := core.NewHarness(
 		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
 		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: true}), search.NewClient(nil),
-		nil, core.HarnessOptions{},
+		nil, core.HarnessOptions{MaxConcurrentTurns: maxTurns},
 	)
 	machineHub := machine.NewHub()
 	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
@@ -578,6 +585,19 @@ func parseEnvDuration(name string) time.Duration {
 }
 
 // parseEnvDurationOr is the length of time an environment variable gives, or def when it gives none.
+// wholeNumber is a setting that is a whole number from least to most, or otherwise when unset.
+func wholeNumber(name, raw string, otherwise, least, most int) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return otherwise, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < least || n > most {
+		return 0, fmt.Errorf("%s is a whole number from %d to %d, and is %s", name, least, most, raw)
+	}
+	return n, nil
+}
+
 func parseEnvDurationOr(name string, def time.Duration) time.Duration {
 	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {

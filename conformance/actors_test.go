@@ -171,11 +171,24 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 		t.Fatalf("expected 400 when machine missing, got %d %+v", resp.StatusCode, env)
 	}
 
+	// A machine that is not there -> 404, and one is named by its ID or its name ([ACT-015]).
+	harness.Spec(t, "ACT-015")
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/support/actors", protocol.CreateActorRequest{
+		Model:         protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningMedium},
+		Configuration: map[string]any{"shop": "Acme"},
+		Machine:       &protocol.CreateActorMachine{ID: "mch_missing", Cwd: "/workspace"},
+	}, "", &env)
+	if resp.StatusCode != http.StatusNotFound || env.Error.Code != protocol.ErrNotFound {
+		t.Fatalf("expected 404 not_found for a machine that is not there, got %d %+v", resp.StatusCode, env)
+	}
+	var box protocol.MachineTokenResponse
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "box"}, "", &box)
+
 	// Invalid configuration -> 400 invalid_configuration
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/support/actors", protocol.CreateActorRequest{
 		Model:         protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningMedium},
 		Configuration: map[string]any{"shop": "invalid"},
-		Machine:       &protocol.CreateActorMachine{ID: "mch_1", Cwd: "/workspace"},
+		Machine:       &protocol.CreateActorMachine{ID: box.Machine.ID, Cwd: "/workspace"},
 	}, "", &env)
 	if resp.StatusCode != http.StatusBadRequest || env.Error.Code != protocol.ErrInvalidConfiguration {
 		t.Fatalf("expected 400 invalid_configuration, got %d %+v", resp.StatusCode, env)
@@ -191,7 +204,7 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 		Model:         protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningMedium},
 		Accounts:      map[string]string{"fake": "fake-acc"},
 		Configuration: map[string]any{"shop": "Acme"},
-		Machine:       &protocol.CreateActorMachine{ID: "mch_1", Cwd: "/workspace", Env: map[string]string{"ENV_A": "val-a"}},
+		Machine:       &protocol.CreateActorMachine{ID: "box", Cwd: "/workspace", Env: map[string]string{"ENV_A": "val-a"}},
 		Secrets:       map[string]string{"SHOP_KEY": "actor-override"},
 		MCPs: map[string]protocol.UpsertMCPRequest{
 			"linear": {URL: "https://mcp.linear.app", Headers: map[string]string{"Authorization": "Bearer secret"}},
@@ -200,7 +213,7 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated || !created.Created || created.Actor.Status != protocol.ActorIdle {
 		t.Fatalf("unexpected actor creation: %d %+v", resp.StatusCode, created)
 	}
-	if created.Actor.Accounts["fake"] != acc.ID || len(created.Actor.Secrets) != 1 || len(created.Actor.MCPs) != 1 || len(created.Actor.Machine.Env) != 1 {
+	if created.Actor.Accounts["fake"] != acc.ID || len(created.Actor.Secrets) != 1 || len(created.Actor.MCPs) != 1 || len(created.Actor.Machine.Env) != 1 || created.Actor.Machine.ID != box.Machine.ID {
 		t.Fatalf("unexpected actor bindings: %+v", created.Actor)
 	}
 

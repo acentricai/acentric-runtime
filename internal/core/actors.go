@@ -26,7 +26,11 @@ type ActorService struct {
 	audit    AuditRecorder
 	now      func() time.Time
 	onWake   func(actorID string)
+	settings *SettingsService
 }
+
+// SetSettings attaches the server settings actors are checked against: the fallback search.
+func (s *ActorService) SetSettings(settings *SettingsService) { s.settings = settings }
 
 // SetAudit attaches an immutable audit recorder for actor mutations.
 func (s *ActorService) SetAudit(audit AuditRecorder) { s.audit = audit }
@@ -108,6 +112,9 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 	if err := s.validateActorModel(dep.Definition, req.Model); err != nil {
 		return protocol.CreateActorResponse{}, err
 	}
+	if err := s.checkWebSearch(ctx, dep.Definition, req.Model.Provider); err != nil {
+		return protocol.CreateActorResponse{}, err
+	}
 
 	accounts, err := s.resolveAccountBindings(ctx, req.Accounts)
 	if err != nil {
@@ -129,6 +136,9 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 		cwd := strings.TrimSpace(req.Machine.Cwd)
 		if mid == "" || (!strings.HasPrefix(cwd, "/") && !strings.HasPrefix(cwd, "~")) {
 			return protocol.CreateActorResponse{}, fmt.Errorf("%w: machine.id and absolute/home machine.cwd are required", ErrInvalidRequest)
+		}
+		if mid, err = s.resolveMachine(ctx, mid); err != nil {
+			return protocol.CreateActorResponse{}, err
 		}
 		machineID = &mid
 		machineCwd = &cwd
@@ -391,6 +401,9 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 			m.Reasoning = *req.Model.Reasoning
 		}
 		if err := s.validateActorModel(dep.Definition, m); err != nil {
+			return protocol.Actor{}, err
+		}
+		if err := s.checkWebSearch(ctx, dep.Definition, m.Provider); err != nil {
 			return protocol.Actor{}, err
 		}
 		updated.Model = m
@@ -1045,6 +1058,41 @@ func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protoc
 		return fmt.Errorf("%w: provider %q is not declared by this agent", ErrInvalidRequest, m.Provider)
 	}
 	return nil
+}
+
+// checkWebSearch refuses an actor of an agent that searches the web on a provider with no search
+// of its own, when the server has no search to fall back on ([ACT-016]).
+func (s *ActorService) checkWebSearch(ctx context.Context, def protocol.AgentDefinition, providerID string) error {
+	if !def.WebSearch {
+		return nil
+	}
+	if s.registry != nil {
+		if prov, ok := s.registry.Get(providerID); ok && prov.Spec().Capabilities.WebSearch {
+			return nil
+		}
+	}
+	if s.settings != nil {
+		_, _, ok, err := s.settings.ResolveSearch(ctx)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the agent searches the web, and %s has no search of its own: a fallback search provider is to be set first (PUT /v1/settings/search)", ErrUnavailable, providerID)
+}
+
+// resolveMachine is the ID of the machine named by its ID or its name ([ACT-015]).
+func (s *ActorService) resolveMachine(ctx context.Context, idOrName string) (string, error) {
+	m, err := s.store.GetMachine(ctx, idOrName)
+	if errors.Is(err, ErrNotFound) {
+		return "", fmt.Errorf("%w: there is no machine %s", ErrNotFound, idOrName)
+	}
+	if err != nil {
+		return "", err
+	}
+	return m.ID, nil
 }
 
 func (s *ActorService) resolveAccountBindings(ctx context.Context, raw map[string]string) (map[string]string, error) {

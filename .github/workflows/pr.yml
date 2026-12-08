@@ -53,6 +53,23 @@ jobs:
             gh pr comment "${PR_NUMBER}" --body-file .pr-report.md >/dev/null
           fi
 
+  postgres:
+    # The conformance suite again, each runtime on a Postgres database of its own: the stores are
+    # one contract.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Conformance on Postgres
+        env:
+          ACENTRIC_TEST_STORE: postgres
+        run: go test ./conformance/...
+
   image:
     # The server's image is built and run: it starts, and runs agents' code in its workerd.
     runs-on: ubuntu-latest

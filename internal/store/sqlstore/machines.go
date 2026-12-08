@@ -149,7 +149,7 @@ func (s *Store) NextMachineCommandID(ctx context.Context, machineID string) (str
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO machine_command_counters (machine_id, seq) VALUES (?, 1)
-		 ON CONFLICT(machine_id) DO UPDATE SET seq = seq + 1`,
+		 ON CONFLICT(machine_id) DO UPDATE SET seq = machine_command_counters.seq + 1`,
 		machineID,
 	); err != nil {
 		return "", err

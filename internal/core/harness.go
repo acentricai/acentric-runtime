@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +19,10 @@ import (
 
 const (
 	actorStoreMaxBytes = 10 << 20 // 10 MiB per-actor durable code KV store cap
-	maxTurnSteps       = 64
 	defaultMaxRetries  = 4
+	// maxCutOffs is how many times a restart may cut off a turn's call of the model before the
+	// turn fails instead of making it again ([HAR-030]).
+	maxCutOffs = 5
 )
 
 // HarnessOptions tunes retry timing, turn concurrency, and detached task wait behavior.
@@ -29,6 +32,9 @@ type HarnessOptions struct {
 	MaxBackoff         time.Duration
 	MaxConcurrentTurns int
 	DefaultTaskWait    time.Duration
+	// TaskFloor is how long a task a call waits for runs before a person's message moves it to
+	// the background ([HAR-020]).
+	TaskFloor time.Duration
 }
 
 // Harness drives durable actor turns, crash recovery, built-in tools, schedules, subagents,
@@ -59,6 +65,9 @@ type Harness struct {
 
 	bgMu    sync.Mutex
 	bgTasks map[string]*bgTaskHandle
+
+	mailMu   sync.Mutex
+	mailSubs map[string]map[chan struct{}]struct{}
 }
 
 var _ ToolProxyHandler = (*Harness)(nil)
@@ -114,6 +123,9 @@ func NewHarness(
 	if opts.DefaultTaskWait <= 0 {
 		opts.DefaultTaskWait = defaultTaskWait
 	}
+	if opts.TaskFloor <= 0 {
+		opts.TaskFloor = defaultTaskFloor
+	}
 	h := &Harness{
 		store:    store,
 		blobs:    blobs,
@@ -131,15 +143,23 @@ func NewHarness(
 		sem:      make(chan struct{}, opts.MaxConcurrentTurns),
 		running:  make(map[string]*activeTurn),
 		bgTasks:  make(map[string]*bgTaskHandle),
+		mailSubs: make(map[string]map[chan struct{}]struct{}),
 	}
 	if actors != nil {
 		actors.SetWakeHook(h.Wake)
+		if settings != nil {
+			actors.SetSettings(settings)
+		}
+	}
+	if settings != nil && search != nil {
+		settings.SetSearchClient(search)
 	}
 	return h
 }
 
 // Wake schedules a background single-flight turn runner for actorID if not already active.
 func (h *Harness) Wake(actorID string) {
+	h.mailArrived(actorID)
 	h.wakeInternal(actorID, false)
 }
 
@@ -509,6 +529,7 @@ func (h *Harness) cancelActive(actorID string) bool {
 
 func (h *Harness) runLoop(ctx context.Context, actorID string, at *activeTurn, forceStart bool) {
 	first := forceStart
+	started := false
 	for {
 		if ctx.Err() != nil {
 			return
@@ -531,11 +552,14 @@ func (h *Harness) runLoop(ctx context.Context, actorID string, at *activeTurn, f
 		}
 		first = false
 
-		h.executeSingleTurn(ctx, actor, agent, at, pendingCalls)
+		recovering := forceStart && !started
+		started = true
+		h.executeSingleTurn(ctx, actor, agent, at, pendingCalls, recovering)
 	}
 }
 
-func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, agent *AgentRecord, at *activeTurn, recoveringCalls []PendingToolCallRecord) {
+// executeSingleTurn runs a turn, or, recovering, goes on with the one a restart cut off.
+func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, agent *AgentRecord, at *activeTurn, recoveringCalls []PendingToolCallRecord, recovering bool) {
 	if !h.acquireTurnSlot(ctx) {
 		return
 	}
@@ -558,7 +582,19 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		return
 	}
 
-	// 2. Transition to working.
+	// 2. Transition to working. A turn that goes on after a restart keeps where it started; a new
+	// one starts at the conversation's next place ([HAR-029]).
+	goesOn := recovering && actor.Status == protocol.ActorWorking
+	turn, err := h.store.GetActorTurn(ctx, actor.ID)
+	if !goesOn || errors.Is(err, ErrNotFound) {
+		next, nErr := h.nextSeqOf(ctx, actor.ID)
+		if nErr != nil {
+			return
+		}
+		turn = ActorTurnRecord{ActorID: actor.ID, StartSeq: next}
+	} else if err != nil {
+		return
+	}
 	if actor.Status != protocol.ActorWorking {
 		saved, err := h.actors.TransitionStatus(ctx, actor.ID, actor.Epoch, protocol.ActorWorking, nil)
 		if err != nil {
@@ -575,7 +611,20 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		}
 	}
 
-	// 3. If recovering from a crash with unfinished tool calls, resolve them BEFORE calling the model!
+	// 3. A restart cut off the turn. Owed tool calls are settled BEFORE the model is called again;
+	// with none owed, it was the model's call that was cut off, and a call cut off too often is not
+	// made again ([HAR-030]).
+	if goesOn && len(recoveringCalls) == 0 {
+		if turn.CutOffs >= maxCutOffs {
+			endTurn("failed", fmt.Sprintf("The call of the model was cut off by a restart %d times", turn.CutOffs+1))
+			return
+		}
+		turn.CutOffs++
+	}
+	if err := h.store.PutActorTurn(ctx, turn); err != nil {
+		endTurn("failed", err.Error())
+		return
+	}
 	if len(recoveringCalls) > 0 {
 		h.recoverPendingCalls(ctx, actor, agent, dep, code, recoveringCalls)
 	}
@@ -592,9 +641,10 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		return
 	}
 
-	// 5. Model -> Tools -> Model loop.
+	// 5. Model -> Tools -> Model loop, for as long as the model calls tools: a turn has no cap on
+	// its steps ([HAR-031]).
 	justCompacted := false
-	for step := 0; step < maxTurnSteps; step++ {
+	for {
 		if ctx.Err() != nil {
 			if h.isClosing() && !at.interrupted {
 				// Graceful shutdown timeout: preserve working state in SQLite for next boot RecoverAll.
@@ -715,6 +765,23 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
+		// The call was answered: what cut it off before no longer counts.
+		if turn.CutOffs != 0 {
+			turn.CutOffs = 0
+			_ = h.store.PutActorTurn(context.Background(), turn)
+		}
+
+		// The model declined: its answer is kept, and the turn, from the mail it began with, is
+		// left out of what the model is sent from now on ([HAR-029]).
+		if genRes.StopReason == StopRefusal {
+			if err := h.store.LeaveOutMessages(context.Background(), actor.ID, turn.StartSeq); err != nil {
+				endTurn("failed", err.Error())
+				return
+			}
+			endTurn("refused", "The model declined")
+			return
+		}
+
 		view := prov.Read(genRes.Message)
 		if len(view.ToolCalls) == 0 {
 			// The provider paused in the middle of its own work (a search it runs itself):
@@ -744,24 +811,21 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
-		results := h.executeToolCalls(ctx, actor, agent, dep, code, view.ToolCalls)
+		// Each result is kept as its call finishes, so that a restart before the others finish
+		// does not run it again, or lose it ([HAR-004]).
+		results := h.executeToolCalls(ctx, actor, agent, dep, code, view.ToolCalls, func(i int, res toolExecResult) {
+			if ctx.Err() != nil && h.isClosing() && !at.interrupted {
+				return
+			}
+			tc := view.ToolCalls[i]
+			_ = h.store.SetPendingToolCallResult(context.Background(), actor.ID, tc.ID, toolResultPayload(tc.ID, tc.Name, res))
+		})
 		if h.isClosing() && !at.interrupted && ctx.Err() != nil {
 			// Shutdown timed out while tools were executing: leave owed calls in SQLite for RecoverAll.
 			return
 		}
 		for i, tc := range view.ToolCalls {
-			res := results[i]
-			payload := map[string]any{
-				"toolCallId": tc.ID,
-				"toolName":   tc.Name,
-				"text":       res.text,
-				"isError":    res.isError,
-			}
-			if len(res.parts) > 0 {
-				payload["parts"] = res.parts
-			}
-			trBytes, _ := json.Marshal(payload)
-			_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", trBytes)
+			_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", toolResultPayload(tc.ID, tc.Name, results[i]))
 			_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, tc.ID)
 		}
 
@@ -776,16 +840,35 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		// Drain any new inputs that arrived while tools ran.
 		_ = h.drainMailboxToMessages(ctx, actor, agent, dep, code)
 	}
+}
 
-	endTurn("failed", "maximum turn steps exceeded")
+// toolResultPayload is a tool call's result, as the conversation keeps it.
+func toolResultPayload(callID, name string, res toolExecResult) []byte {
+	payload := map[string]any{
+		"toolCallId": callID,
+		"toolName":   name,
+		"text":       res.text,
+		"isError":    res.isError,
+	}
+	if len(res.parts) > 0 {
+		payload["parts"] = res.parts
+	}
+	b, _ := json.Marshal(payload)
+	return b
 }
 
 func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, pending []PendingToolCallRecord) {
 	for _, pc := range pending {
+		// A call that had finished: its result is what it was.
+		if len(pc.ResultJSON) > 0 {
+			_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", pc.ResultJSON)
+			_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, pc.CallID)
+			continue
+		}
 		var res toolExecResult
 		if pc.ToolName == "code" && hasCodeMode(dep.Definition) {
 			res = h.recoverCodeCall(ctx, actor, agent, dep, code, pc)
-		} else if pc.RetrySafe {
+		} else if pc.RetrySafe || remadeAfterRestart(pc.ToolName) {
 			res = h.executeSingleTool(ctx, actor, agent, dep, code, protocol.ToolCall{
 				ID:        pc.CallID,
 				Name:      pc.ToolName,
@@ -797,15 +880,19 @@ func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, a
 				isError: true,
 			}
 		}
-		trBytes, _ := json.Marshal(map[string]any{
-			"toolCallId": pc.CallID,
-			"toolName":   pc.ToolName,
-			"text":       res.text,
-			"isError":    res.isError,
-		})
-		_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", trBytes)
+		_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", toolResultPayload(pc.CallID, pc.ToolName, res))
 		_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, pc.CallID)
 	}
+}
+
+// remadeAfterRestart is whether a tool of the engine's own is made again when a restart cut its
+// call off: each finds what the call did before ([HAR-004]).
+func remadeAfterRestart(name string) bool {
+	switch name {
+	case "spawn_agent", "message_agent", "stop":
+		return true
+	}
+	return false
 }
 
 type toolExecResult struct {
@@ -814,13 +901,15 @@ type toolExecResult struct {
 	parts   []protocol.ContentPart
 }
 
-func (h *Harness) executeToolCalls(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, calls []protocol.ToolCall) []toolExecResult {
+// executeToolCalls runs a step's calls, and tells done of each as it finishes.
+func (h *Harness) executeToolCalls(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, calls []protocol.ToolCall, done func(int, toolExecResult)) []toolExecResult {
 	results := make([]toolExecResult, len(calls))
 
 	// Phase 1: run spawn_agent calls first (first: true) so parallel message_agent can target newly spawned children.
 	for i, tc := range calls {
 		if tc.Name == "spawn_agent" {
 			results[i] = h.executeSingleTool(ctx, actor, agent, dep, code, tc)
+			done(i, results[i])
 		}
 	}
 
@@ -834,6 +923,7 @@ func (h *Harness) executeToolCalls(ctx context.Context, actor *ActorRecord, agen
 		go func(idx int, call protocol.ToolCall) {
 			defer wg.Done()
 			results[idx] = h.executeSingleTool(ctx, actor, agent, dep, code, call)
+			done(idx, results[idx])
 		}(i, tc)
 	}
 	wg.Wait()
@@ -846,9 +936,9 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 	}
 	switch call.Name {
 	case "spawn_agent":
-		return h.toolSpawnAgent(ctx, actor, agent, dep, code, call.Arguments)
+		return h.toolSpawnAgent(ctx, actor, agent, dep, code, call.ID, call.Arguments)
 	case "message_agent":
-		return h.toolMessageAgent(ctx, actor, call.Arguments)
+		return h.toolMessageAgent(ctx, actor, call.ID, call.Arguments)
 	case "schedule":
 		return h.toolSchedule(ctx, actor, dep, call.Arguments)
 	case "stop":
@@ -894,37 +984,86 @@ func (h *Harness) executeAgentBundleTool(ctx context.Context, actor *ActorRecord
 	return toolExecResult{text: text, parts: parts}
 }
 
-func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, parentAgent *AgentRecord, dep *DeploymentRecord, code string, rawArgs json.RawMessage) toolExecResult {
-	var args struct {
-		Agent  string          `json:"agent"`
-		Name   string          `json:"name"`
-		Params json.RawMessage `json:"params"`
+// spawnNameRe is what a subagent may be called by its parent.
+var spawnNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// toolSpawnAgent creates a subagent of one of the agent's declared kinds ([HAR-007]). Made again
+// after a restart cut it off, the call finds the child it made.
+func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, parentAgent *AgentRecord, dep *DeploymentRecord, code, callID string, rawArgs json.RawMessage) toolExecResult {
+	failed := func(format string, a ...any) toolExecResult {
+		return toolExecResult{text: fmt.Sprintf(format, a...), isError: true}
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil || args.Agent == "" || args.Name == "" {
-		return toolExecResult{text: "spawn_agent requires agent (alias) and name", isError: true}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rawArgs, &raw); err != nil || raw == nil {
+		return failed("The arguments of spawn_agent are an object")
 	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if k != "agent" && k != "name" && k != "params" {
+			return failed("%s is not known", k)
+		}
+	}
+	var asked, name string
+	_ = json.Unmarshal(raw["agent"], &asked)
 	var subDef *protocol.AgentSubagentDef
+	aliases := make([]string, 0, len(dep.Definition.Subagents))
 	for i := range dep.Definition.Subagents {
-		if dep.Definition.Subagents[i].Alias == args.Agent {
+		aliases = append(aliases, dep.Definition.Subagents[i].Alias)
+		if dep.Definition.Subagents[i].Alias == asked {
 			subDef = &dep.Definition.Subagents[i]
-			break
 		}
 	}
 	if subDef == nil {
-		return toolExecResult{text: fmt.Sprintf("unknown subagent alias %q", args.Agent), isError: true}
+		verb := "are"
+		if len(aliases) == 1 {
+			verb = "is"
+		}
+		return failed("There is no agent %s for you to create one of. There %s: %s", asked, verb, strings.Join(aliases, ", "))
+	}
+	kind := subDef.Alias
+	if err := json.Unmarshal(raw["name"], &name); err != nil || !spawnNameRe.MatchString(name) {
+		return failed("name is 1 to 64 letters, digits, _ or -, starting with a letter or a digit")
+	}
+	if name == "parent" {
+		return failed("parent is what a subagent calls you: it cannot be one's name")
+	}
+	params, hasParams := raw["params"]
+	if hasParams && (len(bytes.TrimSpace(params)) == 0 || bytes.TrimSpace(params)[0] != '{') {
+		return failed("params is an object")
+	}
+	created := func(id string) toolExecResult {
+		return toolExecResult{text: fmt.Sprintf("Created %s, one of %s (%s). It is idle until it is sent a message.", name, kind, id)}
+	}
+	existing := func() (toolExecResult, bool) {
+		child, err := h.childNamed(ctx, parent.ID, name)
+		if err != nil || child == nil {
+			return toolExecResult{}, false
+		}
+		// The same call, made again after it was cut off.
+		if child.ParentCall != nil && *child.ParentCall == callID {
+			return created(child.ID), true
+		}
+		return failed("You have a subagent %s already. Send it a message with message_agent.", name), true
+	}
+	if res, ok := existing(); ok {
+		return res
 	}
 
-	// Run subagent.create if declared.
+	// What it is created with is the spawning agent's to say.
 	var spawned struct {
 		Model         *protocol.ActorModel                 `json:"model"`
 		Configuration map[string]any                       `json:"configuration"`
 		Secrets       map[string]string                    `json:"secrets"`
 		MCPs          map[string]protocol.UpsertMCPRequest `json:"mcps"`
 		InheritMCPs   json.RawMessage                      `json:"inheritMcps"`
+		Machine       json.RawMessage                      `json:"machine"`
 	}
-	if subDef.Creates {
-		params := args.Params
-		if len(params) == 0 {
+	if subDef.Creates || hasParams {
+		if !hasParams {
 			params = json.RawMessage("{}")
 		}
 		outcome, err := h.executor.Call(ctx, BundleCallParams{
@@ -936,41 +1075,49 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 			Host:           h.bundleHostFor(parent),
 		})
 		if err != nil {
-			return toolExecResult{text: err.Error(), isError: true}
+			return failed("%s could not be created: %v", kind, err)
 		}
 		if !outcome.OK {
-			msg := "subagent.create failed"
-			if outcome.Error != nil {
-				msg = outcome.Error.Message
-			} else if len(outcome.Issues) > 0 {
-				msg = outcome.Issues[0].Message
+			if len(outcome.Issues) > 0 {
+				lines := make([]string, len(outcome.Issues))
+				for i, is := range outcome.Issues {
+					lines[i] = is.Message
+				}
+				return failed("The params of %s are not valid:\n%s", kind, strings.Join(lines, "\n"))
 			}
-			return toolExecResult{text: msg, isError: true}
+			why := "it failed"
+			if outcome.Error != nil {
+				why = outcome.Error.Message
+			}
+			return failed("%s could not be created: %s", kind, why)
 		}
-		_ = json.Unmarshal(outcome.Value, &spawned)
+		if err := json.Unmarshal(outcome.Value, &spawned); err != nil {
+			return failed("%s could not be created: %v", kind, err)
+		}
 	}
 
+	notDeployed := failed("The agent %s is not deployed, so none can be created", subDef.Agent)
 	childAgent, err := h.store.GetAgent(ctx, subDef.Agent)
-	if err != nil {
-		return toolExecResult{text: fmt.Sprintf("target agent %q not found", subDef.Agent), isError: true}
+	if err != nil || childAgent.ActiveDeployID == "" {
+		return notDeployed
 	}
 	childDep, err := h.store.GetDeployment(ctx, childAgent.ID, childAgent.ActiveDeployID)
 	if err != nil {
-		return toolExecResult{text: err.Error(), isError: true}
+		return notDeployed
+	}
+	def := childDep.Definition
+	if len(def.Providers) == 0 {
+		return failed("%s could not be created: its agent declares no provider", kind)
 	}
 
-	model := protocol.ActorModel{
-		Provider:  childDep.Definition.Providers[0].ID,
-		ID:        "",
-		Reasoning: protocol.ReasoningMedium,
+	model := protocol.ActorModel{Provider: def.Providers[0].ID, Reasoning: protocol.ReasoningMedium}
+	if spawned.Model != nil && spawned.Model.Provider != "" {
+		model.Provider = spawned.Model.Provider
 	}
 	if prov, ok := h.registry.Get(model.Provider); ok {
 		model.ID = prov.Spec().DefaultModel
 	}
 	if spawned.Model != nil {
-		if spawned.Model.Provider != "" {
-			model.Provider = spawned.Model.Provider
-		}
 		if spawned.Model.ID != "" {
 			model.ID = spawned.Model.ID
 		}
@@ -978,11 +1125,63 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 			model.Reasoning = spawned.Model.Reasoning
 		}
 	}
+	if err := h.actors.validateActorModel(def, model); err != nil {
+		return failed("%s could not be created: %v", kind, err)
+	}
+	if err := h.actors.checkWebSearch(ctx, def, model.Provider); err != nil {
+		return failed("%s could not be created: %v", kind, err)
+	}
+
+	// Left out, it works where its parent does, with its parent's environment, unless its agent
+	// says its actors have no machine. Null is none.
+	nowMs := h.now().UnixMilli()
+	var (
+		machineID, machineCwd *string
+		childEnv              []SealedSecretRecord
+	)
+	switch m := bytes.TrimSpace(spawned.Machine); {
+	case len(m) == 0:
+		if def.Machine && parent.MachineID != nil {
+			machineID, machineCwd = cloneStrPtr(parent.MachineID), cloneStrPtr(parent.MachineCwd)
+			if childEnv, err = h.store.ListActorEnv(ctx, parent.ID); err != nil {
+				return failed("%s could not be created: %v", kind, err)
+			}
+		}
+	case string(m) == "null":
+	default:
+		var given protocol.CreateActorMachine
+		if err := json.Unmarshal(m, &given); err != nil {
+			return failed("%s could not be created: its machine is not valid: %v", kind, err)
+		}
+		if !def.Machine {
+			return failed("%s could not be created: its agent does not declare machine: true", kind)
+		}
+		mid, cwd := strings.TrimSpace(given.ID), strings.TrimSpace(given.Cwd)
+		if mid == "" || (!strings.HasPrefix(cwd, "/") && !strings.HasPrefix(cwd, "~")) {
+			return failed("%s could not be created: machine.id and absolute/home machine.cwd are required", kind)
+		}
+		if mid, err = h.actors.resolveMachine(ctx, mid); err != nil {
+			return failed("%s could not be created: %v", kind, err)
+		}
+		machineID, machineCwd = &mid, &cwd
+		for k, v := range given.Env {
+			if !secretNameRe.MatchString(k) {
+				return failed("%s could not be created: invalid env variable name %q", kind, k)
+			}
+			sealed, err := h.sealer.Seal([]byte(v))
+			if err != nil {
+				return failed("%s could not be created: %v", kind, err)
+			}
+			childEnv = append(childEnv, SealedSecretRecord{Name: k, SealedValue: sealed, UpdatedAt: nowMs})
+		}
+	}
+	if def.Machine && machineID == nil {
+		return failed("%s could not be created: its agent works on a machine, and you have none to give it", kind)
+	}
 
 	// Copy inherited sealed MCP records directly on the engine side (headers never enter isolate JS!).
-	nowMs := h.now().UnixMilli()
 	var childMCPs []ActorMCPRecord
-	if childDep.Definition.MCP && len(spawned.InheritMCPs) > 0 {
+	if def.MCP && len(spawned.InheritMCPs) > 0 {
 		parentMCPs, _ := h.store.ListActorMCPs(ctx, parent.ID)
 		var inheritAll bool
 		var inheritNames []string
@@ -996,56 +1195,104 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 			}
 		}
 	}
-	for name, cfg := range spawned.MCPs {
-		rec, err := h.actors.buildMCPRecord(name, cfg, nowMs)
+	for mcpName, cfg := range spawned.MCPs {
+		rec, err := h.actors.buildMCPRecord(mcpName, cfg, nowMs)
 		if err != nil {
-			return toolExecResult{text: err.Error(), isError: true}
+			return failed("%s could not be created: %v", kind, err)
 		}
 		childMCPs = append(childMCPs, rec)
 	}
 
 	var childSecrets []SealedSecretRecord
 	for k, v := range spawned.Secrets {
-		if !slices.Contains(childDep.Definition.Secrets, k) {
-			return toolExecResult{text: fmt.Sprintf("secret %q not declared on child agent", k), isError: true}
+		if !slices.Contains(def.Secrets, k) {
+			return failed("%s could not be created: secret %q not declared on child agent", kind, k)
 		}
 		sealed, err := h.sealer.Seal([]byte(v))
 		if err != nil {
-			return toolExecResult{text: err.Error(), isError: true}
+			return failed("%s could not be created: %v", kind, err)
 		}
 		childSecrets = append(childSecrets, SealedSecretRecord{Name: k, SealedValue: sealed, UpdatedAt: nowMs})
 	}
 
+	childCode, err := h.actors.loadDeploymentCode(ctx, childDep)
+	if err != nil {
+		return failed("%s could not be created: %v", kind, err)
+	}
+	config, err := h.actors.validateConfiguration(ctx, childDep, childCode, spawned.Configuration)
+	if err != nil {
+		return failed("%s could not be created: its configuration is not valid: %v", kind, err)
+	}
+
 	idHex, _ := randomHex(13)
-	childName := args.Name
+	childName := name
 	parentID := parent.ID
+	call := callID
 	childRec := ActorRecord{
 		ID:                "act_" + idHex,
-		Name:              &childName,
 		AgentID:           childAgent.ID,
 		DeploymentID:      childDep.ID,
 		DeploymentVersion: childDep.Version,
 		Model:             model,
 		Accounts:          cloneStringMap(parent.Accounts), // Always inherit parent accounts
-		Configuration:     spawned.Configuration,
+		Configuration:     config,
+		MachineID:         machineID,
+		MachineCwd:        machineCwd,
 		ParentID:          &parentID,
 		ParentName:        &childName,
+		ParentCall:        &call,
 		Status:            protocol.ActorIdle,
 		Epoch:             1,
 		CreatedAt:         nowMs,
 	}
-	childCode, _ := h.actors.loadDeploymentCode(ctx, childDep)
-	if instr, err := h.actors.evalInstructions(ctx, childAgent, childDep, childCode, childRec); err == nil {
-		childRec.CachedInstructions = instr
+	instr, err := h.actors.evalInstructions(ctx, childAgent, childDep, childCode, childRec)
+	if err != nil {
+		return failed("%s could not be created: %v", kind, err)
 	}
+	childRec.CachedInstructions = instr
 
-	if _, err := h.store.CreateActor(ctx, childRec, childSecrets, childMCPs, nil); err != nil {
-		return toolExecResult{text: err.Error(), isError: true}
+	if _, err := h.store.CreateActor(ctx, childRec, childSecrets, childMCPs, childEnv); err != nil {
+		// Two calls with the same name: one of them was first.
+		if res, ok := existing(); ok {
+			return res
+		}
+		return failed("%s could not be created: %v", kind, err)
 	}
-	return toolExecResult{text: fmt.Sprintf("Spawned subagent %q (id: %s).", childName, childRec.ID)}
+	return created(childRec.ID)
 }
 
-func (h *Harness) toolMessageAgent(ctx context.Context, sender *ActorRecord, rawArgs json.RawMessage) toolExecResult {
+// childNamed is the parent's subagent it calls name, or nil.
+func (h *Harness) childNamed(ctx context.Context, parentID, name string) (*ActorRecord, error) {
+	cursor := ""
+	for {
+		children, next, err := h.store.ListActors(ctx, ActorListFilter{ParentID: parentID}, 200, cursor)
+		if err != nil {
+			return nil, err
+		}
+		for i := range children {
+			if c := children[i]; c.ParentName != nil && *c.ParentName == name {
+				return &c, nil
+			}
+		}
+		if next == nil || *next == "" {
+			return nil, nil
+		}
+		cursor = *next
+	}
+}
+
+func cloneStrPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// toolMessageAgent sends a message to the actor's parent or one of its subagents. The message is
+// named by the call, so that the call made again after a restart does not say it twice.
+func (h *Harness) toolMessageAgent(ctx context.Context, sender *ActorRecord, callID string, rawArgs json.RawMessage) toolExecResult {
+	key := "agent:" + sender.ID + ":" + callID
 	var args struct {
 		To      string `json:"to"`
 		Message string `json:"message"`
@@ -1065,7 +1312,7 @@ func (h *Harness) toolMessageAgent(ctx context.Context, sender *ActorRecord, raw
 		} else if sender.Name != nil && *sender.Name != "" {
 			childLabel = *sender.Name
 		}
-		if err := h.enqueueNotice(ctx, *sender.ParentID, childLabel, args.Message); err != nil {
+		if err := h.enqueueMail(ctx, *sender.ParentID, "notice", key, childLabel, args.Message); err != nil {
 			return toolExecResult{text: err.Error(), isError: true}
 		}
 		h.Wake(*sender.ParentID)
@@ -1088,7 +1335,7 @@ func (h *Harness) toolMessageAgent(ctx context.Context, sender *ActorRecord, raw
 	if target == nil {
 		return toolExecResult{text: fmt.Sprintf("no direct subagent named %q (strict parent<->child tree only)", args.To), isError: true}
 	}
-	if err := h.enqueueParentMessage(ctx, target.ID, args.Message); err != nil {
+	if err := h.enqueueMail(ctx, target.ID, "agent", key, "parent", args.Message); err != nil {
 		return toolExecResult{text: err.Error(), isError: true}
 	}
 	h.Wake(target.ID)
@@ -2198,7 +2445,9 @@ func (h *Harness) buildPostCompactionNotice(ctx context.Context, actor *ActorRec
 		parts := make([]string, 0, len(subs))
 		for _, s := range subs {
 			n := s.ID
-			if s.Name != nil && *s.Name != "" {
+			if s.ParentName != nil && *s.ParentName != "" {
+				n = *s.ParentName
+			} else if s.Name != nil && *s.Name != "" {
 				n = *s.Name
 			}
 			parts = append(parts, fmt.Sprintf("%s (%s)", n, s.Status))
@@ -2223,36 +2472,29 @@ func (h *Harness) buildPostCompactionNotice(ctx context.Context, actor *ActorRec
 }
 
 func (h *Harness) enqueueNotice(ctx context.Context, actorID, from, text string) error {
+	return h.enqueueMail(ctx, actorID, "notice", "", from, text)
+}
+
+// enqueueMail puts mail of the engine's in the actor's mailbox: a notice, or an agent's message.
+// Mail with a key is put there once.
+func (h *Harness) enqueueMail(ctx context.Context, actorID, typ, key, from, text string) error {
 	idHex, err := randomHex(13)
 	if err != nil {
 		return err
 	}
 	payload, _ := json.Marshal(map[string]string{"from": from, "text": text})
-	_, _, err = h.store.CreateActorInput(ctx, ActorInputRecord{
+	rec := ActorInputRecord{
 		ID:        "inp_" + idHex,
 		ActorID:   actorID,
-		Type:      "notice",
+		Type:      typ,
 		Payload:   payload,
 		Status:    "pending",
 		CreatedAt: h.now().UnixMilli(),
-	})
-	return err
-}
-
-func (h *Harness) enqueueParentMessage(ctx context.Context, actorID, text string) error {
-	idHex, err := randomHex(13)
-	if err != nil {
-		return err
 	}
-	payload, _ := json.Marshal(map[string]string{"from": "parent", "text": text})
-	_, _, err = h.store.CreateActorInput(ctx, ActorInputRecord{
-		ID:        "inp_" + idHex,
-		ActorID:   actorID,
-		Type:      "agent",
-		Payload:   payload,
-		Status:    "pending",
-		CreatedAt: h.now().UnixMilli(),
-	})
+	if key != "" {
+		rec.ExternalID = &key
+	}
+	_, _, err = h.store.CreateActorInput(ctx, rec)
 	return err
 }
 

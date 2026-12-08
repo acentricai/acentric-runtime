@@ -210,6 +210,10 @@ func (h *Harness) projectHistory(ctx context.Context, actorID string, target Mod
 		p.add(0, item)
 	}
 	for _, e := range stored {
+		// Kept, and never sent to the model again: a turn it declined ([HAR-029]).
+		if e.LeftOut {
+			continue
+		}
 		p.add(e.Seq, storedItem{Role: e.Role, Data: e.Data})
 	}
 	view.entries = p.entries

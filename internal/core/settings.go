@@ -24,7 +24,11 @@ type SettingsService struct {
 	audit  AuditRecorder
 	getenv func(string) string
 	now    func() time.Time
+	search SearchClient
 }
+
+// SetSearchClient attaches what a search key is tried with before it is saved.
+func (s *SettingsService) SetSearchClient(c SearchClient) { s.search = c }
 
 // SetAudit attaches an immutable audit recorder for settings mutations.
 func (s *SettingsService) SetAudit(audit AuditRecorder) { s.audit = audit }
@@ -64,6 +68,15 @@ func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.P
 	}
 	if strings.TrimSpace(req.APIKey) == "" {
 		return protocol.SearchSettings{}, fmt.Errorf("%w: apiKey is required", ErrInvalidRequest)
+	}
+	// The key is tried with a search before it is kept ([SRV-036]).
+	if s.search != nil {
+		if _, err := s.search.Search(ctx, prov, req.APIKey, "acentric"); err != nil {
+			if errors.Is(err, ErrSearchKeyRejected) {
+				return protocol.SearchSettings{}, fmt.Errorf("%w: %s refused the API key", ErrInvalidRequest, prov)
+			}
+			return protocol.SearchSettings{}, fmt.Errorf("%w: the key could not be tried with %s: %v", ErrUnavailable, prov, err)
+		}
 	}
 
 	valJSON, err := json.Marshal(searchSettingValue{Provider: prov})

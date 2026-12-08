@@ -120,7 +120,7 @@ func (s *Store) SavePendingToolCalls(ctx context.Context, actorID string, calls 
 
 func (s *Store) ListPendingToolCalls(ctx context.Context, actorID string) ([]core.PendingToolCallRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT actor_id, call_id, tool_name, args_json, retry_safe, ordinal
+		`SELECT actor_id, call_id, tool_name, args_json, retry_safe, ordinal, result_json
 		 FROM actor_pending_calls WHERE actor_id = ? ORDER BY ordinal ASC`,
 		actorID,
 	)
@@ -135,11 +135,15 @@ func (s *Store) ListPendingToolCalls(ctx context.Context, actorID string) ([]cor
 			r        core.PendingToolCallRecord
 			argsStr  string
 			retryInt int
+			result   sql.NullString
 		)
-		if err := rows.Scan(&r.ActorID, &r.CallID, &r.ToolName, &argsStr, &retryInt, &r.Ordinal); err != nil {
+		if err := rows.Scan(&r.ActorID, &r.CallID, &r.ToolName, &argsStr, &retryInt, &r.Ordinal, &result); err != nil {
 			return nil, err
 		}
 		r.ArgsJSON = []byte(argsStr)
+		if result.Valid {
+			r.ResultJSON = []byte(result.String)
+		}
 		r.RetrySafe = retryInt == 1
 		out = append(out, r)
 	}
@@ -148,6 +152,34 @@ func (s *Store) ListPendingToolCalls(ctx context.Context, actorID string) ([]cor
 
 func (s *Store) DeletePendingToolCall(ctx context.Context, actorID, callID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM actor_pending_calls WHERE actor_id = ? AND call_id = ?`, actorID, callID)
+	return err
+}
+
+func (s *Store) SetPendingToolCallResult(ctx context.Context, actorID, callID string, result []byte) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE actor_pending_calls SET result_json = ? WHERE actor_id = ? AND call_id = ?`, string(result), actorID, callID)
+	return err
+}
+
+func (s *Store) GetActorTurn(ctx context.Context, actorID string) (core.ActorTurnRecord, error) {
+	rec := core.ActorTurnRecord{ActorID: actorID}
+	err := s.db.QueryRowContext(ctx, `SELECT start_seq, cut_offs FROM actor_turns WHERE actor_id = ?`, actorID).Scan(&rec.StartSeq, &rec.CutOffs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.ActorTurnRecord{}, core.ErrNotFound
+	}
+	return rec, err
+}
+
+func (s *Store) PutActorTurn(ctx context.Context, turn core.ActorTurnRecord) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO actor_turns (actor_id, start_seq, cut_offs) VALUES (?, ?, ?)
+		 ON CONFLICT (actor_id) DO UPDATE SET start_seq = excluded.start_seq, cut_offs = excluded.cut_offs`,
+		turn.ActorID, turn.StartSeq, turn.CutOffs,
+	)
+	return err
+}
+
+func (s *Store) LeaveOutMessages(ctx context.Context, actorID string, fromSeq int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE actor_messages SET left_out = 1 WHERE actor_id = ? AND seq >= ?`, actorID, fromSeq)
 	return err
 }
 
@@ -167,7 +199,7 @@ func (s *Store) NextTaskID(ctx context.Context, actorID, prefix string) (string,
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO actor_task_counters (actor_id, prefix, seq) VALUES (?, ?, 1)
-		 ON CONFLICT(actor_id, prefix) DO UPDATE SET seq = seq + 1`,
+		 ON CONFLICT(actor_id, prefix) DO UPDATE SET seq = actor_task_counters.seq + 1`,
 		actorID, prefix,
 	); err != nil {
 		return "", err

@@ -108,11 +108,13 @@ type ActorRecord struct {
 	MachineCwd         *string
 	ParentID           *string
 	ParentName         *string
-	Status             protocol.ActorStatus
-	LastTurn           *protocol.TurnEnd
-	Epoch              int64
-	CreatedAt          int64
-	ArchivedAt         *int64
+	// ParentCall is the call of its parent's that spawned it.
+	ParentCall *string
+	Status     protocol.ActorStatus
+	LastTurn   *protocol.TurnEnd
+	Epoch      int64
+	CreatedAt  int64
+	ArchivedAt *int64
 }
 
 // ActorListFilter specifies optional filters for Store.ListActors.
@@ -145,6 +147,17 @@ type PendingToolCallRecord struct {
 	ArgsJSON  []byte
 	RetrySafe bool
 	Ordinal   int
+	// ResultJSON is the call's result, once it finished: stored before the other calls of its
+	// answer finish, so that a restart runs again none that had.
+	ResultJSON []byte
+}
+
+// ActorTurnRecord is what a turn keeps beyond its conversation: where it started, and how many
+// times a restart found its call of the model owed.
+type ActorTurnRecord struct {
+	ActorID  string
+	StartSeq int64
+	CutOffs  int
 }
 
 // TaskRecord persists a background code/bash task or schedule (s1, b1, t1...).
@@ -388,6 +401,13 @@ type Store interface {
 	ListPendingToolCalls(ctx context.Context, actorID string) ([]PendingToolCallRecord, error)
 	DeletePendingToolCall(ctx context.Context, actorID, callID string) error
 	ClearPendingToolCalls(ctx context.Context, actorID string) error
+	SetPendingToolCallResult(ctx context.Context, actorID, callID string, result []byte) error
+
+	// The turn under way: ErrNotFound when there is none.
+	GetActorTurn(ctx context.Context, actorID string) (ActorTurnRecord, error)
+	PutActorTurn(ctx context.Context, turn ActorTurnRecord) error
+	// LeaveOutMessages marks the actor's entries from fromSeq on as kept, and never sent to the model.
+	LeaveOutMessages(ctx context.Context, actorID string, fromSeq int64) error
 	ListUnfinishedActorIDs(ctx context.Context) ([]string, error)
 	MarkActorStopping(ctx context.Context, actorID string, createdAt int64) error
 	ClearActorStopping(ctx context.Context, actorID string) error
