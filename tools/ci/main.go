@@ -238,7 +238,9 @@ func enforcePRMode(mode string, files []string) error {
 }
 
 func isChorePath(f string) bool {
-	if f == "AGENTS.md" || f == "README.md" || f == "Makefile" || f == ".gitignore" || f == ".editorconfig" || f == "go.mod" || f == "go.sum" {
+	switch f {
+	case "AGENTS.md", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "LICENSE",
+		"Makefile", ".gitignore", ".editorconfig", "go.mod", "go.sum":
 		return true
 	}
 	for _, prefix := range []string{".github/", "docs/", "tools/", "scripts/"} {
