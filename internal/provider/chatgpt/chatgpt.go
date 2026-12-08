@@ -523,6 +523,9 @@ var profile = responses.Profile{
 		if failure := classifyPlanCode(code, f.Message); failure != nil {
 			return failure
 		}
+		if failure := classifyUsedUp(code, f.ResetsAt); failure != nil {
+			return failure
+		}
 		return openai.TooLong(f, message)
 	},
 }
@@ -751,6 +754,23 @@ func classifyPlanCode(code, message string) *core.ProviderError {
 		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: nonEmpty(message, code)}
 	case "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context":
 		return &core.ProviderError{Kind: protocol.FailureAuth, Message: nonEmpty(message, code)}
+	default:
+		return nil
+	}
+}
+
+// classifyUsedUp reads a plan whose limit is used up, as ChatGPT's Codex backend says it: 429
+// `usage_limit_reached` with when it resets. It is not tried again before then.
+func classifyUsedUp(code string, resetsAt int64) *core.ProviderError {
+	switch code {
+	case "usage_limit_reached":
+		msg := "The ChatGPT plan's usage limit is reached"
+		if resetsAt > 0 {
+			msg += ": it resets at " + time.Unix(resetsAt, 0).UTC().Format("2006-01-02 15:04 UTC")
+		}
+		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: msg}
+	case "usage_not_included":
+		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: "This ChatGPT plan does not include it"}
 	default:
 		return nil
 	}

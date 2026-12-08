@@ -42,6 +42,13 @@ As for [OpenAI](openai.md), and:
 | ---------------------------------- | -------------------- | ----------- |
 | `subscription_sharing_*`           | `auth` or `rate_limit` | no        |
 | `chatpass_v2_*`                    | `auth` or `rate_limit` | no        |
+| 429 `usage_limit_reached`          | `rate_limit`, with when it resets | no |
+| 429 `usage_not_included`           | `rate_limit`         | no          |
+
+### A used-up plan is not tried again before it resets
+
+A plan whose limit is used up answers 429 `usage_limit_reached`, with `resets_at` in Unix
+seconds. The failure is not tried again, and its message says when the limit resets, in UTC.
 
 ## Differs from the docs
 
@@ -50,8 +57,6 @@ As for [OpenAI](openai.md), and:
   the `subscription_sharing_*` codes. The flow that Codex uses is public. It signs in as the client
   `app_EMoamEEZ73f0CkXaXp7hrann` and calls `chatgpt.com/backend-api/codex`, with the headers
   `chatgpt-account-id`, `originator` and `x-codex-turn-state`.
-- **A used-up plan is not recognised.** Codex's backend answers 429 `usage_limit_reached` with
-  `resets_at` when the plan is used up. We do not recognise it, so the reset time is lost.
 - **The plan's usage is not read.** The `x-codex-primary-*` and `x-codex-secondary-*` headers,
   and the `codex.rate_limits` event, say how much of the plan is used and when it resets. We
   ignore them.
