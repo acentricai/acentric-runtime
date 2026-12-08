@@ -487,6 +487,88 @@ func fakeActor(t *testing.T, rt *harness.Runtime, agent, instructions string, th
 	return created.Actor.ID
 }
 
+// A model given tools in its conversation keeps its reasoning when its tools change: its calls
+// go on being sent with the tools they were sent with.
+func TestToolsChangeInPlace(t *testing.T) {
+	t.Run("A change of tools is made in place where the model takes it", func(t *testing.T) {
+		rt := setupHarnessRuntime(t)
+		rt.SetFakeToolsInPlace("fake", true)
+		deploy := func(names ...string) {
+			var tools []protocol.AgentToolDef
+			for _, n := range names {
+				tools = append(tools, protocol.AgentToolDef{Name: n, Description: "The " + n + " tool.", Schema: map[string]any{"type": "object"}})
+			}
+			def := protocol.AgentDefinition{
+				Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
+				Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Tools agent."},
+				Tools:        tools,
+				Inputs:       []protocol.AgentInputDef{{Type: "msg", Schema: map[string]any{"type": "object"}}},
+			}
+			code := "// tools " + strings.Join(names, ",")
+			rt.RegisterScriptedBundle(code, def, nil, nil, nil)
+			rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
+				Agent: "toolsy", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: code,
+			}, "", nil)
+		}
+		given := func(req harness.RecordedRequestSummary) []string {
+			var out []string
+			for _, m := range req.Messages {
+				if m.Role == "native" && m.Native["type"] == "additional_tools" {
+					for _, n := range m.Native["tools"].([]any) {
+						out = append(out, n.(string))
+					}
+				}
+			}
+			return out
+		}
+		deploy("wait", "ring")
+		var created protocol.CreateActorResponse
+		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/toolsy/actors", protocol.CreateActorRequest{
+			Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningMedium},
+		}, "", &created)
+		actorID := created.Actor.ID
+		rt.EnqueueFakeReply("fake", "Answer 1.")
+		sendTurn(t, rt, actorID, "turn 1")
+
+		// A tool added is given in the conversation; the call's own tools stay as they were.
+		deploy("wait", "ring", "chime")
+		rt.EnqueueFakeReply("fake", "Answer 2.")
+		sendTurn(t, rt, actorID, "turn 2")
+		reqs := rt.FakeProviderRequests("fake")
+		turn2 := reqs[len(reqs)-1]
+		if strings.Join(turn2.ToolNames, ",") != "wait,ring,schedule,stop" || strings.Join(given(turn2), ",") != "chime" || turn2.AllowedTools != nil {
+			t.Fatalf("expected chime given in place, got tools %v, given %v, allowed %v", turn2.ToolNames, given(turn2), turn2.AllowedTools)
+		}
+		if got := reasoningSent(turn2); len(got) != 1 {
+			t.Fatalf("expected turn 1's reasoning kept, got %v", got)
+		}
+
+		// A tool taken away is left out of what the model may call.
+		deploy("wait", "chime")
+		rt.EnqueueFakeReply("fake", "Answer 3.")
+		sendTurn(t, rt, actorID, "turn 3")
+		reqs = rt.FakeProviderRequests("fake")
+		turn3 := reqs[len(reqs)-1]
+		if strings.Join(turn3.ToolNames, ",") != "wait,ring,schedule,stop" || strings.Join(given(turn3), ",") != "chime" || strings.Join(turn3.AllowedTools, ",") != "wait,chime,schedule,stop" {
+			t.Fatalf("expected ring not allowed, got tools %v, given %v, allowed %v", turn3.ToolNames, given(turn3), turn3.AllowedTools)
+		}
+		if got := reasoningSent(turn3); len(got) != 2 {
+			t.Fatalf("expected the reasoning of turns 1 and 2 kept, got %v", got)
+		}
+
+		// On a model that does not take them, the call's own tools are those offered now, and
+		// the change drops the reasoning before it.
+		rt.SetFakeToolsInPlace("fake", false)
+		rt.EnqueueFakeReply("fake", "Answer 4.")
+		sendTurn(t, rt, actorID, "turn 4")
+		reqs = rt.FakeProviderRequests("fake")
+		turn4 := reqs[len(reqs)-1]
+		if strings.Join(turn4.ToolNames, ",") != "wait,chime,schedule,stop" || turn4.AllowedTools != nil || len(reasoningSent(turn4)) != 0 {
+			t.Fatalf("expected the tools offered now, and the reasoning dropped, got %v, %v, %v", turn4.ToolNames, turn4.AllowedTools, reasoningSent(turn4))
+		}
+	})
+}
+
 // reasoningSent is the reasoning of every answer a recorded call sent back.
 func reasoningSent(req harness.RecordedRequestSummary) []string {
 	var out []string

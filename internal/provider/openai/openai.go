@@ -140,21 +140,16 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		payload["max_output_tokens"] = req.MaxTokens
 	}
 
-	var tools []map[string]any
-	for _, t := range req.Tools {
-		tools = append(tools, map[string]any{
-			"type":        "function",
-			"name":        t.Name,
-			"description": t.Description,
-			"parameters":  t.Schema,
-		})
-	}
+	tools := functionTools(req.Tools)
 	if req.WebSearch {
 		// It reaches the web as it is now, not only what was kept of it.
 		tools = append(tools, map[string]any{"type": "web_search", "external_web_access": true})
 	}
 	if len(tools) > 0 {
 		payload["tools"] = tools
+	}
+	if req.AllowedTools != nil {
+		payload["tool_choice"] = allowedTools(req.AllowedTools, req.WebSearch)
 	}
 
 	answer, err := httpcall.Post(ctx, p.httpClient, httpcall.Request{
@@ -284,6 +279,44 @@ func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[s
 }
 
 var _ core.ReasoningChanger = (*Provider)(nil)
+
+// ToolsChange is the item that gives the model tools from where it is in a conversation on:
+// the tools the call was sent with stay as they were, and so does the reasoning bound to them.
+func (p *Provider) ToolsChange(_ string, tools []core.ToolSpec) map[string]any {
+	return map[string]any{"type": "additional_tools", "role": "developer", "tools": functionTools(tools)}
+}
+
+var _ core.ToolsChanger = (*Provider)(nil)
+
+// functionTools are tools as the Responses API takes them.
+func functionTools(specs []core.ToolSpec) []map[string]any {
+	var tools []map[string]any
+	for _, t := range specs {
+		tools = append(tools, map[string]any{
+			"type":        "function",
+			"name":        t.Name,
+			"description": t.Description,
+			"parameters":  t.Schema,
+		})
+	}
+	return tools
+}
+
+// allowedTools is a call's choice of tools that lets the model call only those named, and web
+// search where it is on. The tools it was sent with stay as they were.
+func allowedTools(names []string, webSearch bool) any {
+	allowed := make([]map[string]any, 0, len(names)+1)
+	for _, name := range names {
+		allowed = append(allowed, map[string]any{"type": "function", "name": name})
+	}
+	if webSearch {
+		allowed = append(allowed, map[string]any{"type": "web_search"})
+	}
+	if len(allowed) == 0 {
+		return "none"
+	}
+	return map[string]any{"type": "allowed_tools", "mode": "auto", "tools": allowed}
+}
 
 // leastCompactThreshold is the least threshold of compaction on the server: any conversation
 // worth compacting is over it.

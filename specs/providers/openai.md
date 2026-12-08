@@ -42,6 +42,14 @@ developer message is a change to the prefix, and OpenAI drops the reasoning afte
 
 A level change is a `configuration_update` item with `reasoning.effort`.
 
+### Tools change in place
+
+A tool is given with an `additional_tools` item, `role: "developer"`, at the end of the
+conversation. A tool is taken away with `tool_choice: {type: "allowed_tools", mode: "auto",
+tools}`, which names those the model may call, web search among them where it is on, or with
+`tool_choice: "none"` when there are none. Adding a tool to the call's own list would drop the
+reasoning on the 6.2 models.
+
 ### Web search is OpenAI's own
 
 The tool `web_search`, at $10 per 1,000 searches. It is one of the tools, so turning it on or off
@@ -84,9 +92,6 @@ OpenAI never refuses reasoning: it drops what is no good without a word. So ther
 
 ## Differs from the docs
 
-- **Tools change in place on OpenAI.** The docs add tools with an `additional_tools` item, so the
-  prefix stays the same. We send the whole list each call, so a change drops the reasoning on the
-  6.2 models.
 - **A missing code.** `api_key_spend_limit_exceeded` is not one of the limits we know.
 
 ## Checked with real calls
@@ -115,3 +120,9 @@ On 2026-12-09, asking each tier for a short answer:
   background_options.completion_window instead."
 - A background call comes back `queued`, with `service_tier: "default"` and no window.
 - The tiers Luna names are `auto`, `default`, `fast`, `flex` and `priority`.
+
+On 2026-12-09, changing a conversation's tools:
+
+- On Sol, an `additional_tools` item keeps the reasoning, and the tool it gives can be called.
+  The same tool added to the call's list drops the reasoning (`prefix_mismatch`).
+  `tool_choice: allowed_tools` keeps it too, and the model does not call a tool left out.

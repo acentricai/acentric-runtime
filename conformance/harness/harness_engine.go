@@ -296,6 +296,8 @@ type RecordedRequestSummary struct {
 	Compact bool
 	// Reasoning is the level the call was sent with.
 	Reasoning protocol.Reasoning
+	// AllowedTools names the only tools the model could call, when not nil.
+	AllowedTools []string
 }
 
 type RecordedMessageSummary struct {
@@ -303,6 +305,8 @@ type RecordedMessageSummary struct {
 	Text      string
 	Parts     []protocol.ContentPart
 	Assistant *protocol.AssistantMessage
+	// Native is a message of the provider's own (role "native").
+	Native map[string]any
 }
 
 // RecordedTool is a tool a model was offered.
@@ -337,7 +341,7 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 				partsCopy = make([]protocol.ContentPart, len(m.Parts))
 				copy(partsCopy, m.Parts)
 			}
-			msgs = append(msgs, RecordedMessageSummary{Role: m.Role, Text: m.Text, Parts: partsCopy, Assistant: m.Assistant})
+			msgs = append(msgs, RecordedMessageSummary{Role: m.Role, Text: m.Text, Parts: partsCopy, Assistant: m.Assistant, Native: m.Native})
 		}
 		out = append(out, RecordedRequestSummary{
 			SystemPrompt: req.SystemPrompt,
@@ -346,6 +350,7 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 			Messages:     msgs,
 			Compact:      req.Compact,
 			Reasoning:    req.Reasoning,
+			AllowedTools: req.AllowedTools,
 		})
 	}
 	return out
@@ -378,6 +383,12 @@ func (r *Runtime) SetFakeCompaction(providerID string, mode protocol.CompactionM
 // SetFakeBindsReasoning sets whether a fake provider's reasoning is bound to what came before it.
 func (r *Runtime) SetFakeBindsReasoning(providerID string, binds bool) {
 	r.fakeByID(providerID).SetBindsReasoning(binds)
+}
+
+// SetFakeToolsInPlace sets whether a fake provider's models are given tools in their
+// conversation.
+func (r *Runtime) SetFakeToolsInPlace(providerID string, inPlace bool) {
+	r.fakeByID(providerID).SetToolsInPlace(inPlace)
 }
 
 // SetFakeMaxInput sets the most tokens a fake provider's models read; zero is their whole window.

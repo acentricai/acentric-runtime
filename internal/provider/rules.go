@@ -94,6 +94,9 @@ type ReasoningRules struct {
 	// LevelInPlace says its level can be changed by a message in the conversation, keeping the
 	// reasoning.
 	LevelInPlace bool
+	// ToolsInPlace says tools can be added to it by a message in the conversation, and taken
+	// from what it may call by the call's own choice of tools, keeping the reasoning.
+	ToolsInPlace bool
 }
 
 // CompactionRules is how a provider's conversations are made shorter, besides its mode

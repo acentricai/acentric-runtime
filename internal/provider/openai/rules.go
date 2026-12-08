@@ -8,7 +8,9 @@ import (
 // calls on 2026-12-09). The 6.2 models drop reasoning after a change to the prefix of what
 // they are sent: the developer message that holds the instructions, or the tools. Terra and Luna
 // keep it. Each reads the reasoning of only some others after a switch.
-func ModelRules(levelInPlace bool) []provider.ModelRules {
+// inPlace says a level and tools change in place, by an item in the conversation: a plan's
+// calls take neither.
+func ModelRules(inPlace bool) []provider.ModelRules {
 	model := func(id string, bound []provider.Binding, reads ...string) provider.ModelRules {
 		r := provider.ModelRules{
 			ID: id,
@@ -20,7 +22,8 @@ func ModelRules(levelInPlace bool) []provider.ModelRules {
 				Kept:         true,
 				BoundTo:      bound,
 				ReadableFrom: reads,
-				LevelInPlace: levelInPlace,
+				LevelInPlace: inPlace,
+				ToolsInPlace: inPlace,
 			},
 		}
 		if len(bound) > 0 {
@@ -38,14 +41,15 @@ func ModelRules(levelInPlace bool) []provider.ModelRules {
 
 // OtherModel is the rules of a model that is not in the catalog: a newer one, and the newer
 // ones all bind their reasoning.
-func OtherModel(levelInPlace bool) provider.ModelRules {
+func OtherModel(inPlace bool) provider.ModelRules {
 	return provider.ModelRules{
 		Levels: provider.Each(),
 		Reasoning: provider.ReasoningRules{
 			Kept:         true,
 			BoundTo:      provider.BoundToAll,
 			OnMismatch:   provider.MismatchDropped,
-			LevelInPlace: levelInPlace,
+			LevelInPlace: inPlace,
+			ToolsInPlace: inPlace,
 		},
 	}
 }
