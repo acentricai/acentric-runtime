@@ -138,6 +138,13 @@ func (p *Provider) SetBindsReasoning(binds bool) {
 	}
 }
 
+// SetMaxInput sets the most tokens the provider's models read; zero is their whole window.
+func (p *Provider) SetMaxInput(tokens int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rules.Other.MaxInput = tokens
+}
+
 // Rules is what the fake is declared to do: its models bind their reasoning to everything
 // unless told otherwise, it takes Anthropic's tool call IDs, and its compaction blocks are read
 // as Anthropic's are.

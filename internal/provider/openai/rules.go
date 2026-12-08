@@ -11,8 +11,11 @@ import (
 func ModelRules(levelInPlace bool) []provider.ModelRules {
 	model := func(id string, bound []provider.Binding, reads ...string) provider.ModelRules {
 		r := provider.ModelRules{
-			ID:     id,
-			Levels: provider.Each(),
+			ID: id,
+			// Of a context of 1,050,000 tokens, each reads at most 922,000: a call of 921,006 is
+			// read, and one of 923,006 is refused.
+			MaxInput: 922_000,
+			Levels:   provider.Each(),
 			Reasoning: provider.ReasoningRules{
 				Kept:         true,
 				BoundTo:      bound,

@@ -123,6 +123,14 @@ func (r Rules) Model(id string) ModelRules {
 }
 
 // Binds says whether the model's reasoning is bound to a part of its calls.
+// InputLimit is the most tokens the model reads, of a context window of the given size.
+func (m ModelRules) InputLimit(contextWindow int) int {
+	if m.MaxInput > 0 && m.MaxInput < contextWindow {
+		return m.MaxInput
+	}
+	return contextWindow
+}
+
 func (m ModelRules) Binds(b Binding) bool {
 	return slices.Contains(m.Reasoning.BoundTo, b)
 }
