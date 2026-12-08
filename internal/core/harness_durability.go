@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -478,21 +479,20 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 	return formatContentJSON(raw), nil
 }
 
-func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.ContentPart, target ModelProvider) []protocol.ContentPart {
+func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.ContentPart, target ModelProvider, model string) []protocol.ContentPart {
 	if len(parts) == 0 {
 		return nil
 	}
-	caps := target.Spec().Capabilities
 	out := make([]protocol.ContentPart, 0, len(parts))
 	for _, p := range parts {
 		switch p.Type {
 		case "text":
 			out = append(out, p)
 		case "image":
-			if !caps.Images {
+			if !modelTakes(target, model, "image") {
 				out = append(out, protocol.ContentPart{
 					Type: "text",
-					Text: fmt.Sprintf("[image %s omitted: provider %s does not support images]", p.Filename, target.Spec().ID),
+					Text: fmt.Sprintf("[image %s omitted: %s does not support images]", p.Filename, model),
 				})
 				continue
 			}
@@ -504,10 +504,10 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 			}
 			out = append(out, hydrated)
 		case "file":
-			if !caps.Files {
+			if !modelTakes(target, model, "file") {
 				out = append(out, protocol.ContentPart{
 					Type: "text",
-					Text: fmt.Sprintf("[file %s omitted: provider %s does not support files]", p.Filename, target.Spec().ID),
+					Text: fmt.Sprintf("[file %s omitted: %s does not support files]", p.Filename, model),
 				})
 				continue
 			}
@@ -540,4 +540,29 @@ func computePromptFingerprint(systemPrompt string, tools []ToolSpec, webSearch b
 	})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:16])
+}
+
+// modelTakes says whether a provider's model takes a kind of input ("image" or "file"): the
+// provider has to, and the model too, as the catalog says. A model the catalog does not list, or
+// lists with nothing it takes, is taken to take what its provider does.
+func modelTakes(prov ModelProvider, model, kind string) bool {
+	spec := prov.Spec()
+	switch kind {
+	case "image":
+		if !spec.Capabilities.Images {
+			return false
+		}
+	case "file":
+		if !spec.Capabilities.Files {
+			return false
+		}
+	default:
+		return kind == "text"
+	}
+	for _, m := range spec.Models {
+		if m.ID == model && len(m.Input) > 0 {
+			return slices.Contains(m.Input, kind)
+		}
+	}
+	return true
 }

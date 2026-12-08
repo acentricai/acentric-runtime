@@ -601,6 +601,60 @@ func TestAutoAndReactiveCompaction(t *testing.T) {
 	}
 }
 
+// A model the catalog says takes no images is sent none, though its provider takes them.
+func TestImagesGoOnlyToModelsThatTakeThem(t *testing.T) {
+	t.Run("An image or file goes only to a model that takes it", func(t *testing.T) {
+		rt := setupHarnessRuntime(t)
+		pngB64 := base64.StdEncoding.EncodeToString(minimalValidPNG)
+		def := protocol.AgentDefinition{
+			Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
+			Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Image agent."},
+			Tools:        []protocol.AgentToolDef{{Name: "fetch_image", Description: "Returns an image", Schema: map[string]any{"type": "object"}}},
+			Inputs:       []protocol.AgentInputDef{{Type: "msg", Schema: map[string]any{"type": "object"}}},
+		}
+		rt.RegisterScriptedBundle("// img-v1", def, func(name string, _ json.RawMessage, _ func(string) (string, bool, error)) protocol.CallOutcome {
+			b, _ := json.Marshal([]protocol.ContentPart{{Type: "image", MediaType: "image/png", Filename: "badge.png", Data: pngB64}})
+			return protocol.CallOutcome{OK: true, Value: b}
+		}, nil, nil)
+		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
+			Agent: "img", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// img-v1",
+		}, "", nil)
+		var created protocol.CreateActorResponse
+		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/img/actors", protocol.CreateActorRequest{
+			Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},
+		}, "", &created)
+		actorID := created.Actor.ID
+
+		// The provider takes images; this model, the catalog says, does not.
+		rt.SetFakeModelInput("fake", "fake-default", []string{"text"})
+		rt.EnqueueFakeReply("fake", "", protocol.ToolCall{ID: "tc_img", Name: "fetch_image", Arguments: json.RawMessage(`{}`)})
+		rt.EnqueueFakeReply("fake", "Noted.")
+		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{
+			Type: "msg", Payload: json.RawMessage(`{"text":"look"}`),
+		}, "", nil)
+		rt.WaitActorIdle(t, actorID)
+
+		reqs := rt.FakeProviderRequests("fake")
+		if len(reqs) < 2 {
+			t.Fatalf("expected 2 provider calls, got %d", len(reqs))
+		}
+		left := false
+		for _, m := range reqs[1].Messages {
+			for _, p := range m.Parts {
+				if p.Type == "image" {
+					t.Fatalf("expected no image sent to a model that takes none, got one in a %s message", m.Role)
+				}
+				if p.Type == "text" && strings.Contains(p.Text, "badge.png") && strings.Contains(p.Text, "does not support images") {
+					left = true
+				}
+			}
+		}
+		if !left {
+			t.Fatal("expected the image to be sent as a line saying it was left out")
+		}
+	})
+}
+
 func TestMultimodalContentPartsAndProviderPayloads(t *testing.T) {
 	harness.Spec(t, "HAR-022")
 

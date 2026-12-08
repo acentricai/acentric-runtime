@@ -255,7 +255,7 @@ func (p *projector) add(seq int64, item storedItem) {
 			Parts []protocol.ContentPart `json:"parts,omitempty"`
 		}
 		_ = json.Unmarshal(item.Data, &m)
-		p.push(seq, item, ConversationMessage{Role: "user", Text: m.Text, Parts: p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target)})
+		p.push(seq, item, ConversationMessage{Role: "user", Text: m.Text, Parts: p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target, p.model)})
 	case itemSummary:
 		var m struct {
 			Text string `json:"text"`
@@ -297,7 +297,7 @@ func (p *projector) add(seq int64, item storedItem) {
 			ToolCallID: id,
 			ToolName:   m.ToolName,
 			Text:       m.Text,
-			Parts:      p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target),
+			Parts:      p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target, p.model),
 			IsError:    m.IsError,
 		})
 	case itemAssistant:

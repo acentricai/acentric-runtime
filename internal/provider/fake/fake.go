@@ -145,6 +145,20 @@ func (p *Provider) SetMaxInput(tokens int) {
 	p.rules.Other.MaxInput = tokens
 }
 
+// SetModelInput sets what the provider's catalog says one of its models takes.
+func (p *Provider) SetModelInput(model string, input []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	models := make([]protocol.ProviderModel, len(p.spec.Models))
+	copy(models, p.spec.Models)
+	for i := range models {
+		if models[i].ID == model {
+			models[i].Input = input
+		}
+	}
+	p.spec.Models = models
+}
+
 // Rules is what the fake is declared to do: its models bind their reasoning to everything
 // unless told otherwise, it takes Anthropic's tool call IDs, and its compaction blocks are read
 // as Anthropic's are.
