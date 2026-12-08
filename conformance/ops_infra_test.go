@@ -319,10 +319,10 @@ func TestServerCLISubcommandsAndDeployManifests(t *testing.T) {
 
 	// 1. Verify production deployment templates exist and include expected operational wiring.
 	for rel, needle := range map[string]string{
-		"../Dockerfile":                             "acentric-server",
-		"../deploy/compose/docker-compose.yml":      "ACENTRIC_METRICS_ADDR",
-		"../deploy/systemd/acentric-server.service": "ACENTRIC_UPDATER_DIR",
-		"../deploy/kubernetes/statefulset.yaml":     "StatefulSet",
+		"../Dockerfile":                              "acentric-server",
+		"../deploy/compose/docker-compose.yml":       "ACENTRIC_METRICS_ADDR",
+		"../deploy/systemd/acentric-server.service":  "ACENTRIC_UPDATER_DIR",
+		"../deploy/kubernetes/base/statefulset.yaml": "StatefulSet",
 	} {
 		raw, err := os.ReadFile(rel)
 		if err != nil {

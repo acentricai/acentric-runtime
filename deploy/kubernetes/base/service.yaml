@@ -1,3 +1,5 @@
+# What reaches the server inside the cluster, for what ends HTTPS in front of it. Its metrics
+# are on a port of the pod's own, which no Service has: they are not reached from outside.
 apiVersion: v1
 kind: Service
 metadata:
@@ -12,6 +14,3 @@ spec:
     - name: http
       port: 80
       targetPort: http
-    - name: metrics
-      port: 9090
-      targetPort: metrics

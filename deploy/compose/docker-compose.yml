@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     environment:
       ACENTRIC_STORAGE_BACKEND: sqlite
-      ACENTRIC_PUBLIC_URL: "${ACENTRIC_PUBLIC_URL:-}"
+      ACENTRIC_PUBLIC_URL: "${ACENTRIC_PUBLIC_URL:?set ACENTRIC_PUBLIC_URL in .env}"
       # The keys, from files, not the environment, which `docker inspect` shows.
       ACENTRIC_SECRET_KEY_FILE: /run/secrets/secret-key
       ACENTRIC_ADMIN_KEY_FILE: /run/secrets/admin-key
@@ -16,28 +16,46 @@ services:
       ACENTRIC_UPDATER_DIR: "/updates"
       ACENTRIC_CHATGPT: "${ACENTRIC_CHATGPT:-off}"
       ACENTRIC_CLAUDE: "${ACENTRIC_CLAUDE:-off}"
-      ACENTRIC_RETAIN_ARCHIVED: "${ACENTRIC_RETAIN_ARCHIVED:-30d}"
-      ACENTRIC_RETAIN_AUDIT: "${ACENTRIC_RETAIN_AUDIT:-90d}"
-      ACENTRIC_RETAIN_USAGE: "${ACENTRIC_RETAIN_USAGE:-90d}"
+      ACENTRIC_RETAIN_ARCHIVED: "${ACENTRIC_RETAIN_ARCHIVED:-}"
+      ACENTRIC_RETAIN_AUDIT: "${ACENTRIC_RETAIN_AUDIT:-}"
+      ACENTRIC_RETAIN_USAGE: "${ACENTRIC_RETAIN_USAGE:-}"
+      # Its own backups, every day and before an upgrade, on a volume of their own; and copied to
+      # a bucket as well with ACENTRIC_BACKUP_URL, reached with the AWS_* below.
+      ACENTRIC_BACKUP_DIR: /backups
+      ACENTRIC_BACKUP_EVERY: "${ACENTRIC_BACKUP_EVERY:-24h}"
+      ACENTRIC_BACKUP_KEEP: "${ACENTRIC_BACKUP_KEEP:-3}"
+      ACENTRIC_BACKUP_URL: "${ACENTRIC_BACKUP_URL:-}"
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
+      AWS_REGION: "${AWS_REGION:-}"
+      AWS_ENDPOINT_URL_S3: "${AWS_ENDPOINT_URL_S3:-}"
     secrets: [secret-key, admin-key]
     volumes:
       - acentric_data:/var/lib/acentric
+      - acentric_backups:/backups
       - acentric_updates:/updates
     expose: ["4000"]
+    # A turn that is going on is written down before the server stops.
+    stop_grace_period: 60s
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.8
     restart: unless-stopped
     depends_on:
       server:
         condition: service_healthy
-    ports:
-      - "${ACENTRIC_HTTP_PORT:-80}:80"
-      - "${ACENTRIC_HTTPS_PORT:-443}:443"
     environment:
-      ACENTRIC_PUBLIC_URL: "${ACENTRIC_PUBLIC_URL:-:80}"
+      ACENTRIC_PUBLIC_URL: "${ACENTRIC_PUBLIC_URL:?set ACENTRIC_PUBLIC_URL in .env}"
+      ACENTRIC_HTTP_PORT: "${ACENTRIC_HTTP_PORT:-80}"
+      ACENTRIC_HTTPS_PORT: "${ACENTRIC_HTTPS_PORT:-443}"
+    # The same port inside as out, so that the address Caddy serves is the one people use.
+    ports:
+      - "${ACENTRIC_HTTP_PORT:-80}:${ACENTRIC_HTTP_PORT:-80}"
+      - "${ACENTRIC_HTTPS_PORT:-443}:${ACENTRIC_HTTPS_PORT:-443}"
+      - "${ACENTRIC_HTTPS_PORT:-443}:${ACENTRIC_HTTPS_PORT:-443}/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Its certificates: kept, so that it does not ask for new ones each time it starts.
       - caddy_data:/data
       - caddy_config:/config
 
@@ -65,6 +83,7 @@ secrets:
 
 volumes:
   acentric_data:
+  acentric_backups:
   acentric_updates:
   caddy_data:
   caddy_config:

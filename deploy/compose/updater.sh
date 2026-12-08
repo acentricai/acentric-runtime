@@ -28,6 +28,14 @@ say() {
   mv "$dir/.status" "$dir/status"
 }
 
+set_version() {
+  if grep -q '^ACENTRIC_VERSION=' "$recipe/.env" 2>/dev/null; then
+    sed -i "s/^ACENTRIC_VERSION=.*/ACENTRIC_VERSION=$1/" "$recipe/.env"
+  else
+    printf 'ACENTRIC_VERSION=%s\n' "$1" >> "$recipe/.env"
+  fi
+}
+
 asked() { sed -n "s/^$1=//p" "$dir/request" 2>/dev/null | head -n 1; }
 
 (
@@ -65,13 +73,17 @@ while :; do
     continue
   fi
   say "$id" updating "$version" 0 ''
-  if grep -q '^ACENTRIC_VERSION=' "$recipe/.env" 2>/dev/null; then
-    sed -i "s/^ACENTRIC_VERSION=.*/ACENTRIC_VERSION=$version/" "$recipe/.env"
-  else
-    printf 'ACENTRIC_VERSION=%s\n' "$version" >> "$recipe/.env"
-  fi
+  before=$(sed -n 's/^ACENTRIC_VERSION=//p' "$recipe/.env" 2>/dev/null | head -n 1)
+  set_version "$version"
   if compose up --detach --wait --wait-timeout "$wait" server >/dev/null 2>&1; then
     say "$id" done "$version" 0 ''
+  elif [ -n "$before" ]; then
+    # The new version did not become healthy: the one before is put back. When the new one had
+    # changed the database, the one before does not start on it, and says so: its backup from
+    # before the upgrade is then put back by hand (README.md, Going back).
+    set_version "$before"
+    compose up --detach --wait --wait-timeout "$wait" server >/dev/null 2>&1 || true
+    say "$id" failed "$version" 0 "$version did not become healthy: $before was put back"
   else
     say "$id" failed "$version" 0 "server failed health check after update"
   fi

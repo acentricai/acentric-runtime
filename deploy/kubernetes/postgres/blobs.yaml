@@ -1,0 +1,11 @@
+# The images and files of conversations, which are not in the database: a volume of their own.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: acentric-blobs
+  namespace: acentric
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi

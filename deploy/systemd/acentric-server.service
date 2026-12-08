@@ -1,5 +1,9 @@
+# The Acentric server, as a systemd service: the static program, as the user acentric, behind a
+# proxy on the same machine (Caddyfile). Install as /etc/systemd/system/acentric-server.service;
+# its settings are /etc/acentric/server.env, and its keys /etc/acentric/secret-key and
+# /etc/acentric/admin-key (README.md).
 [Unit]
-Description=Acentric Durable Agent Runtime Server
+Description=Acentric server
 After=network-online.target
 Wants=network-online.target
 
@@ -7,12 +11,15 @@ Wants=network-online.target
 Type=simple
 User=acentric
 Group=acentric
-StateDirectory=acentric
+# What it keeps, and its own backups, in folders of its own that systemd makes the user's.
+StateDirectory=acentric acentric-backups
+StateDirectoryMode=0700
 Environment=ACENTRIC_DATA=/var/lib/acentric
+Environment=ACENTRIC_BACKUP_DIR=/var/lib/acentric-backups
 Environment=ACENTRIC_DOWNLOADS=/usr/local/share/acentric/downloads
 Environment=ACENTRIC_METRICS_PORT=9090
 Environment=ACENTRIC_UPDATER_DIR=/var/lib/acentric/updater
-# The keys, from files only root and the service read (systemd's credentials).
+# The keys, from files only root reads, given to the service alone (systemd's credentials).
 LoadCredential=secret-key:/etc/acentric/secret-key
 LoadCredential=admin-key:/etc/acentric/admin-key
 Environment=ACENTRIC_SECRET_KEY_FILE=%d/secret-key
@@ -21,11 +28,14 @@ EnvironmentFile=-/etc/acentric/server.env
 ExecStart=/usr/local/bin/acentric-server serve
 Restart=on-failure
 RestartSec=2
-TimeoutStopSec=20
+# A turn that is going on is written down before the server stops.
+TimeoutStopSec=60
+# A new version backs the database up and changes it before it answers: however long it takes.
+TimeoutStartSec=infinity
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/acentric
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

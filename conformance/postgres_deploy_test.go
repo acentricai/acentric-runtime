@@ -401,10 +401,26 @@ func TestDeploymentTemplatesAndPackaging(t *testing.T) {
 		"../deploy/kubernetes/ingress/ingress.yaml":        {"kind: Ingress", "proxy-buffering"},
 		"../deploy/kubernetes/ingress/kustomization.yaml":  {"ingress.yaml"},
 		"../deploy/README.md":                              {"docker-compose.postgres.yml", "reseal"},
+		"../deploy/compose/README.md":                      {"restore -", "before-upgrade"},
+		"../deploy/compose/test.sh":                        {"SSL_CERT_FILE", "restore"},
+		"../deploy/systemd/README.md":                      {"LoadCredential", "restore"},
+		"../deploy/systemd/test.sh":                        {"/proc/$pid/environ", "restore"},
+		"../deploy/kubernetes/README.md":                   {"restore", "before-upgrade"},
+		"../deploy/kubernetes/test.sh":                     {"kubectl", "restore"},
+		"../deploy/kubernetes/gateway/httproute.yaml":      {"kind: HTTPRoute"},
+		"../deploy/kubernetes/postgres/blobs.yaml":         {"kind: PersistentVolumeClaim"},
+		"../deploy/terraform/aws/main.tf":                  {"aws_instance", "acentric-server.service"},
+		"../deploy/terraform/aws/user-data.sh.tftpl":       {"SHA256SUMS.txt", "systemctl enable --now acentric-server", "/var/lib/acentric-backups"},
+		"../deploy/terraform/aws/.terraform.lock.hcl":      {"hashicorp/aws"},
+		"../deploy/terraform/aws/README.md":                {"restore", "setup_token"},
+		"../deploy/terraform/aws/test.sh":                  {"terraform", "destroy"},
+		"../deploy/anthropic-stand-in.js":                  {"9998"},
+		"../scripts/upgrade-test.sh":                       {"before-upgrade", "made by a newer version"},
+		"../.github/workflows/recipes.yml":                 {"deploy/compose/test.sh", "deploy/kubernetes/test.sh", "deploy/systemd/test.sh", "-lockfile=readonly", "scripts/upgrade-test.sh"},
 	}
 
 	// No manifest runs the original engine's image, and none runs more than one server.
-	for _, rel := range []string{"../deploy/compose/docker-compose.yml", "../deploy/compose/docker-compose.postgres.yml", "../deploy/compose/updater.sh", "../deploy/kubernetes/statefulset.yaml", "../deploy/kubernetes/base/statefulset.yaml", "../deploy/kubernetes/postgres/deployment.yaml"} {
+	for _, rel := range []string{"../deploy/compose/docker-compose.yml", "../deploy/compose/docker-compose.postgres.yml", "../deploy/compose/updater.sh", "../deploy/kubernetes/base/statefulset.yaml", "../deploy/kubernetes/postgres/deployment.yaml"} {
 		raw, err := os.ReadFile(rel)
 		if err != nil {
 			t.Fatalf("missing deployment template %s: %v", rel, err)

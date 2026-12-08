@@ -85,7 +85,7 @@ func (f *StaticReleaseFeed) Fetch(_ context.Context, _ string) ([]protocol.Relea
 }
 
 // GitHubReleaseFeed reads this engine's releases at GitHub ([SRV-021]): for prod, the releases
-// whose tags are plain versions (vX.Y.Z), not drafts or pre-releases; for nightly, the nightly
+// whose tags are plain versions (vX.Y.Z, the version X.Y.Z), not drafts or pre-releases; for nightly, the nightly
 // pre-release, by the version its title names. What is sent is the request alone, with no word of
 // this server but its version in the user agent.
 type GitHubReleaseFeed struct {
@@ -155,7 +155,7 @@ func (f *GitHubReleaseFeed) Fetch(ctx context.Context, channel string) ([]protoc
 			}
 			version = m[1]
 		case channel != "nightly" && !r.Prerelease && plainVersion.MatchString(r.Tag):
-			version = r.Tag
+			version = strings.TrimPrefix(r.Tag, "v")
 		default:
 			continue
 		}

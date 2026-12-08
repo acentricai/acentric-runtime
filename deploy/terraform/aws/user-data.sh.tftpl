@@ -1,0 +1,128 @@
+#!/bin/bash
+# What the instance runs once, when it first starts: the data volume mounted (and formatted, the
+# first time there is nothing on it), the server's programs of the release and workerd, the keys
+# from Parameter Store, and the server and Caddy as systemd services, as deploy/systemd has them.
+# What it does is in /var/log/acentric-setup.log.
+set -euo pipefail
+exec > >(tee -a /var/log/acentric-setup.log) 2>&1
+
+# The data volume is attached once the instance runs: found by its ID, as NVMe names it.
+device=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$(echo "${volume_id}" | tr -d -)
+for attempt in $(seq 1 300); do
+  [ -e "$device" ] && break
+  sleep 2
+done
+[ -e "$device" ] || { echo "the data volume ${volume_id} was not attached"; exit 1; }
+blkid "$device" > /dev/null 2>&1 || mkfs.xfs -L acentric "$device"
+mkdir -p /srv/acentric
+uuid=$(blkid -s UUID -o value "$device")
+grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /srv/acentric xfs defaults,nofail 0 2" >> /etc/fstab
+systemctl daemon-reload
+mountpoint -q /srv/acentric || mount /srv/acentric
+
+# What the server keeps, and its own backups, are folders of the data volume, where the unit has
+# them: so the next instance has them too.
+id acentric > /dev/null 2>&1 || useradd --system --home-dir /var/lib/acentric --shell /usr/sbin/nologin acentric
+for folder in acentric acentric-backups; do
+  install -d -m 700 "/srv/acentric/$folder" "/var/lib/$folder"
+  grep -q " /var/lib/$folder " /etc/fstab ||
+    echo "/srv/acentric/$folder /var/lib/$folder none bind,nofail,x-systemd.requires-mounts-for=/srv/acentric 0 0" >> /etc/fstab
+done
+systemctl daemon-reload
+for folder in acentric acentric-backups; do
+  mountpoint -q "/var/lib/$folder" || mount "/var/lib/$folder"
+done
+chown -R acentric:acentric /var/lib/acentric /var/lib/acentric-backups
+
+# The programs, from the release, checked against its sums; the machine programs the server hands
+# out; and workerd, for agents' code.
+release=https://github.com/acentricai/acentric-runtime/releases/download/v${version}
+work=$(mktemp -d)
+cd "$work"
+curl -fsSL --retry 5 -O "$release/SHA256SUMS.txt"
+for asset in acentric-server_linux_${arch} acentric-machine_linux_amd64 acentric-machine_linux_arm64 acentric-machine_darwin_arm64; do
+  curl -fsSL --retry 5 -O "$release/$asset"
+  grep " $asset\$" SHA256SUMS.txt | sha256sum -c -
+done
+install -m 755 acentric-server_linux_${arch} /usr/local/bin/acentric-server
+for target in linux_amd64 linux_arm64 darwin_arm64; do
+  install -d "/usr/local/share/acentric/downloads/$${target%_*}/$${target#*_}"
+  install -m 755 "acentric-machine_$target" "/usr/local/share/acentric/downloads/$${target%_*}/$${target#*_}/acentric-machine"
+done
+package=workerd-linux-${arch == "amd64" ? "64" : "arm64"}
+curl -fsSL --retry 5 "https://registry.npmjs.org/@cloudflare/$package/-/$package-${workerd_version}.tgz" |
+  tar -xz -C /usr/local/bin --strip-components=2 package/bin/workerd
+curl -fsSL --retry 5 "https://github.com/caddyserver/caddy/releases/download/v${caddy_version}/caddy_${caddy_version}_linux_${arch}.tar.gz" |
+  tar -xz -C /usr/local/bin caddy
+cd /
+rm -rf "$work"
+acentric-server version
+
+# The keys, from Parameter Store, as files only root reads: the unit gives them to the server
+# alone, as its credentials.
+key() {
+  aws ssm get-parameter --region "${region}" --name "$1" --with-decryption \
+    --query Parameter.Value --output text
+}
+install -d -m 700 /etc/acentric
+(
+  umask 077
+  key "${secret_key}" > /etc/acentric/secret-key
+  key "${admin_key}" > /etc/acentric/admin-key
+
+  # The server's settings, readable by root alone. Its backups are copied to the bucket, with the
+  # instance's role.
+  cat > /etc/acentric/server.env <<ENV
+ACENTRIC_PUBLIC_URL=${public_url}
+ACENTRIC_BACKUP_EVERY=${backup_every}
+ACENTRIC_BACKUP_KEEP=${backup_keep}
+ACENTRIC_BACKUP_URL=${backup_url}
+AWS_REGION=${region}
+ENV
+)
+
+# The server, as deploy/systemd/acentric-server.service runs it, once the data volume is there.
+cat > /etc/systemd/system/acentric-server.service <<'UNIT'
+${service}
+UNIT
+install -d /etc/systemd/system/acentric-server.service.d
+printf '[Unit]\nRequiresMountsFor=/var/lib/acentric /var/lib/acentric-backups\n' \
+  > /etc/systemd/system/acentric-server.service.d/data.conf
+
+# Caddy in front, as its own user: it gets and renews the certificate, and passes what comes to
+# the server on 127.0.0.1:4000.
+id caddy > /dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --shell /usr/sbin/nologin caddy
+install -d /etc/caddy
+cat > /etc/caddy/Caddyfile <<'CADDY'
+${caddyfile}
+CADDY
+cat > /etc/systemd/system/caddy.service <<'UNIT'
+[Unit]
+Description=Caddy, in front of the Acentric server
+After=network-online.target acentric-server.service
+Wants=network-online.target
+
+[Service]
+User=caddy
+Group=caddy
+StateDirectory=caddy
+Environment=XDG_DATA_HOME=/var/lib/caddy XDG_CONFIG_HOME=/var/lib/caddy
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --force
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now acentric-server caddy
+echo "started acentric ${version} at ${public_url}"

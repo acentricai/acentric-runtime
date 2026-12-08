@@ -42,7 +42,8 @@ jobs:
         run: |
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             CHANNEL="prod"
-            VERSION="${GITHUB_REF_NAME}"
+            # The version is the tag's without its v, as the server, its image and its backups name it.
+            VERSION="${GITHUB_REF_NAME#v}"
             TAG="${GITHUB_REF_NAME}"
             PRERELEASE="false"
           else
@@ -59,8 +60,8 @@ jobs:
           go run ./tools/ci release --channel="${CHANNEL}" --version="${VERSION}" --out=dist
 
       # The server's image, for amd64 and arm64: what deploy/compose and deploy/kubernetes run.
-      # Its tags are the release's version (as the server and its updater name it, and without
-      # its v), and latest for a prod release or nightly for a nightly one.
+      # Its tags are the release's version (as the server and its updater name it: the tag's
+      # without its v), and latest for a prod release or nightly for a nightly one.
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -78,7 +79,7 @@ jobs:
           if [[ "${{ steps.build.outputs.tag }}" == "nightly" ]]; then
             TAGS="${TAGS},${IMAGE}:nightly"
           else
-            TAGS="${TAGS},${IMAGE}:${VERSION#v},${IMAGE}:latest"
+            TAGS="${TAGS},${IMAGE}:latest"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
       # The image is run before it is published: it starts, and runs agents' code in its workerd.

@@ -1,0 +1,98 @@
+name: Recipes
+
+# The deploy recipes (deploy/), each brought up as people would and checked by its test.sh, for a
+# change to them, to the image's Dockerfile or to this workflow; and on main for every change. An
+# upgrade from the last release (scripts/upgrade-test.sh) runs on main: the last release's image
+# on data it filled, then this commit's image on it, then back.
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'Dockerfile'
+      - 'scripts/upgrade-test.sh'
+      - '.github/workflows/recipes.yml'
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recipes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recipes:
+    name: Recipe (${{ matrix.recipe }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [compose, kubernetes, systemd]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # This commit's image, as the recipes would have it from GHCR.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ghcr.io/acentricai/acentric-runtime:test
+          cache-from: type=gha
+      - name: Compose, behind Caddy
+        if: matrix.recipe == 'compose'
+        run: ACENTRIC_VERSION=test deploy/compose/test.sh
+      - uses: helm/kind-action@v1
+        if: matrix.recipe == 'kubernetes'
+        with:
+          cluster_name: acentric
+      - name: Kubernetes, on kind
+        if: matrix.recipe == 'kubernetes'
+        run: |
+          kind load docker-image ghcr.io/acentricai/acentric-runtime:test --name acentric
+          ACENTRIC_VERSION=test deploy/kubernetes/test.sh
+      - name: systemd
+        if: matrix.recipe == 'systemd'
+        run: sudo --preserve-env=PATH ACENTRIC_VERSION=test deploy/systemd/test.sh
+
+  # The AWS recipe needs an account to be made in, and is tested by hand (its test.sh): here,
+  # that it is well formed, and valid for its providers.
+  terraform:
+    name: Recipe (terraform/aws)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: deploy/terraform/aws
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate
+      - run: sh -n test.sh
+
+  upgrade:
+    name: Upgrade from the last release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The tags, for the last release.
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ghcr.io/acentricai/acentric-runtime:test
+          cache-from: type=gha
+      - run: NEW=ghcr.io/acentricai/acentric-runtime:test scripts/upgrade-test.sh

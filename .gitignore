@@ -28,3 +28,9 @@ coverage.out
 # TypeScript SDK outputs (when added)
 node_modules/
 sdk/**/dist/
+
+# Terraform: what init downloads, state, and settings of your own
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
