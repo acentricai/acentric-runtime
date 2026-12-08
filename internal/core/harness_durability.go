@@ -16,8 +16,11 @@ import (
 )
 
 const (
-	defaultMaxConcurrentTurns = 32
+	// defaultMaxConcurrentTurns is how many actors are in a turn at once: the rest wait their
+	// turn, in order ([HAR-032]).
+	defaultMaxConcurrentTurns = 1000
 	defaultTaskWait           = 30 * time.Second
+	defaultTaskFloor          = 10 * time.Second
 	defaultContextWindow      = 200_000
 	defaultCompactionShare    = 0.80
 	defaultRetainRecentTokens = 20_000
@@ -313,36 +316,106 @@ func (h *Harness) runWaitableTask(
 	timer := time.NewTimer(waitDur)
 	defer timer.Stop()
 
-	select {
-	case <-doneCh:
+	// A person's message, once the task has run for the floor, moves it to the background, so
+	// that the model reads the message rather than waiting the task out ([HAR-020]).
+	mail, unsubscribe := h.subscribeMail(actorID)
+	defer unsubscribe()
+	startedAt := time.UnixMilli(taskRec.CreatedAt)
+	if taskRec.CreatedAt == 0 {
+		startedAt = h.now()
+	}
+	var floor <-chan time.Time
+	steer := func() {
+		if floor != nil || !h.hasUserMail(actorID) {
+			return
+		}
+		ft := time.NewTimer(max(0, h.opts.TaskFloor-h.now().Sub(startedAt)))
+		floor = ft.C
+	}
+	steer()
+
+	detach := func(text string) toolExecResult {
 		stateMu.Lock()
-		out := finalOutcome
-		stateMu.Unlock()
-		return toolExecResult{text: out.text, isError: out.isError, parts: out.parts}
-	case <-timer.C:
-		stateMu.Lock()
+		defer stateMu.Unlock()
 		if finished {
+			return toolExecResult{text: finalOutcome.text, isError: finalOutcome.isError, parts: finalOutcome.parts}
+		}
+		detached = true
+		return toolExecResult{text: text}
+	}
+
+	for {
+		select {
+		case <-doneCh:
+			stateMu.Lock()
 			out := finalOutcome
 			stateMu.Unlock()
 			return toolExecResult{text: out.text, isError: out.isError, parts: out.parts}
+		case <-mail:
+			steer()
+			continue
+		case <-floor:
+			ran := h.now().Sub(startedAt).Round(time.Millisecond)
+			return detach(fmt.Sprintf("[%s] Moved to the background after %s, for a new message (still active; call stop({ id: %q }) to cancel).", taskRec.ID, ran, taskRec.ID))
+		case <-timer.C:
+			return detach(fmt.Sprintf("[%s] Still running in background after %s (still active; call stop({ id: %q }) to cancel).", taskRec.ID, waitDur.Round(time.Millisecond), taskRec.ID))
+		case <-turnCtx.Done():
+			return detach(fmt.Sprintf("[%s] Turn interrupted while task continues in background.", taskRec.ID))
 		}
-		detached = true
-		stateMu.Unlock()
-		return toolExecResult{
-			text: fmt.Sprintf("[%s] Still running in background after %s (still active; call stop({ id: %q }) to cancel).", taskRec.ID, waitDur.Round(time.Millisecond), taskRec.ID),
+	}
+}
+
+// subscribeMail hears of mail for the actor, until the returned func is called.
+func (h *Harness) subscribeMail(actorID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.mailMu.Lock()
+	subs := h.mailSubs[actorID]
+	if subs == nil {
+		subs = make(map[chan struct{}]struct{})
+		h.mailSubs[actorID] = subs
+	}
+	subs[ch] = struct{}{}
+	h.mailMu.Unlock()
+	return ch, func() {
+		h.mailMu.Lock()
+		delete(subs, ch)
+		if len(h.mailSubs[actorID]) == 0 {
+			delete(h.mailSubs, actorID)
 		}
-	case <-turnCtx.Done():
-		stateMu.Lock()
-		if finished {
-			out := finalOutcome
-			stateMu.Unlock()
-			return toolExecResult{text: out.text, isError: out.isError, parts: out.parts}
+		h.mailMu.Unlock()
+	}
+}
+
+// mailArrived tells those waiting on the actor's tasks that it has mail.
+func (h *Harness) mailArrived(actorID string) {
+	h.mailMu.Lock()
+	defer h.mailMu.Unlock()
+	for ch := range h.mailSubs[actorID] {
+		select {
+		case ch <- struct{}{}:
+		default:
 		}
-		detached = true
-		stateMu.Unlock()
-		return toolExecResult{
-			text: fmt.Sprintf("[%s] Turn interrupted while task continues in background.", taskRec.ID),
+	}
+}
+
+// hasUserMail is whether the actor has a message waiting that a person, or its parent, sent: not
+// a notice.
+func (h *Harness) hasUserMail(actorID string) bool {
+	cursor := ""
+	for {
+		inputs, next, err := h.store.ListActorInputs(context.Background(), actorID, true, 100, cursor)
+		if err != nil {
+			return false
 		}
+		for _, in := range inputs {
+			if in.Type != "notice" {
+				return true
+			}
+		}
+		if next == nil || *next == "" {
+			return false
+		}
+		cursor = *next
 	}
 }
 

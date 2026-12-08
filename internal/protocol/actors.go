@@ -264,6 +264,8 @@ type ConversationEntry struct {
 	Role      string          `json:"role"` // "input" | "notice" | "assistant" | "tool" | "compaction"
 	Data      json.RawMessage `json:"data"`
 	CreatedAt int64           `json:"createdAt"`
+	// LeftOut is an entry kept, and never sent to the model again: of a turn the model declined.
+	LeftOut bool `json:"leftOut,omitempty"`
 }
 
 // MessageListResponse is returned by GET /v1/actors/{actor}/messages.

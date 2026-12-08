@@ -481,7 +481,8 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 
 	// Verify fallback web_search used API-configured exa key
 	queries := rt.RecordedSearchQueries()
-	if len(queries) != 1 || queries[0] != "exa:api-exa-secret:acentric runtime" {
+	// The key was tried when it was set ([SRV-036]), and then searched with.
+	if len(queries) != 2 || queries[0] != "exa:api-exa-secret:acentric" || queries[1] != "exa:api-exa-secret:acentric runtime" {
 		t.Fatalf("unexpected fallback search queries: %+v", queries)
 	}
 

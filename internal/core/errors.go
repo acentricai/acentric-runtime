@@ -24,4 +24,6 @@ var (
 	ErrMachineRefused       = errors.New("machine refused")
 	ErrSandboxProviderError = errors.New("sandbox provider failed")
 	ErrTooLarge             = errors.New("payload too large")
+	// ErrSearchKeyRejected is a search provider refusing the key it was called with.
+	ErrSearchKeyRejected = errors.New("search key rejected")
 )

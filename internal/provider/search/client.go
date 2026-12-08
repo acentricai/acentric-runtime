@@ -140,6 +140,9 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: search HTTP %d: %s", core.ErrSearchKeyRejected, resp.StatusCode, string(raw))
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("search HTTP %d: %s", resp.StatusCode, string(raw))
 	}

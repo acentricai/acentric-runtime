@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -189,6 +190,7 @@ type RuntimeOptions struct {
 	OldMasterKeys      [][]byte
 	MaxConcurrentTurns int
 	DefaultTaskWait    time.Duration
+	TaskFloor          time.Duration
 	BlockPrivateMCP    bool
 	ChatGPT            *ChatGPTOptions
 	Claude             *ClaudeOptions
@@ -210,6 +212,18 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		store       core.Store
 		snapshooter ops.DBSnapshooter
 	)
+	// ACENTRIC_TEST_STORE=postgres runs each runtime that keeps nothing across restarts on a
+	// Postgres database of its own, so that the suite checks both stores.
+	if opts.PostgresDSN == "" && opts.DBPath == "" && os.Getenv("ACENTRIC_TEST_STORE") == "postgres" {
+		if os.Getenv("ACENTRIC_TEST_POSTGRES_URL") != "" {
+			t.Fatal("ACENTRIC_TEST_STORE=postgres starts a database for each test: unset ACENTRIC_TEST_POSTGRES_URL")
+		}
+		dsn, ok := StartEphemeralPostgres(t)
+		if !ok {
+			t.Fatal("ACENTRIC_TEST_STORE=postgres needs Postgres's initdb and postgres programs")
+		}
+		opts.PostgresDSN = dsn
+	}
 	if opts.PostgresDSN != "" {
 		pgStore, err := postgres.Open(context.Background(), opts.PostgresDSN)
 		if err != nil {
@@ -322,6 +336,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			MaxBackoff:         20 * time.Millisecond,
 			MaxConcurrentTurns: opts.MaxConcurrentTurns,
 			DefaultTaskWait:    opts.DefaultTaskWait,
+			TaskFloor:          opts.TaskFloor,
 		},
 	)
 	machineHub := machine.NewHub()

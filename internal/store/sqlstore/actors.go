@@ -54,11 +54,11 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 		`INSERT INTO actors (
 			id, name, external_id, agent_id, deployment_id, deployment_version, pinned, behind_json,
 			model_provider, model_id, model_reasoning, accounts_json, configuration_json, cached_instructions,
-			machine_id, machine_cwd, parent_id, parent_name, status, last_turn_json, epoch, created_at, archived_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			machine_id, machine_cwd, parent_id, parent_name, parent_call, status, last_turn_json, epoch, created_at, archived_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		actor.ID, actor.Name, actor.ExternalID, actor.AgentID, actor.DeploymentID, actor.DeploymentVersion, pinned, behindJSON,
 		actor.Model.Provider, actor.Model.ID, string(actor.Model.Reasoning), accountsJSON, configJSON, actor.CachedInstructions,
-		actor.MachineID, actor.MachineCwd, actor.ParentID, actor.ParentName, string(actor.Status), nil, actor.Epoch, actor.CreatedAt, actor.ArchivedAt,
+		actor.MachineID, actor.MachineCwd, actor.ParentID, actor.ParentName, actor.ParentCall, string(actor.Status), nil, actor.Epoch, actor.CreatedAt, actor.ArchivedAt,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -556,7 +556,7 @@ func (s *Store) ListMessages(ctx context.Context, actorID string, afterSeq, befo
 	if asc {
 		order = "ASC"
 	}
-	query := `SELECT seq, role, data_json, created_at FROM actor_messages WHERE ` +
+	query := `SELECT seq, role, data_json, created_at, left_out FROM actor_messages WHERE ` +
 		strings.Join(clauses, " AND ") + ` ORDER BY seq ` + order + ` LIMIT ?`
 	args = append(args, limit+1)
 
@@ -569,12 +569,14 @@ func (s *Store) ListMessages(ctx context.Context, actorID string, afterSeq, befo
 	var items []protocol.ConversationEntry
 	for rows.Next() {
 		var (
-			e    protocol.ConversationEntry
-			data string
+			e       protocol.ConversationEntry
+			data    string
+			leftOut int
 		)
-		if err := rows.Scan(&e.Seq, &e.Role, &data, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.Seq, &e.Role, &data, &e.CreatedAt, &leftOut); err != nil {
 			return nil, nil, err
 		}
+		e.LeftOut = leftOut == 1
 		e.Data = json.RawMessage(data)
 		items = append(items, e)
 	}
@@ -663,7 +665,7 @@ func (s *Store) HasActorBlob(ctx context.Context, actorID, digest string) (strin
 const selectActorCols = `SELECT
 	id, name, external_id, agent_id, deployment_id, deployment_version, pinned, behind_json,
 	model_provider, model_id, model_reasoning, accounts_json, configuration_json, cached_instructions,
-	machine_id, machine_cwd, parent_id, parent_name, status, last_turn_json, epoch, created_at, archived_at
+	machine_id, machine_cwd, parent_id, parent_name, parent_call, status, last_turn_json, epoch, created_at, archived_at
 FROM actors`
 
 func scanActor(row rowScanner) (*core.ActorRecord, error) {
@@ -680,6 +682,7 @@ func scanActor(row rowScanner) (*core.ActorRecord, error) {
 		machineCwd   sql.NullString
 		parentID     sql.NullString
 		parentName   sql.NullString
+		parentCall   sql.NullString
 		status       string
 		lastTurnJSON sql.NullString
 		archivedAt   sql.NullInt64
@@ -687,7 +690,7 @@ func scanActor(row rowScanner) (*core.ActorRecord, error) {
 	err := row.Scan(
 		&rec.ID, &name, &extID, &rec.AgentID, &rec.DeploymentID, &rec.DeploymentVersion, &pinned, &behindJSON,
 		&rec.Model.Provider, &rec.Model.ID, &reasoning, &accountsJSON, &configJSON, &rec.CachedInstructions,
-		&machineID, &machineCwd, &parentID, &parentName, &status, &lastTurnJSON, &rec.Epoch, &rec.CreatedAt, &archivedAt,
+		&machineID, &machineCwd, &parentID, &parentName, &parentCall, &status, &lastTurnJSON, &rec.Epoch, &rec.CreatedAt, &archivedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrNotFound
@@ -736,6 +739,10 @@ func scanActor(row rowScanner) (*core.ActorRecord, error) {
 	if parentName.Valid {
 		v := parentName.String
 		rec.ParentName = &v
+	}
+	if parentCall.Valid {
+		v := parentCall.String
+		rec.ParentCall = &v
 	}
 	rec.Status = protocol.ActorStatus(status)
 	if lastTurnJSON.Valid {

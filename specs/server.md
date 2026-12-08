@@ -34,6 +34,7 @@ Clauses:
 ## 4. Fallback Web Search Configuration
 
 - `[SRV-013]` `GET /v1/settings/search` returns `200 OK` with `{ provider, source: "api" | "env" | "none", updatedAt }` (never the API key). `PUT /v1/settings/search` accepts `{ provider: "exa" | "tavily" | "brave", apiKey }`, seals `apiKey` at rest, and overrides `ACENTRIC_SEARCH_PROVIDER` / `ACENTRIC_SEARCH_API_KEY` env vars without restart (`200 SearchSettings`). `DELETE /v1/settings/search` clears API settings and reverts to env fallback (`204`). Requires `owner` session or `engine` key with `ops:manage` (`403 forbidden` otherwise).
+- `[SRV-036]` `PUT /v1/settings/search` tries the key with one search (`acentric`) before keeping it: a key the provider refuses (`401`/`403`) is not kept (`400 invalid_request`, "<provider> refused the API key"), and a provider that cannot be reached, or fails otherwise, keeps nothing (`503 unavailable`).
 
 ## 5. Usage Tracking & Live Stats
 

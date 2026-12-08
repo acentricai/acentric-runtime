@@ -255,3 +255,19 @@ func TestServerThatLosesItsDatabaseStops(t *testing.T) {
 	}
 	second.healthy(t, 30*time.Second)
 }
+
+// How many actors are in a turn at once is a whole number from 1 to 10000: anything else is
+// refused, and the server does not start.
+func TestServerMaxTurnsSetting(t *testing.T) {
+	harness.Spec(t, "HAR-032")
+
+	workerd := fakeWorkerd(t)
+	for _, bad := range []string{"0", "10001", "many", "tcp://10.0.0.1:4000"} {
+		out := runServer(t, []string{"ACENTRIC_MAX_TURNS=" + bad}, "--workerd-bin="+workerd).ended(t, 30*time.Second)
+		if !strings.Contains(out, "ACENTRIC_MAX_TURNS is a whole number from 1 to 10000, and is "+bad) {
+			t.Fatalf("expected ACENTRIC_MAX_TURNS=%s to be refused, got:\n%s", bad, out)
+		}
+	}
+	runServer(t, []string{"ACENTRIC_MAX_TURNS=2"}, "--workerd-bin="+workerd).healthy(t, 30*time.Second)
+	runServer(t, nil, "--workerd-bin="+workerd, "--max-turns=10000").healthy(t, 30*time.Second)
+}
