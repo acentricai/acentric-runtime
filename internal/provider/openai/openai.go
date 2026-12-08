@@ -266,6 +266,9 @@ func BuildInput(req core.GenerateRequest, threshold bool) []map[string]any {
 				"call_id": m.ToolCallID,
 				"output":  out,
 			})
+		case "native":
+			// The provider's own item, as it was written, such as a configuration_update.
+			input = append(input, m.Native)
 		case "assistant":
 			if m.Assistant != nil {
 				for _, item := range m.Assistant.Content {
@@ -291,6 +294,18 @@ func BuildInput(req core.GenerateRequest, threshold bool) []map[string]any {
 	}
 	return input
 }
+
+// ReasoningChange is the item that changes the reasoning level from where it is in the input on
+// ([HAR-033]). The request's own level then stays what it was, and what OpenAI keeps of the
+// conversation stays good. A plan's calls refuse it, so ChatGPT has none.
+func (p *Provider) ReasoningChange(_ string, level protocol.Reasoning) map[string]any {
+	return map[string]any{
+		"type":      "configuration_update",
+		"reasoning": map[string]any{"effort": mapReasoningEffort(level)},
+	}
+}
+
+var _ core.ReasoningChanger = (*Provider)(nil)
 
 // leastCompactThreshold is the least threshold of compaction on the server: any conversation
 // worth compacting is over it.

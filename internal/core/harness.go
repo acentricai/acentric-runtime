@@ -686,7 +686,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				SystemPrompt: st.systemPrompt,
 				Messages:     messagesOf(st.view.entries),
 				Tools:        st.tools,
-				Reasoning:    actor.Model.Reasoning,
+				Reasoning:    st.level(actor),
 				WebSearch:    st.webSearch,
 				CompactAt:    compactAtFor(prov, threshold),
 				Logs:         ActorSessionLog(h.store, actor.ID),

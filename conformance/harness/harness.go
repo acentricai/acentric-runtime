@@ -81,6 +81,8 @@ type TurnMessage struct {
 	Parts      []protocol.ContentPart
 	ToolCallID string
 	Assistant  *protocol.AssistantMessage
+	// Native is a message of the provider's own (role "native").
+	Native map[string]any
 }
 
 // GenerateParams configures a direct ModelProvider.Generate check.
@@ -658,6 +660,7 @@ func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateT
 			Parts:      m.Parts,
 			ToolCallID: m.ToolCallID,
 			Assistant:  m.Assistant,
+			Native:     m.Native,
 		})
 	}
 	tools := make([]core.ToolSpec, 0, len(p.Tools))
@@ -688,6 +691,21 @@ func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateT
 		return GenerateTurnResult{}, err
 	}
 	return GenerateTurnResult{Message: res.Message, Usage: res.Usage, StopReason: string(res.StopReason)}, nil
+}
+
+// ProviderReasoningChange is the message of its own a provider changes the reasoning level with
+// from a place in a conversation on, false when it has none.
+func (r *Runtime) ProviderReasoningChange(t *testing.T, providerID, model string, level protocol.Reasoning) (map[string]any, bool) {
+	t.Helper()
+	prov, ok := r.registry.Get(providerID)
+	if !ok {
+		t.Fatalf("provider %q not registered", providerID)
+	}
+	changer, ok := prov.(core.ReasoningChanger)
+	if !ok {
+		return nil, false
+	}
+	return changer.ReasoningChange(model, level), true
 }
 
 // ProviderCompacted is the compaction a provider's answer to a compaction request holds, false

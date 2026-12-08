@@ -46,6 +46,9 @@ const (
 	itemTool      = "tool"
 	itemAssistant = "assistant"
 	itemSummary   = "summary"
+	// itemNative is a message of a provider's own, `{ provider, message }`, such as one that
+	// changes the reasoning level from where it is on ([HAR-033]).
+	itemNative = "native"
 )
 
 // storedItem is one message of the conversation as it is stored: an entry of the actor's log,
@@ -231,9 +234,14 @@ func cutsAt(entries []sentEntry, at int) bool {
 	if at <= 0 || at >= len(entries) {
 		return false
 	}
-	first, before := entries[at], entries[at-1]
+	first := entries[at]
 	if first.seq == 0 {
 		return false
+	}
+	// A provider's own message, such as a change of reasoning level, joins neither side.
+	before := entries[at-1]
+	for i := at - 1; i > 0 && before.msg.Role == "native"; i-- {
+		before = entries[i-1]
 	}
 	if first.msg.Role != "user" && first.msg.Role != "assistant" {
 		return false

@@ -455,7 +455,107 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 			return protocol.Actor{}, err
 		}
 	}
+	if err := s.changeLevel(ctx, *actor, saved); err != nil {
+		return protocol.Actor{}, err
+	}
 	return s.toActorDTO(ctx, saved)
+}
+
+// changeLevel says a change of an actor's reasoning level in its conversation, where its
+// provider can change the level from a place in a conversation on ([HAR-033]): the provider's
+// message that does is put at the conversation's end, and its calls go on being sent with the
+// level they were sent with, so that what the provider keeps of the conversation stays good.
+//
+// Nothing is said when the level is the same, when the provider takes a level only with a
+// call, or when its model has not been called since the actor came to it, so that nothing is
+// kept to lose. An actor that comes to a provider whose own level messages are in its
+// conversation from before has the provider's message for its level put at the end, so that
+// an earlier one does not set the level from where it is.
+func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecord) error {
+	if s.registry == nil {
+		return nil
+	}
+	var changer ReasoningChanger
+	if prov, ok := s.registry.Get(after.Model.Provider); ok {
+		changer, _ = prov.(ReasoningChanger)
+	}
+	say := func(level protocol.Reasoning) error {
+		data, err := json.Marshal(map[string]any{
+			"provider": after.Model.Provider,
+			"message":  changer.ReasoningChange(after.Model.ID, level),
+		})
+		if err != nil {
+			return err
+		}
+		_, err = s.AppendMessage(ctx, after.ID, itemNative, data)
+		return err
+	}
+	if before.Model.Provider != after.Model.Provider {
+		// Its calls are sent with its own level again: what was kept is lost with the switch.
+		if rec, err := s.store.GetActorReasoning(ctx, after.ID); err == nil && rec.Sent != "" {
+			rec.Sent = ""
+			if err := s.store.PutActorReasoning(ctx, *rec); err != nil {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if changer == nil {
+			return nil
+		}
+		said, err := s.hasNative(ctx, after.ID, after.Model.Provider)
+		if err != nil || !said {
+			return err
+		}
+		return say(after.Model.Reasoning)
+	}
+	if changer == nil || before.Model.Reasoning == after.Model.Reasoning {
+		return nil
+	}
+	rec, err := s.store.GetActorReasoning(ctx, after.ID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec.Provider != after.Model.Provider {
+		return nil
+	}
+	if err := say(after.Model.Reasoning); err != nil {
+		return err
+	}
+	if rec.Sent == "" {
+		rec.Sent = before.Model.Reasoning
+		return s.store.PutActorReasoning(ctx, *rec)
+	}
+	return nil
+}
+
+// hasNative says whether an actor's conversation holds a message of provider's own.
+func (s *ActorService) hasNative(ctx context.Context, actorID, provider string) (bool, error) {
+	var after int64
+	for {
+		page, next, err := s.store.ListMessages(ctx, actorID, after, 0, true, 1000)
+		if err != nil {
+			return false, err
+		}
+		for _, e := range page {
+			if e.Role != itemNative {
+				continue
+			}
+			var m struct {
+				Provider string `json:"provider"`
+			}
+			if json.Unmarshal(e.Data, &m) == nil && m.Provider == provider {
+				return true, nil
+			}
+		}
+		if next == nil || len(page) == 0 {
+			return false, nil
+		}
+		after = page[len(page)-1].Seq
+	}
 }
 
 // dropSession stops the live session a provider keeps of an actor, if it keeps one.

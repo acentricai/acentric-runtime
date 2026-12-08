@@ -266,6 +266,16 @@ func (p *projector) add(seq int64, item storedItem) {
 		}
 		_ = json.Unmarshal(item.Data, &m)
 		p.push(seq, item, ConversationMessage{Role: "user", Text: m.Text})
+	case itemNative:
+		// Only the provider that wrote it is sent it: for another it says nothing.
+		var m struct {
+			Provider string         `json:"provider"`
+			Message  map[string]any `json:"message"`
+		}
+		if json.Unmarshal(item.Data, &m) != nil || m.Provider != p.target.Spec().ID || m.Message == nil {
+			return
+		}
+		p.push(seq, item, ConversationMessage{Role: "native", Native: m.Message})
 	case itemTool:
 		var m struct {
 			ToolCallID string                 `json:"toolCallId"`

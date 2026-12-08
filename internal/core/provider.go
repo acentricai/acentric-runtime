@@ -36,13 +36,25 @@ type ToolSpec struct {
 
 // ConversationMessage represents one turn in a GenerateRequest history.
 type ConversationMessage struct {
-	Role       string                     `json:"role"` // "user" | "assistant" | "tool"
+	Role       string                     `json:"role"` // "user" | "assistant" | "tool" | "native"
 	Text       string                     `json:"text,omitempty"`
 	Parts      []protocol.ContentPart     `json:"parts,omitempty"`
 	ToolCallID string                     `json:"toolCallId,omitempty"`
 	ToolName   string                     `json:"toolName,omitempty"`
 	IsError    bool                       `json:"isError,omitempty"`
 	Assistant  *protocol.AssistantMessage `json:"assistant,omitempty"`
+	// Native is a message of the provider's own, sent as it is where it is in the conversation
+	// (role "native"): only the provider that wrote it is sent it.
+	Native map[string]any `json:"native,omitempty"`
+}
+
+// ReasoningChanger is implemented by a provider whose reasoning level can be changed from a
+// place in a conversation on ([HAR-033]): ReasoningChange is the message of its own that does,
+// put at the conversation's end. The request's own level then stays the one its calls were
+// sent with, and what the provider keeps of the conversation stays good. A provider without it
+// takes a level only with the request.
+type ReasoningChanger interface {
+	ReasoningChange(model string, level protocol.Reasoning) map[string]any
 }
 
 // GenerateRequest carries a normalized model invocation to a ModelProvider.

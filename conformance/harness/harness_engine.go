@@ -282,6 +282,8 @@ type RecordedRequestSummary struct {
 	Messages     []RecordedMessageSummary
 	// Compact: the call asked the provider to compact what it was sent.
 	Compact bool
+	// Reasoning is the level the call was sent with.
+	Reasoning protocol.Reasoning
 }
 
 type RecordedMessageSummary struct {
@@ -315,6 +317,7 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 			ToolNames:    names,
 			Messages:     msgs,
 			Compact:      req.Compact,
+			Reasoning:    req.Reasoning,
 		})
 	}
 	return out

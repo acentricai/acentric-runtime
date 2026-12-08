@@ -261,7 +261,7 @@ type InputListResponse struct {
 // ConversationEntry represents one persisted whole message in an actor's conversation log.
 type ConversationEntry struct {
 	Seq       int64           `json:"seq"`
-	Role      string          `json:"role"` // "input" | "notice" | "assistant" | "tool" | "compaction"
+	Role      string          `json:"role"` // "input" | "notice" | "assistant" | "tool" | "native" | "compaction"
 	Data      json.RawMessage `json:"data"`
 	CreatedAt int64           `json:"createdAt"`
 	// LeftOut is an entry kept, and never sent to the model again: of a turn the model declined.
