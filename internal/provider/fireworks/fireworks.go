@@ -2,19 +2,19 @@
 package fireworks
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/provider/responses"
 )
 
 const (
@@ -49,7 +49,7 @@ var _ core.ModelProvider = (*Provider)(nil)
 // New constructs a Fireworks provider. Pass nil httpClient to use a sensible default.
 func New(httpClient *http.Client) *Provider {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
+		httpClient = httpcall.Client()
 	}
 	return &Provider{
 		httpClient: httpClient,
@@ -98,24 +98,8 @@ func (p *Provider) Spec() protocol.Provider {
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
-	base := resolveBase(baseURL, defaultBaseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
-	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: err.Error()}
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey.Expose())
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return classifyHTTPError(resp.StatusCode, resp.Header, string(body))
+	return httpcall.Check(ctx, p.httpClient, profile.Label, resolveBase(baseURL, defaultBaseURL)+"/v1/models",
+		map[string]string{"Authorization": "Bearer " + apiKey.Expose()})
 }
 
 func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
@@ -141,14 +125,22 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		switch m.Role {
 		case "user":
 			if len(m.Parts) > 0 {
-				input = append(input, map[string]any{"role": "user", "content": encodeParts(m.Parts)})
+				parts, err := encodeParts(m.Parts)
+				if err != nil {
+					return core.GenerateResult{}, err
+				}
+				input = append(input, map[string]any{"role": "user", "content": parts})
 			} else {
 				input = append(input, map[string]any{"role": "user", "content": m.Text})
 			}
 		case "tool":
 			var out any = m.Text
 			if len(m.Parts) > 0 {
-				out = encodeParts(m.Parts)
+				parts, err := encodeParts(m.Parts)
+				if err != nil {
+					return core.GenerateResult{}, err
+				}
+				out = parts
 			}
 			input = append(input, map[string]any{
 				"type":    "function_call_output",
@@ -187,6 +179,10 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if effort := mapReasoningEffort(model, req.Reasoning); effort != "" {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
+	// What it has read of a conversation is kept for the calls that name it.
+	if req.SessionID != "" {
+		payload["prompt_cache_key"] = req.SessionID
+	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
@@ -200,78 +196,48 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		payload["tools"] = tools
 	}
 
-	bodyBytes, err := json.Marshal(payload)
+	answer, err := httpcall.Post(ctx, p.httpClient, httpcall.Request{
+		Label:   profile.Label,
+		URL:     resolveBase(req.BaseURL, defaultBaseURL) + "/v1/responses",
+		Headers: map[string]string{"Authorization": "Bearer " + req.Credential.Expose()},
+		Body:    payload,
+	})
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-
-	base := resolveBase(req.BaseURL, defaultBaseURL)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/responses", bytes.NewReader(bodyBytes))
+	if !answer.OK() {
+		return core.GenerateResult{}, responses.HTTPFailure(profile, answer)
+	}
+	result, err := responses.ReadAnswer(profile, model, answer.JSON())
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+req.Credential.Expose())
+	result.Usage.DurationMs = time.Since(start).Milliseconds()
+	return result, nil
+}
 
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
+var tooLong = regexp.MustCompile(`(?i)prompt is too long|exceeds maximum context length`)
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return core.GenerateResult{}, classifyHTTPError(resp.StatusCode, resp.Header, string(respBody))
-	}
-
-	var parsed struct {
-		Model  string           `json:"model"`
-		Output []map[string]any `json:"output"`
-		Usage  struct {
-			InputTokens        int `json:"input_tokens"`
-			OutputTokens       int `json:"output_tokens"`
-			InputTokensDetails struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-			OutputTokensDetails struct {
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return core.GenerateResult{}, fmt.Errorf("decode fireworks response: %w", err)
-	}
-	if parsed.Model != "" {
-		model = parsed.Model
-	}
-
-	uncachedIn := parsed.Usage.InputTokens - parsed.Usage.InputTokensDetails.CachedTokens
-	if uncachedIn < 0 {
-		uncachedIn = 0
-	}
-	usage := protocol.Usage{
-		TotalInput: parsed.Usage.InputTokens,
-		Input:      uncachedIn,
-		CacheRead:  parsed.Usage.InputTokensDetails.CachedTokens,
-		Output:     parsed.Usage.OutputTokens,
-		Reasoning:  parsed.Usage.OutputTokensDetails.ReasoningTokens,
-		DurationMs: time.Since(start).Milliseconds(),
-	}
-	usage.Cost = pricing.Estimate(usage, fireworksPricing[model], pricing.Options{Multiplier: 1})
-
-	return core.GenerateResult{
-		Message: protocol.AssistantMessage{
-			Role:     "assistant",
-			Provider: "fireworks",
-			API:      apiFormat,
-			Model:    model,
-			Content:  parsed.Output,
-		},
-		Usage: usage,
-	}, nil
+// profile is how Fireworks' responses are read. A response does not say which tier served it,
+// and a call here asks for no other.
+var profile = responses.Profile{
+	ID:              "fireworks",
+	Label:           "Fireworks",
+	API:             apiFormat,
+	Pricing:         fireworksPricing,
+	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
+	Classify: func(f responses.Failure, message string) *core.ProviderError {
+		switch {
+		case tooLong.MatchString(message):
+			return httpcall.Fail(httpcall.ContextOverflow, message)
+		case f.Status == http.StatusPaymentRequired:
+			return httpcall.Fail(httpcall.Quota, message)
+		// An account that was suspended.
+		case f.Status == http.StatusPreconditionFailed:
+			return httpcall.Fail(httpcall.Auth, message)
+		}
+		return nil
+	},
 }
 
 func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {
@@ -391,45 +357,11 @@ func resolveBase(custom, fallback string) string {
 	return fallback
 }
 
-func classifyHTTPError(status int, headers http.Header, body string) error {
-	retryAfterMs := parseRetryAfterMs(headers.Get("Retry-After"))
-	msg := strings.TrimSpace(body)
-	if msg == "" {
-		msg = http.StatusText(status)
-	}
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "prompt is too long") || strings.Contains(lower, "exceeds maximum context length") {
-		return &core.ProviderError{Kind: protocol.FailureContextLength, Message: msg, Retryable: false}
-	}
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusPreconditionFailed:
-		return &core.ProviderError{Kind: protocol.FailureAuth, Message: msg, Retryable: false}
-	case http.StatusPaymentRequired:
-		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: msg, Retryable: false}
-	case http.StatusTooManyRequests:
-		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: msg, Retryable: true, RetryAfterMs: retryAfterMs}
-	case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
-		return &core.ProviderError{Kind: protocol.FailureOverloaded, Message: msg, Retryable: true, RetryAfterMs: retryAfterMs}
-	case http.StatusBadRequest:
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: msg, Retryable: false}
-	default:
-		return &core.ProviderError{Kind: protocol.FailureOther, Message: msg, Retryable: status >= 500}
-	}
-}
-
-func parseRetryAfterMs(val string) int64 {
-	if val == "" {
-		return 0
-	}
-	if secs, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil && secs > 0 {
-		return secs * 1000
-	}
-	return 0
-}
-
-func encodeParts(parts []protocol.ContentPart) []map[string]any {
+// encodeParts are parts as Fireworks takes them. A file is refused: Fireworks drops one without
+// an error.
+func encodeParts(parts []protocol.ContentPart) ([]map[string]any, error) {
 	blocks := make([]map[string]any, 0, len(parts))
-	for _, p := range parts {
+	for i, p := range parts {
 		switch p.Type {
 		case "text":
 			blocks = append(blocks, map[string]any{"type": "input_text", "text": p.Text})
@@ -449,7 +381,10 @@ func encodeParts(parts []protocol.ContentPart) []map[string]any {
 					"image_url": p.URL,
 				})
 			}
+		case "file":
+			return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest,
+				Message: fmt.Sprintf("part %d is a file, which Fireworks would drop without a word", i)}
 		}
 	}
-	return blocks
+	return blocks, nil
 }

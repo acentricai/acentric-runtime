@@ -2,18 +2,18 @@
 package anthropic
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
 
@@ -22,6 +22,8 @@ const (
 	anthropicVersion = "2023-06-01"
 	apiFormat        = "anthropic-messages"
 	webSearchPrice   = 0.01
+	// label names Anthropic in a failure.
+	label = "Anthropic"
 )
 
 // CatalogModels returns Anthropic's canonical model catalog (shared with the Claude plan provider).
@@ -108,7 +110,7 @@ var _ core.ModelProvider = (*Provider)(nil)
 // New constructs an Anthropic provider. Pass nil httpClient to use a sensible default.
 func New(httpClient *http.Client) *Provider {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
+		httpClient = httpcall.Client()
 	}
 	return &Provider{
 		httpClient: httpClient,
@@ -136,25 +138,10 @@ func (p *Provider) Spec() protocol.Provider {
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
-	base := resolveBase(baseURL, defaultBaseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models?limit=1", nil)
-	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: err.Error()}
-	}
-	req.Header.Set("x-api-key", apiKey.Expose())
-	req.Header.Set("anthropic-version", anthropicVersion)
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return classifyHTTPError(resp.StatusCode, resp.Header, string(body))
+	return httpcall.Check(ctx, p.httpClient, label, resolveBase(baseURL, defaultBaseURL)+"/v1/models?limit=1", map[string]string{
+		"x-api-key":         apiKey.Expose(),
+		"anthropic-version": anthropicVersion,
+	})
 }
 
 func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
@@ -174,96 +161,42 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if model == "" {
 		model = p.Spec().DefaultModel
 	}
-	payload, betas := buildBody(req, model)
-
-	bodyBytes, err := json.Marshal(payload)
+	payload, betas, err := buildBody(req, model, p.models)
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-
-	base := resolveBase(req.BaseURL, defaultBaseURL)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/messages", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return core.GenerateResult{}, err
+	headers := map[string]string{
+		"x-api-key":         req.Credential.Expose(),
+		"anthropic-version": anthropicVersion,
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", req.Credential.Expose())
-	httpReq.Header.Set("anthropic-version", anthropicVersion)
 	if len(betas) > 0 {
-		httpReq.Header.Set("anthropic-beta", strings.Join(betas, ","))
+		headers["anthropic-beta"] = strings.Join(betas, ",")
 	}
-
-	resp, err := p.httpClient.Do(httpReq)
+	// Asked for as a stream and read whole: a long answer keeps the connection busy, and is
+	// not cut off by a limit on how long a call that sends nothing meanwhile may take.
+	answer, err := httpcall.Post(ctx, p.httpClient, httpcall.Request{
+		Label:    label,
+		URL:      resolveBase(req.BaseURL, defaultBaseURL) + "/v1/messages",
+		Headers:  headers,
+		Body:     payload,
+		Streamed: true,
+	})
 	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
+		return core.GenerateResult{}, err
 	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
+	if !answer.OK() {
+		return core.GenerateResult{}, httpFailure(answer.Status, answer.Header, answer.JSON(), answer.Text)
+	}
+	message, err := assemble(answer.Text)
 	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
+		return core.GenerateResult{}, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return core.GenerateResult{}, classifyHTTPError(resp.StatusCode, resp.Header, string(respBody))
+	result, err := readAnswer(model, message)
+	if err != nil {
+		return core.GenerateResult{}, err
 	}
-
-	var parsed struct {
-		Model      string           `json:"model"`
-		StopReason string           `json:"stop_reason"`
-		Content    []map[string]any `json:"content"`
-		Usage      struct {
-			InputTokens              int    `json:"input_tokens"`
-			CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
-			OutputTokens             int    `json:"output_tokens"`
-			ServiceTier              string `json:"service_tier"`
-			InferenceGeo             string `json:"inference_geo"`
-			Speed                    string `json:"speed"`
-			CacheCreation            struct {
-				Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-			} `json:"cache_creation"`
-			ServerToolUse struct {
-				WebSearchRequests int `json:"web_search_requests"`
-			} `json:"server_tool_use"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return core.GenerateResult{}, fmt.Errorf("decode anthropic response: %w", err)
-	}
-	if parsed.Model != "" {
-		model = parsed.Model
-	}
-
-	totalIn := parsed.Usage.InputTokens + parsed.Usage.CacheReadInputTokens + parsed.Usage.CacheCreationInputTokens
-	usage := protocol.Usage{
-		TotalInput:  totalIn,
-		Input:       parsed.Usage.InputTokens,
-		CacheRead:   parsed.Usage.CacheReadInputTokens,
-		CacheWrite:  parsed.Usage.CacheCreationInputTokens,
-		Output:      parsed.Usage.OutputTokens,
-		WebSearches: parsed.Usage.ServerToolUse.WebSearchRequests,
-		DurationMs:  time.Since(start).Milliseconds(),
-	}
-	if mult, ok := anthropicPriceMultiplier(parsed.Usage.ServiceTier, parsed.Usage.InferenceGeo, parsed.Usage.Speed); ok {
-		usage.Cost = pricing.Estimate(usage, modelPricing[model], pricing.Options{
-			Multiplier:      mult,
-			CacheWrite1h:    parsed.Usage.CacheCreation.Ephemeral1hInputTokens,
-			WebSearchUSD:    webSearchPrice,
-			HasWebSearchFee: true,
-		})
-	}
-
-	return core.GenerateResult{
-		Message: protocol.AssistantMessage{
-			Role:     "assistant",
-			Provider: "anthropic",
-			API:      apiFormat,
-			Model:    model,
-			Content:  parsed.Content,
-		},
-		Usage:      usage,
-		StopReason: stopReasons[parsed.StopReason],
-	}, nil
+	result.Usage.DurationMs = time.Since(start).Milliseconds()
+	return result, nil
 }
 
 // stopReasons are Anthropic's, as the engine reads them. One not listed is a stop.
@@ -280,10 +213,10 @@ var stopReasons = map[string]core.StopReason{
 }
 
 const (
-	// defaultMaxTokens is what a call may write when the request does not say, thinking
-	// included. The call is not streamed, so it is kept to what is written well within a
-	// connection's life.
-	defaultMaxTokens = 32_000
+	// defaultMaxTokens is what a call may write when the request does not say and its model
+	// is not known, thinking included: the most the models known here write. The call is
+	// streamed, so a long answer is not lost.
+	defaultMaxTokens = 128_000
 	// webSearchTool is Anthropic's web search, in the version sent.
 	webSearchTool = "web_search_20260318"
 	// compactionBeta is the beta a summary is asked for under (compaction on demand), and that
@@ -299,20 +232,28 @@ var ephemeral = map[string]any{"type": "ephemeral"}
 // Each stored answer is sent back exactly as it came, its thinking blocks included, whatever
 // model wrote it: the API drops, unbilled, a block the model cannot read, and a model that can
 // read it reasons on from it. Which answers lose their reasoning is the engine's to decide.
-func buildBody(req core.GenerateRequest, model string) (map[string]any, []string) {
+func buildBody(req core.GenerateRequest, model string, models []protocol.ProviderModel) (map[string]any, []string, error) {
 	messages := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		switch m.Role {
 		case "user":
 			if len(m.Parts) > 0 {
-				messages = append(messages, map[string]any{"role": "user", "content": encodeAnthropicParts(m.Parts)})
+				blocks, err := encodeAnthropicParts(m.Parts)
+				if err != nil {
+					return nil, nil, err
+				}
+				messages = append(messages, map[string]any{"role": "user", "content": blocks})
 			} else {
 				messages = append(messages, map[string]any{"role": "user", "content": m.Text})
 			}
 		case "tool":
 			var content any = m.Text
 			if len(m.Parts) > 0 {
-				content = encodeAnthropicParts(m.Parts)
+				blocks, err := encodeAnthropicParts(m.Parts)
+				if err != nil {
+					return nil, nil, err
+				}
+				content = blocks
 			}
 			messages = append(messages, map[string]any{
 				"role": "user",
@@ -335,12 +276,19 @@ func buildBody(req core.GenerateRequest, model string) (map[string]any, []string
 		}
 	}
 
+	// As much as the model may write, unless the request says less.
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
+		for _, known := range models {
+			if known.ID == model && known.MaxOutputTokens > 0 {
+				maxTokens = known.MaxOutputTokens
+			}
+		}
 	}
 	payload := map[string]any{
 		"model":      model,
+		"stream":     true,
 		"max_tokens": maxTokens,
 		"messages":   messages,
 		// The model thinks as much as the step needs, and gives its thinking summed up in
@@ -383,7 +331,7 @@ func buildBody(req core.GenerateRequest, model string) (map[string]any, []string
 	if req.Compact || startsCompacted(req.Messages) {
 		betas = append(betas, compactionBeta)
 	}
-	return payload, betas
+	return payload, betas, nil
 }
 
 // startsCompacted says whether a conversation starts with what a compaction left: an answer
@@ -482,24 +430,6 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	return msg
 }
 
-func anthropicPriceMultiplier(tier, geo, speed string) (float64, bool) {
-	mult := 1.0
-	switch tier {
-	case "", "standard":
-	case "batch":
-		mult *= 0.5
-	default:
-		return 0, false
-	}
-	if geo == "us" {
-		mult *= 1.1
-	}
-	if speed == "fast" {
-		mult *= 2.0
-	}
-	return mult, true
-}
-
 // effortOf is the effort a reasoning level is sent as: each level as itself.
 func effortOf(r protocol.Reasoning) string {
 	switch r {
@@ -517,121 +447,51 @@ func resolveBase(custom, fallback string) string {
 	return fallback
 }
 
-// classifyHTTPError reads a failure of Anthropic's: `{ type: "error", error: { type, message } }`,
-// or, from before its API read the request, other shapes or text.
-func classifyHTTPError(status int, headers http.Header, body string) error {
-	retryAfterMs := parseRetryAfterMs(headers.Get("Retry-After"))
-	msg := strings.TrimSpace(body)
-	var parsed struct {
-		Error struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal([]byte(body), &parsed) == nil && parsed.Error.Message != "" {
-		msg = parsed.Error.Message
-	}
-	if msg == "" {
-		msg = http.StatusText(status)
-	}
-	errType := parsed.Error.Type
-	lower := strings.ToLower(msg)
-	fail := func(kind protocol.FailureKind, retryable bool) error {
-		pe := &core.ProviderError{Kind: kind, Message: msg, Retryable: retryable}
-		if retryable {
-			pe.RetryAfterMs = retryAfterMs
-		}
-		// Anthropic says itself, at times, whether the call is worth making again.
-		switch headers.Get("x-should-retry") {
-		case "true":
-			pe.Retryable = true
-		case "false":
-			pe.Retryable = false
-		}
-		return pe
-	}
-	if errType == "invalid_request_error" || (errType == "" && status == http.StatusBadRequest) {
-		switch {
-		case strings.HasPrefix(lower, "prompt is too long"):
-			return fail(protocol.FailureContextLength, false)
-		// What a model whose thinking is tied to what came before it says when that has changed.
-		case strings.Contains(lower, "bound to a different conversation"):
-			return fail(protocol.FailureStaleReasoning, false)
-		}
-	}
-	switch errType {
-	case "authentication_error", "permission_error":
-		return fail(protocol.FailureAuth, false)
-	case "rate_limit_error":
-		return fail(protocol.FailureRateLimit, true)
-	case "overloaded_error":
-		return fail(protocol.FailureOverloaded, true)
-	// Larger than a request may be, in bytes: what makes it smaller is what makes one too long shorter.
-	case "request_too_large":
-		return fail(protocol.FailureContextLength, false)
-	case "invalid_request_error":
-		return fail(protocol.FailureInvalidRequest, false)
-	}
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return fail(protocol.FailureAuth, false)
-	case status == http.StatusTooManyRequests:
-		return fail(protocol.FailureRateLimit, true)
-	case status == http.StatusRequestEntityTooLarge:
-		return fail(protocol.FailureContextLength, false)
-	case status == 529 || status == http.StatusServiceUnavailable || status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
-		return fail(protocol.FailureOverloaded, true)
-	case status == http.StatusBadRequest:
-		return fail(protocol.FailureInvalidRequest, false)
-	default:
-		return fail(protocol.FailureOther, status >= 500)
-	}
-}
-
-func parseRetryAfterMs(val string) int64 {
-	if val == "" {
-		return 0
-	}
-	if secs, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil && secs > 0 {
-		return secs * 1000
-	}
-	return 0
-}
-
-func encodeAnthropicParts(parts []protocol.ContentPart) []map[string]any {
+// encodeAnthropicParts are parts of a message or a tool's result, as Anthropic's blocks. A file is
+// a document, named by its filename; a document of plain text goes as text, the only way it is
+// taken.
+func encodeAnthropicParts(parts []protocol.ContentPart) ([]map[string]any, error) {
 	blocks := make([]map[string]any, 0, len(parts))
-	for _, p := range parts {
+	for i, p := range parts {
 		switch p.Type {
 		case "text":
 			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
 		case "image":
-			if p.Data != "" {
+			switch {
+			case p.Data != "":
 				blocks = append(blocks, map[string]any{
-					"type": "image",
-					"source": map[string]any{
-						"type":       "base64",
-						"media_type": p.MediaType,
-						"data":       p.Data,
-					},
+					"type":   "image",
+					"source": map[string]any{"type": "base64", "media_type": p.MediaType, "data": p.Data},
 				})
-			} else if p.URL != "" {
+			case p.URL != "":
 				blocks = append(blocks, map[string]any{
 					"type":   "image",
 					"source": map[string]any{"type": "url", "url": p.URL},
 				})
 			}
 		case "file":
-			if p.Data != "" {
-				blocks = append(blocks, map[string]any{
-					"type": "document",
-					"source": map[string]any{
-						"type":       "base64",
-						"media_type": p.MediaType,
-						"data":       p.Data,
-					},
-				})
+			var source map[string]any
+			switch {
+			case p.Data != "" && p.MediaType == "text/plain":
+				raw, err := base64.StdEncoding.DecodeString(p.Data)
+				if err != nil || !utf8.Valid(raw) {
+					return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest,
+						Message: fmt.Sprintf("part %d is said to be plain text, and is not UTF-8 text in base64", i)}
+				}
+				source = map[string]any{"type": "text", "media_type": "text/plain", "data": string(raw)}
+			case p.Data != "":
+				source = map[string]any{"type": "base64", "media_type": p.MediaType, "data": p.Data}
+			case p.URL != "":
+				source = map[string]any{"type": "url", "url": p.URL}
+			default:
+				continue
 			}
+			block := map[string]any{"type": "document", "source": source}
+			if p.Filename != "" {
+				block["title"] = p.Filename
+			}
+			blocks = append(blocks, block)
 		}
 	}
-	return blocks
+	return blocks, nil
 }

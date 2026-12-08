@@ -96,6 +96,10 @@ type GenerateParams struct {
 	WebSearch    bool
 	// Compact asks the provider to compact what it is sent.
 	Compact bool
+	// SessionID names the conversation, as the harness does for a provider's cache.
+	SessionID string
+	// Context is what the call is made under; nil is one that is never cancelled.
+	Context context.Context
 }
 
 type actorRefOverride struct {
@@ -624,6 +628,24 @@ func (r *Runtime) FakePlanEnded() int { return r.fakePlan.EndedCount() }
 // ProviderGenerate invokes a registered ModelProvider's Generate method directly for contract verification.
 func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurnResult, *ProviderError) {
 	t.Helper()
+	res, err := r.ProviderGenerateRaw(t, p)
+	if err != nil {
+		if pe, ok := err.(*core.ProviderError); ok {
+			return GenerateTurnResult{}, &ProviderError{
+				Kind:         pe.Kind,
+				Message:      pe.Message,
+				Retryable:    pe.Retryable,
+				RetryAfterMs: pe.RetryAfterMs,
+			}
+		}
+		t.Fatalf("unexpected non-ProviderError from %s: %v", p.Provider, err)
+	}
+	return res, nil
+}
+
+// ProviderGenerateRaw is ProviderGenerate with the error as the provider gave it.
+func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateTurnResult, error) {
+	t.Helper()
 	prov, ok := r.registry.Get(p.Provider)
 	if !ok {
 		t.Fatalf("provider %q not registered", p.Provider)
@@ -646,7 +668,11 @@ func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurn
 			Schema:      td.Schema,
 		})
 	}
-	res, err := prov.Generate(context.Background(), core.GenerateRequest{
+	ctx := p.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := prov.Generate(ctx, core.GenerateRequest{
 		Credential:   protocol.NewSecret(p.APIKey),
 		BaseURL:      p.BaseURL,
 		Model:        p.Model,
@@ -656,17 +682,10 @@ func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurn
 		Reasoning:    p.Reasoning,
 		WebSearch:    p.WebSearch,
 		Compact:      p.Compact,
+		SessionID:    p.SessionID,
 	})
 	if err != nil {
-		if pe, ok := err.(*core.ProviderError); ok {
-			return GenerateTurnResult{}, &ProviderError{
-				Kind:         pe.Kind,
-				Message:      pe.Message,
-				Retryable:    pe.Retryable,
-				RetryAfterMs: pe.RetryAfterMs,
-			}
-		}
-		t.Fatalf("unexpected non-ProviderError from %s: %v", p.Provider, err)
+		return GenerateTurnResult{}, err
 	}
 	return GenerateTurnResult{Message: res.Message, Usage: res.Usage, StopReason: string(res.StopReason)}, nil
 }

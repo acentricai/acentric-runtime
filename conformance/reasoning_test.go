@@ -100,9 +100,9 @@ func (s *anthropicStub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if call.body["compaction"] != nil {
-		_, _ = w.Write([]byte(`{"id":"msg_c","type":"message","role":"assistant","model":"claude-sonnet-5-5",
+		harness.WriteAnthropicStream(s.t, w, `{"id":"msg_c","type":"message","role":"assistant","model":"claude-sonnet-5-5",
 			"content":[{"type":"compaction","content":"Summary of turn one."}],
-			"stop_reason":"compaction","usage":{"input_tokens":300,"output_tokens":30}}`))
+			"stop_reason":"compaction","usage":{"input_tokens":300,"output_tokens":30}}`)
 		return
 	}
 	s.mu.Lock()
@@ -111,9 +111,9 @@ func (s *anthropicStub) serve(w http.ResponseWriter, r *http.Request) {
 		tokens, s.tokens = s.tokens[0], s.tokens[1:]
 	}
 	s.mu.Unlock()
-	_, _ = fmt.Fprintf(w, `{"id":"msg_%d","type":"message","role":"assistant","model":"claude-sonnet-5-5",
+	harness.WriteAnthropicStream(s.t, w, fmt.Sprintf(`{"id":"msg_%d","type":"message","role":"assistant","model":"claude-sonnet-5-5",
 		"content":[{"type":"thinking","thinking":"THOUGHT-%d","signature":"sig-%d"},{"type":"text","text":"Answer %d."}],
-		"stop_reason":"end_turn","usage":{"input_tokens":%d,"output_tokens":20}}`, n, n, n, n, tokens)
+		"stop_reason":"end_turn","usage":{"input_tokens":%d,"output_tokens":20}}`, n, n, n, n, tokens))
 }
 
 func (s *anthropicStub) all() []anthropicCall {
@@ -397,7 +397,7 @@ func TestOpenAICompactionTriggerKeepsEncryptedReasoning(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"gpt-6.2-sol","status":"completed",
+		_, _ = w.Write([]byte(`{"object":"response","model":"gpt-6.2-sol","status":"completed",
 			"output":[{"type":"compaction","id":"cmp_1","encrypted_content":"OPAQUE"}],
 			"usage":{"input_tokens":900,"output_tokens":40}}`))
 	}))

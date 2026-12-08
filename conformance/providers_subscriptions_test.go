@@ -64,7 +64,7 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 			// totalInput = 150,000 (>100k tier: in=0.5, out=2.5, cw=0.625, cw1h=1.0, cr=0.05)
 			// uncached=100,000 -> $0.05; cr=30,000 -> $0.0015; cw_short=10,000 -> $0.00625; cw1h=10,000 -> $0.01; out=20,000 -> $0.05
 			// sum = 0.11775 + 2 web searches ($0.02) = $0.13775
-			_, _ = w.Write([]byte(`{
+			harness.WriteAnthropicStream(t, w, `{
 				"id":"msg_1","type":"message","role":"assistant","model":"claude-haiku-5-5",
 				"content":[{"type":"text","text":"ok"}],
 				"usage":{
@@ -73,13 +73,13 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 					"output_tokens":20000,
 					"server_tool_use":{"web_search_requests":2}
 				}
-			}`))
+			}`)
 		case "unknown-model":
-			_, _ = w.Write([]byte(`{
+			harness.WriteAnthropicStream(t, w, `{
 				"id":"msg_2","type":"message","role":"assistant","model":"claude-future-9",
 				"content":[{"type":"text","text":"future"}],
 				"usage":{"input_tokens":1000,"output_tokens":500}
-			}`))
+			}`)
 		}
 	}))
 	defer anthSrv.Close()
@@ -112,7 +112,7 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 		// totalInput=300,000, cached=100,000 -> uncached=200,000 ($0.80), cached=100,000 ($0.02), out=10,000 ($0.15)
 		// token sum = $0.97 * 0.5 = $0.485 + 1 web search ($0.01) = $0.495
 		_, _ = w.Write([]byte(`{
-			"model":"gpt-6.2-sol","service_tier":"flex",
+			"object":"response","status":"completed","model":"gpt-6.2-sol","service_tier":"flex",
 			"output":[
 				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"flex ok"}]},
 				{"type":"web_search_call","id":"ws_1"}
@@ -187,6 +187,7 @@ func TestFireworksProviderContract(t *testing.T) {
 		model, _ := req["model"].(string)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{
+			"object": "response", "status": "completed",
 			"model": %q,
 			"output": [{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fw-ok"}]}],
 			"usage": {"input_tokens": 1000000, "output_tokens": 100000, "input_tokens_details": {"cached_tokens": 500000}}

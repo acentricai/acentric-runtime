@@ -2,26 +2,26 @@
 package openai
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/provider/responses"
 )
 
 const (
 	defaultBaseURL = "https://api.openai.com"
 	apiFormat      = "openai-responses"
 	webSearchPrice = 0.01
+	label          = "OpenAI"
 )
 
 // CatalogModels returns OpenAI's canonical model catalog (shared with the ChatGPT plan provider).
@@ -105,7 +105,7 @@ var _ core.ModelProvider = (*Provider)(nil)
 // New constructs an OpenAI provider. Pass nil httpClient to use a sensible default.
 func New(httpClient *http.Client) *Provider {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
+		httpClient = httpcall.Client()
 	}
 	return &Provider{
 		httpClient: httpClient,
@@ -133,24 +133,8 @@ func (p *Provider) Spec() protocol.Provider {
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
-	base := resolveBase(baseURL, defaultBaseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
-	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: err.Error()}
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey.Expose())
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return classifyHTTPError(resp.StatusCode, resp.Header, string(body))
+	return httpcall.Check(ctx, p.httpClient, label, resolveBase(baseURL, defaultBaseURL)+"/v1/models",
+		map[string]string{"Authorization": "Bearer " + apiKey.Expose()})
 }
 
 func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
@@ -199,98 +183,49 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		payload["tools"] = tools
 	}
 
-	bodyBytes, err := json.Marshal(payload)
+	answer, err := httpcall.Post(ctx, p.httpClient, httpcall.Request{
+		Label:   label,
+		URL:     resolveBase(req.BaseURL, defaultBaseURL) + "/v1/responses",
+		Headers: map[string]string{"Authorization": "Bearer " + req.Credential.Expose()},
+		Body:    payload,
+	})
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-
-	base := resolveBase(req.BaseURL, defaultBaseURL)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/responses", bytes.NewReader(bodyBytes))
+	if !answer.OK() {
+		return core.GenerateResult{}, responses.HTTPFailure(Profile, answer)
+	}
+	result, err := responses.ReadAnswer(Profile, model, answer.JSON())
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+req.Credential.Expose())
+	result.Usage.DurationMs = time.Since(start).Milliseconds()
+	return result, nil
+}
 
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
+// Profile is how OpenAI's responses are read.
+var Profile = responses.Profile{
+	ID:      "openai",
+	Label:   label,
+	API:     apiFormat,
+	Pricing: modelPricing,
+	PriceMultiplier: func(response map[string]any) (float64, bool) {
+		tier, _ := response["service_tier"].(string)
+		return serviceTierMultiplier(tier)
+	},
+	SearchPrice:    webSearchPrice,
+	HasSearchPrice: true,
+	Classify:       TooLong,
+}
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return core.GenerateResult{}, classifyHTTPError(resp.StatusCode, resp.Header, string(respBody))
-	}
+var tooLongMessage = regexp.MustCompile(`(?i)exceeds the context window|maximum context length`)
 
-	var parsed struct {
-		Model             string `json:"model"`
-		ServiceTier       string `json:"service_tier"`
-		Status            string `json:"status"`
-		IncompleteDetails *struct {
-			Reason string `json:"reason"`
-		} `json:"incomplete_details"`
-		Output []map[string]any `json:"output"`
-		Usage  struct {
-			InputTokens        int `json:"input_tokens"`
-			OutputTokens       int `json:"output_tokens"`
-			InputTokensDetails struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-			OutputTokensDetails struct {
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
+// TooLong reads a request refused as longer than the model reads, which OpenAI says only in words.
+func TooLong(f responses.Failure, message string) *core.ProviderError {
+	if f.Status == http.StatusBadRequest && tooLongMessage.MatchString(message) {
+		return httpcall.Fail(httpcall.ContextOverflow, message)
 	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return core.GenerateResult{}, fmt.Errorf("decode openai response: %w", err)
-	}
-	if parsed.Model != "" {
-		model = parsed.Model
-	}
-
-	webSearches := 0
-	for _, item := range parsed.Output {
-		if typ, _ := item["type"].(string); typ == "web_search_call" {
-			webSearches++
-		}
-	}
-
-	uncachedIn := parsed.Usage.InputTokens - parsed.Usage.InputTokensDetails.CachedTokens
-	if uncachedIn < 0 {
-		uncachedIn = 0
-	}
-	usage := protocol.Usage{
-		TotalInput:  parsed.Usage.InputTokens,
-		Input:       uncachedIn,
-		CacheRead:   parsed.Usage.InputTokensDetails.CachedTokens,
-		Output:      parsed.Usage.OutputTokens,
-		Reasoning:   parsed.Usage.OutputTokensDetails.ReasoningTokens,
-		WebSearches: webSearches,
-		DurationMs:  time.Since(start).Milliseconds(),
-	}
-	if mult, ok := openAIServiceTierMultiplier(parsed.ServiceTier); ok {
-		usage.Cost = pricing.Estimate(usage, modelPricing[model], pricing.Options{
-			Multiplier:      mult,
-			WebSearchUSD:    webSearchPrice,
-			HasWebSearchFee: true,
-		})
-	}
-
-	return core.GenerateResult{
-		Message: protocol.AssistantMessage{
-			Role:     "assistant",
-			Provider: "openai",
-			API:      apiFormat,
-			Model:    model,
-			Content:  parsed.Output,
-		},
-		Usage:      usage,
-		StopReason: StopReasonOf(parsed.Status, parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens", parsed.Output),
-	}, nil
+	return nil
 }
 
 // outputOnlyFields are written on output items, and refused when they are sent back.
@@ -382,30 +317,6 @@ func ReasoningOptions(req core.GenerateRequest) map[string]any {
 // ThresholdCompaction is what asks a plan's server to compact the input before it answers.
 func ThresholdCompaction() []map[string]any {
 	return []map[string]any{{"type": "compaction", "compact_threshold": leastCompactThreshold}}
-}
-
-// StopReasonOf reads why a response stopped.
-func StopReasonOf(status string, outOfTokens bool, output []map[string]any) core.StopReason {
-	for _, item := range output {
-		if item["type"] != "message" {
-			continue
-		}
-		parts, _ := item["content"].([]any)
-		for _, raw := range parts {
-			if part, ok := raw.(map[string]any); ok && part["type"] == "refusal" {
-				return core.StopRefusal
-			}
-		}
-	}
-	if status == "incomplete" && outOfTokens {
-		return core.StopLength
-	}
-	for _, item := range output {
-		if item["type"] == "function_call" {
-			return core.StopToolUse
-		}
-	}
-	return core.StopEnd
 }
 
 // CompactedItems is an answer to a compaction request with only what stands for the
@@ -520,7 +431,9 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	return msg
 }
 
-func openAIServiceTierMultiplier(tier string) (float64, bool) {
+// serviceTierMultiplier is what standard prices are multiplied by for the tier that served a
+// response. Another tier has no price here.
+func serviceTierMultiplier(tier string) (float64, bool) {
 	switch tier {
 	case "", "default":
 		return 1.0, true
@@ -555,39 +468,6 @@ func resolveBase(custom, fallback string) string {
 	return fallback
 }
 
-func classifyHTTPError(status int, headers http.Header, body string) error {
-	retryAfterMs := parseRetryAfterMs(headers.Get("Retry-After"))
-	msg := strings.TrimSpace(body)
-	if msg == "" {
-		msg = http.StatusText(status)
-	}
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return &core.ProviderError{Kind: protocol.FailureAuth, Message: msg, Retryable: false}
-	case status == http.StatusTooManyRequests:
-		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: msg, Retryable: true, RetryAfterMs: retryAfterMs}
-	case status == http.StatusServiceUnavailable || status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
-		return &core.ProviderError{Kind: protocol.FailureOverloaded, Message: msg, Retryable: true, RetryAfterMs: retryAfterMs}
-	case status == http.StatusBadRequest:
-		if strings.Contains(strings.ToLower(msg), "context_length") || strings.Contains(strings.ToLower(msg), "maximum context") {
-			return &core.ProviderError{Kind: protocol.FailureContextLength, Message: msg, Retryable: false}
-		}
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: msg, Retryable: false}
-	default:
-		return &core.ProviderError{Kind: protocol.FailureOther, Message: msg, Retryable: status >= 500}
-	}
-}
-
-func parseRetryAfterMs(val string) int64 {
-	if val == "" {
-		return 0
-	}
-	if secs, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil && secs > 0 {
-		return secs * 1000
-	}
-	return 0
-}
-
 func encodeOpenAIParts(parts []protocol.ContentPart) []map[string]any {
 	blocks := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
@@ -611,17 +491,23 @@ func encodeOpenAIParts(parts []protocol.ContentPart) []map[string]any {
 				})
 			}
 		case "file":
-			if p.Data != "" {
+			block := map[string]any{"type": "input_file"}
+			switch {
+			case p.Data != "":
 				mt := p.MediaType
 				if mt == "" {
 					mt = "application/pdf"
 				}
-				blocks = append(blocks, map[string]any{
-					"type":      "input_file",
-					"filename":  p.Filename,
-					"file_data": "data:" + mt + ";base64," + p.Data,
-				})
+				block["file_data"] = "data:" + mt + ";base64," + p.Data
+			case p.URL != "":
+				block["file_url"] = p.URL
+			default:
+				continue
 			}
+			if p.Filename != "" {
+				block["filename"] = p.Filename
+			}
+			blocks = append(blocks, block)
 		}
 	}
 	return blocks
