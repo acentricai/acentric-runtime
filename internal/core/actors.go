@@ -17,17 +17,19 @@ import (
 // ActorService manages actor creation, updates, sealed sub-resources, lifecycle, inputs,
 // messages, store KV, blobs, and whole-message SSE event subscriptions.
 type ActorService struct {
-	store     Store
-	blobs     BlobStore
-	bus       EventBus
-	sealer    Sealer
-	executor  Executor
-	registry  *ProviderRegistry
-	audit     AuditRecorder
-	now       func() time.Time
-	onWake    func(actorID string)
-	settings  *SettingsService
-	observing observing
+	store    Store
+	blobs    BlobStore
+	bus      EventBus
+	sealer   Sealer
+	executor Executor
+	registry *ProviderRegistry
+	audit    AuditRecorder
+	now      func() time.Time
+	onWake   func(actorID string)
+	// handleInput is what the agent's code makes of an input as it is sent ([ACT-010]).
+	handleInput func(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)
+	settings    *SettingsService
+	observing   observing
 }
 
 // SetSettings attaches the server settings actors are checked against: the fallback search.
@@ -35,6 +37,11 @@ func (s *ActorService) SetSettings(settings *SettingsService) { s.settings = set
 
 // SetAudit attaches an immutable audit recorder for actor mutations.
 func (s *ActorService) SetAudit(audit AuditRecorder) { s.audit = audit }
+
+// SetInputHandler registers what runs an input's handler as it is sent.
+func (s *ActorService) SetInputHandler(fn func(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)) {
+	s.handleInput = fn
+}
 
 // SetWakeHook registers a callback invoked whenever a non-quiet input wakes an actor.
 func (s *ActorService) SetWakeHook(fn func(actorID string)) {
@@ -900,6 +907,21 @@ func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, acto
 	if len(payload) == 0 {
 		payload = json.RawMessage("null")
 	}
+	// Sent again, it is the input it was: nothing of the agent's is run for it.
+	if req.ExternalID != nil && *req.ExternalID != "" {
+		if known, err := s.store.FindActorInput(ctx, actor.ID, *req.ExternalID); err == nil {
+			return protocol.SendInputResponse{Input: toInputDTO(known), Status: "duplicate"}, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return protocol.SendInputResponse{}, err
+		}
+	}
+	// The agent's handler makes of it what the actor reads, now: what it refuses is not taken.
+	var content json.RawMessage
+	if s.handleInput != nil {
+		if content, err = s.handleInput(ctx, actor, agent, dep, req.Type, payload); err != nil {
+			return protocol.SendInputResponse{}, err
+		}
+	}
 	idHex, err := randomHex(13)
 	if err != nil {
 		return protocol.SendInputResponse{}, err
@@ -909,6 +931,7 @@ func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, acto
 		ActorID:    actor.ID,
 		Type:       req.Type,
 		Payload:    payload,
+		Content:    content,
 		ExternalID: req.ExternalID,
 		Status:     "pending",
 		CreatedAt:  s.now().UnixMilli(),

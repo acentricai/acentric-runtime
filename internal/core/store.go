@@ -129,10 +129,13 @@ type ActorListFilter struct {
 
 // ActorInputRecord is one mailbox entry for an actor.
 type ActorInputRecord struct {
-	ID          string
-	ActorID     string
-	Type        string
-	Payload     []byte
+	ID      string
+	ActorID string
+	Type    string
+	Payload []byte
+	// Content is what the agent's handler made of Payload as it was sent ([ACT-010]), as
+	// {text, parts}: what the actor reads. None for the engine's own inputs.
+	Content     []byte
 	ExternalID  *string
 	Status      string // "pending" | "delivered" | "quiet"
 	CreatedAt   int64
@@ -386,6 +389,7 @@ type Store interface {
 
 	// Inputs, Messages, Store KV, Blobs
 	CreateActorInput(ctx context.Context, in ActorInputRecord) (ActorInputRecord, bool, error)
+	FindActorInput(ctx context.Context, actorID, externalID string) (ActorInputRecord, error)
 	ListActorInputs(ctx context.Context, actorID string, pendingOnly bool, limit int, cursor string) ([]ActorInputRecord, *string, error)
 	DrainPendingInputs(ctx context.Context, actorID string, deliveredAt int64) ([]ActorInputRecord, error)
 	MarkPendingInputsQuiet(ctx context.Context, actorID string) (int, error)

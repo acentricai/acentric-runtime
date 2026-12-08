@@ -433,9 +433,9 @@ func (s *Store) CreateActorInput(ctx context.Context, in core.ActorInputRecord) 
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO actor_inputs (id, actor_id, type, payload_json, external_id, status, created_at, delivered_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.ActorID, in.Type, string(in.Payload), in.ExternalID, in.Status, in.CreatedAt, in.DeliveredAt,
+		`INSERT INTO actor_inputs (id, actor_id, type, payload_json, content_json, external_id, status, created_at, delivered_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID, in.ActorID, in.Type, string(in.Payload), nullableBytes(in.Content), in.ExternalID, in.Status, in.CreatedAt, in.DeliveredAt,
 	)
 	if err != nil {
 		if isUniqueErr(err) && in.ExternalID != nil {
@@ -449,9 +449,18 @@ func (s *Store) CreateActorInput(ctx context.Context, in core.ActorInputRecord) 
 	return in, true, nil
 }
 
+// FindActorInput is the input an actor was sent with externalID: ErrNotFound when there is none.
+func (s *Store) FindActorInput(ctx context.Context, actorID, externalID string) (core.ActorInputRecord, error) {
+	rec, err := s.getActorInputByExternalID(ctx, actorID, externalID)
+	if err != nil {
+		return core.ActorInputRecord{}, err
+	}
+	return *rec, nil
+}
+
 func (s *Store) getActorInputByExternalID(ctx context.Context, actorID, externalID string) (*core.ActorInputRecord, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, actor_id, type, payload_json, external_id, status, created_at, delivered_at
+		`SELECT id, actor_id, type, payload_json, content_json, external_id, status, created_at, delivered_at
 		 FROM actor_inputs WHERE actor_id = ? AND external_id = ?`,
 		actorID, externalID,
 	)
@@ -473,7 +482,7 @@ func (s *Store) ListActorInputs(ctx context.Context, actorID string, pendingOnly
 		args = append(args, curTime, curTime, curID)
 	}
 
-	query := `SELECT id, actor_id, type, payload_json, external_id, status, created_at, delivered_at
+	query := `SELECT id, actor_id, type, payload_json, content_json, external_id, status, created_at, delivered_at
 		FROM actor_inputs WHERE ` + strings.Join(clauses, " AND ") + ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit+1)
 
@@ -762,11 +771,12 @@ func scanActorInput(row rowScanner) (*core.ActorInputRecord, error) {
 	var (
 		rec         core.ActorInputRecord
 		payload     string
+		content     sql.NullString
 		extID       sql.NullString
 		deliveredAt sql.NullInt64
 	)
 	err := row.Scan(
-		&rec.ID, &rec.ActorID, &rec.Type, &payload, &extID, &rec.Status, &rec.CreatedAt, &deliveredAt,
+		&rec.ID, &rec.ActorID, &rec.Type, &payload, &content, &extID, &rec.Status, &rec.CreatedAt, &deliveredAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrNotFound
@@ -775,6 +785,9 @@ func scanActorInput(row rowScanner) (*core.ActorInputRecord, error) {
 		return nil, err
 	}
 	rec.Payload = []byte(payload)
+	if content.Valid {
+		rec.Content = []byte(content.String)
+	}
 	if extID.Valid {
 		v := extID.String
 		rec.ExternalID = &v
@@ -799,4 +812,12 @@ func nonNilStrings(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// nullableBytes is b as a column's text, or NULL for none.
+func nullableBytes(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
 }
