@@ -9,7 +9,7 @@
 ## Enforced Package Dependency DAG
 
 ```text
-cmd/{acentric-server,acentric-machine,acentric}   (wiring & CLI entrypoints)
+cmd/{acentric-server,acentric-machine}   (wiring & program entrypoints)
         │
         ├──▶ internal/server                      (HTTP/SSE/WS <-> core)
         ├──▶ internal/{store,blob,bus,provider,machine,executor}  (concrete adapters)

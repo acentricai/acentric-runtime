@@ -35,7 +35,6 @@ var releasePlatforms = []targetPlatform{
 var releaseBinaries = []string{
 	"acentric-server",
 	"acentric-machine",
-	"acentric",
 }
 
 func main() {

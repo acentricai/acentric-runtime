@@ -509,27 +509,3 @@ func TestMachineInstallServiceAndUpgrade(t *testing.T) {
 		t.Fatalf("expected %q among the service manager's calls:\n%s", wantStop, calls)
 	}
 }
-
-func TestMachinesAddPrintsHowToInstall(t *testing.T) {
-	harness.Spec(t, "MACH-020")
-	rt := harness.Start(t)
-	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
-	var key protocol.CreateKeyResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/keys", protocol.CreateKeyRequest{Name: "cli", Scope: protocol.KeyScope{Kind: protocol.ScopeEngine}}, "", &key)
-	out, errOut, code := harness.RunCLI(t, map[string]string{"ACENTRIC_SERVER": rt.BaseURL, "ACENTRIC_TOKEN": key.Token}, "", "machines", "add", "laptop", "--all-agents")
-	if code != 0 {
-		t.Fatalf("machines add: %d %s", code, errOut)
-	}
-	var m protocol.Machine
-	rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/machines/laptop", nil, "", &m)
-	for _, want := range []string{
-		"Added the machine laptop (" + m.ID + "), for every agent.",
-		"curl -fsSL " + rt.BaseURL + "/install.sh | sh",
-		"acentric-machine enrol --server " + rt.BaseURL + " --id " + m.ID + " --token ",
-		"acentric-machine connect",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("expected %q in:\n%s", want, out)
-		}
-	}
-}
