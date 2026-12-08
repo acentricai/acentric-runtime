@@ -19,6 +19,11 @@ const serverLockID int64 = 72748574
 // lockCheckEvery is how often the lock's connection is checked to be there still.
 const lockCheckEvery = 10 * time.Second
 
+// lockRetakeAfter is how long a server whose lock's connection is gone waits before it takes the
+// lock again: longer than a server waiting for the database waits between its askings, so that
+// one that waits has it first.
+const lockRetakeAfter = 2 * time.Second
+
 // ErrDatabaseInUse is another server running against the database.
 var ErrDatabaseInUse = errors.New("another acentric-server is running against this database")
 
@@ -126,6 +131,11 @@ func (l *ServerLock) watch() {
 		// server took it meanwhile. The broken connection is not given back to the pool.
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		_ = conn.Close()
+		select {
+		case <-l.stop:
+			return
+		case <-time.After(lockRetakeAfter):
+		}
 		again, held, err := tryLock(context.Background(), l.db)
 		if err == nil && held {
 			l.mu.Lock()
