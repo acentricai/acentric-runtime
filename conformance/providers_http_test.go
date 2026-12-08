@@ -318,6 +318,28 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 	if sent, _ := api.last(); sent["prompt_cache_key"] != "sess-1" {
 		t.Fatalf("expected fireworks to send the session as prompt_cache_key, got %v", sent["prompt_cache_key"])
 	}
+	t.Run("A call is not stored", func(t *testing.T) {
+		if sent, _ := api.last(); sent["store"] != false {
+			t.Fatalf("expected store: false, got %v", sent["store"])
+		}
+	})
+	t.Run("Reasoning is plain text", func(t *testing.T) {
+		answer(200, responseJSON(`"output":[{"type":"reasoning","content":[{"type":"reasoning_text","text":"I think."}],"summary":[]},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":10,"output_tokens":5}`))
+		res, pe := call("fireworks", "accounts/fireworks/models/kimi-k3p1-pro")
+		if pe != nil {
+			t.Fatal(pe)
+		}
+		if view := rt.ProviderRead(t, "fireworks", res.Message); view.Reasoning != "I think." || view.Text != "done" {
+			t.Fatalf("expected the reasoning read from its content, got %+v", view)
+		}
+	})
+	t.Run("A call too long for its model compacts once and is sent again", func(t *testing.T) {
+		answer(400, `{"error":{"type":"invalid_request_error","code":400,"message":"This model's maximum context length is 1048576 tokens. However, your messages resulted in 1100013 tokens. Please reduce the length of the messages."}}`)
+		if _, pe := call("fireworks", "accounts/fireworks/models/glm-5p3-flash"); pe == nil || pe.Kind != protocol.FailureContextLength {
+			t.Fatalf("expected context_length, got %+v", pe)
+		}
+	})
 	_, pe = rt.ProviderGenerate(t, harness.GenerateParams{
 		Provider: "fireworks", APIKey: "k", BaseURL: api.server.URL,
 		Messages: []harness.TurnMessage{{Role: "user", Parts: []protocol.ContentPart{{Type: "file", MediaType: "application/pdf", Data: "JVBERg=="}}}},

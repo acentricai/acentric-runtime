@@ -25,8 +25,14 @@ Each reads 1,048,576 tokens. None is dearer above a size. None takes files.
 
 ### Reasoning is plain text
 
-Reasoning comes back as summary text, with no signature, and is bound to nothing. It is sent back
-as it came. The engine never drops it, except after a switch of provider.
+Reasoning comes back as text, in the `content` of a `reasoning` item, with no signature, and is
+bound to nothing. It is read from there, and sent back as it came. The engine never drops it,
+except after a switch of provider.
+
+### A call is not stored
+
+Every call says `store: false`. Fireworks would otherwise keep each call and its answer for up to
+30 days, and the engine sends the whole conversation each time, so nothing stored would be read.
 
 ### Levels collapse to what each model has
 
@@ -45,22 +51,15 @@ The engine compacts by asking the model for a written summary.
 
 | Fireworks says                                        | The engine's failure | Tried again |
 | ----------------------------------------------------- | -------------------- | ----------- |
-| `prompt is too long`, `exceeds maximum context length` | `context_length`    | after compacting |
+| `maximum context length`, `prompt is too long`       | `context_length`     | after compacting |
 | 429, 500, 502, 503, 504                               | `rate_limit`, `overloaded`, `other` | yes |
 | 402                                                   | `rate_limit`         | no          |
 | 401, 403, 412                                         | `auth`               | no          |
 
 ## Differs from the docs
 
-- **Answers are stored.** Fireworks keeps a call and its answer for up to 30 days unless the
-  call says `store: false`. Zero data retention does not cover it. We never send `store: false`,
-  though we never read anything back either.
-- **Reasoning is not read.** Fireworks sends it as `content` parts of type `reasoning_text`, with
-  `summary` empty. We read only `summary`, so an answer's reasoning reads as empty.
 - **GLM 5.3 takes no images.** The catalog says so, but the engine downgrades images by what the
   provider takes, not the model. GLM 5.3 is sent images.
-- **A call too long is not recognised.** Fireworks says "This model's maximum context length is
-  1048576 tokens", which our pattern does not match. So the engine does not compact and try again.
 
 ## Checked with real calls
 
