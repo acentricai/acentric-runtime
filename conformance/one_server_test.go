@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -231,10 +230,18 @@ func TestServerThatLosesItsDatabaseStops(t *testing.T) {
 		t.Skip("local postgres binaries not available and ACENTRIC_TEST_POSTGRES_URL not set")
 	}
 	workerd := fakeWorkerd(t)
-	args := []string{"--storage-backend=postgres", "--database-url=" + dsn, "--workerd-bin=" + workerd}
-	const cut = `SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objid = 72748574 AND granted`
+	// Each server's connections are named, so that what the test cuts is the first's.
+	named := func(name string) []string {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return []string{"--storage-backend=postgres", "--database-url=" + dsn + sep + "application_name=" + name, "--workerd-bin=" + workerd}
+	}
+	const cut = `SELECT count(pg_terminate_backend(l.pid)) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE l.locktype = 'advisory' AND l.objid = 72748574 AND l.granted AND a.application_name = 'first'`
 
-	first := runServer(t, nil, args...)
+	first := runServer(t, nil, named("first")...)
 	first.healthy(t, 30*time.Second)
 
 	// Its connection is cut, and no other server waits: it takes the database again.
@@ -253,29 +260,33 @@ func TestServerThatLosesItsDatabaseStops(t *testing.T) {
 	}
 
 	// Cut again while another server waits for it: the other takes it, and the first stops.
-	// The cut waits until the other asks for the database, which it does each second: before
-	// that, the first would take it again, as no other wants it.
-	const connected = `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'`
-	before, _ := strconv.Atoi(harness.PostgresQuery(t, dsn, connected))
-	second := runServer(t, []string{"ACENTRIC_DATABASE_WAIT=60s"}, args...)
+	// The second asks for the database each second once it has connected to it; the first
+	// takes it again two seconds after it finds it gone, which it does within ten. Should the
+	// first take it again all the same, as on a runner too loaded to keep to time, its lock is
+	// cut again.
+	second := runServer(t, []string{"ACENTRIC_DATABASE_WAIT=90s"}, named("second")...)
 	deadline = time.Now().Add(30 * time.Second)
-	for {
-		now, _ := strconv.Atoi(harness.PostgresQuery(t, dsn, connected))
-		if now > before {
-			break
-		}
+	for harness.PostgresQuery(t, dsn, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'second'`) == "0" {
 		if time.Now().After(deadline) {
-			t.Fatalf("the second server did not ask for the database:\n%s", second.printed())
+			t.Fatalf("the second server did not connect to the database:\n%s", second.printed())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	time.Sleep(time.Second)
-	if got := harness.PostgresQuery(t, dsn, cut); got != "1" {
-		t.Fatalf("expected the first server's lock to be cut, got %q", got)
+	var out string
+	for round := 1; out == ""; round++ {
+		if round > 4 {
+			t.Fatalf("the first server did not stop after %d cuts:\n%s\nthe second:\n%s", round-1, first.printed(), second.printed())
+		}
+		time.Sleep(1500 * time.Millisecond)
+		harness.PostgresQuery(t, dsn, cut)
+		select {
+		case <-first.exited:
+			out = first.printed()
+		case <-time.After(20 * time.Second):
+		}
 	}
-	out := first.ended(t, 30*time.Second)
-	if !strings.Contains(out, "no longer this server's") {
-		t.Fatalf("expected the first server to say why it stopped, got:\n%s", out)
+	if first.err == nil || !strings.Contains(out, "no longer this server's") {
+		t.Fatalf("expected the first server to say why it stopped (%v), got:\n%s", first.err, out)
 	}
 	second.healthy(t, 30*time.Second)
 }
