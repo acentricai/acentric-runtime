@@ -47,6 +47,16 @@ The engine compacts by asking the model for a written summary.
 
 `prompt_cache_key` is the actor's ID, so its calls reuse one prompt cache.
 
+## Cache
+
+Fireworks caches on its own, with no mark and no time to ask for. An entry is kept from several
+minutes to several hours, as busy as it is, oldest out first. Writing to the cache costs no
+more than input; a token read from it costs the model's `cacheRead`.
+
+| Retention | Asked for as | Kept for                      | Write |
+| --------- | ------------ | ----------------------------- | ----- |
+| (one)     | nothing      | several minutes to some hours | 1×    |
+
 ## Failures
 
 | Fireworks says                                        | The engine's failure | Tried again |

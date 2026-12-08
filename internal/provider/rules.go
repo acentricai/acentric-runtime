@@ -31,6 +31,8 @@ type Rules struct {
 	// has ended, and it is kept signed out until it is signed in to again.
 	SignedOutOnAuthFailure bool
 	Compaction             CompactionRules
+	// Cache is how it keeps what it was sent, for a later call that starts the same.
+	Cache CacheRules
 	// Models are its models' rules, by the catalog's IDs.
 	Models []ModelRules
 	// Other is the rules of a model it has that is not in Models.
@@ -184,4 +186,44 @@ func (r Rules) DearerAbove(m protocol.ProviderModel) int {
 // Reads says whether a model reads the reasoning another model wrote.
 func (m ModelRules) Reads(model string) bool {
 	return m.Reasoning.ReadableFrom == nil || slices.Contains(m.Reasoning.ReadableFrom, model)
+}
+
+// CacheRules is how a provider keeps what a call sent, so that a later call that starts the
+// same reads it at the cached price ([CacheRules]).
+type CacheRules struct {
+	// Retentions are how long it can be asked to keep what it caches, the default first.
+	Retentions []CacheRetention
+	// Marked says a call says where what it caches ends; otherwise the provider decides.
+	Marked bool
+}
+
+// CacheRetention is one length of time a provider keeps what it caches, and what writing to
+// the cache costs for it ([CacheRetention]).
+type CacheRetention struct {
+	// Name is how a call asks for it, such as "1h"; empty for one that cannot be asked for.
+	Name string
+	// TTL is how long an entry is kept after it was last written or read; zero when the
+	// provider says no time.
+	TTL time.Duration
+	// Write is what a token written to the cache costs, as a multiple of the model's input
+	// price at the call's size; 1 when writing costs no more than reading it uncached.
+	Write float64
+}
+
+// DefaultRetention is the retention a call has when it asks for none.
+func (c CacheRules) DefaultRetention() CacheRetention {
+	if len(c.Retentions) == 0 {
+		return CacheRetention{Write: 1}
+	}
+	return c.Retentions[0]
+}
+
+// Retention is the retention a call asks for by name.
+func (c CacheRules) Retention(name string) (CacheRetention, bool) {
+	for _, r := range c.Retentions {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return CacheRetention{}, false
 }

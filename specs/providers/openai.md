@@ -77,6 +77,27 @@ A call asked for as `priority` comes back as `fast`. Only Astra and Sol take `ul
 Terra and Luna take `flex`. A background answer says `default`, not which of its two discounts
 (0.7× and 0.6×) it had, so it is priced as `default`. The engine never asks for one.
 
+## Cache
+
+OpenAI caches on its own, up to the end of the newest message it can, once a call is 1,024
+tokens or more. `prompt_cache_options.ttl` asks for how long.
+
+| Retention | Asked for as                        | Kept for   | Write |
+| --------- | ----------------------------------- | ---------- | ----- |
+| `30m`     | nothing, or `ttl: "30m"`            | 30 minutes | 1.25× |
+| `12h`     | `ttl: "12h"`                        | 12 hours   | 2.5×  |
+
+| Model           | Input | Write, 30m | Write, 12h | Read  |
+| --------------- | ----- | ---------- | ---------- | ----- |
+| `gpt-6.2-astra` | 8     | 10         | 20         | 0.4   |
+| `gpt-6.2-sol`   | 2     | 2.5        | 5          | 0.1   |
+| `gpt-6.1-terra` | 1     | 1.25       | 2.5        | 0.05  |
+| `gpt-6-luna`    | 0.1   | 0.125      | 0.25       | 0.01  |
+
+US dollars a million tokens, doubled for a call above 272,000 tokens. The engine asks for no
+time, so its writes are at `30m`. Usage says how many tokens were written at each, in
+`input_tokens_details.cache_write_tokens_details` (`ttl_30m_tokens`, `ttl_12h_tokens`).
+
 ## Failures
 
 | OpenAI says                                         | The engine's failure | Tried again |

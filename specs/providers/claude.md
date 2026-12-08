@@ -36,6 +36,11 @@ tokens below that, so the window is set 30,000 above the threshold, and never be
 Usage comes from the stream's `message_start` and `message_delta`, and is priced with
 Anthropic's prices for the model that answered.
 
+## Cache
+
+As [Anthropic](anthropic.md#cache), with nothing charged by the token. Claude Code marks what it
+caches, and for how long, itself.
+
 ## Failures
 
 | Claude Code says                                   | The engine's failure | Tried again |

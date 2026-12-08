@@ -35,6 +35,10 @@ Any conversation is longer than that, so the server compacts it. A plan's calls 
 An access token that ends within a minute is renewed before the call. A renewal that is refused
 signs the account out.
 
+## Cache
+
+As [OpenAI](openai.md#cache), with nothing charged by the token. The engine asks for no time.
+
 ## Failures
 
 As for [OpenAI](openai.md), and:

@@ -1,6 +1,8 @@
 package openai
 
 import (
+	"time"
+
 	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
@@ -61,6 +63,7 @@ func ProviderRules() provider.Rules {
 		Format:          apiFormat,
 		CallIDs:         provider.AnyCallID,
 		ChargedPerToken: true,
+		Cache:           Cache,
 		Models:          ModelRules(true),
 		Other:           OtherModel(true),
 	}
@@ -70,3 +73,12 @@ func ProviderRules() provider.Rules {
 func (p *Provider) Rules() provider.Rules { return rules }
 
 var rules = ProviderRules()
+
+// Cache is how OpenAI caches: on its own, up to the end of the newest message it can, for 30
+// minutes, or 12 hours when prompt_cache_options.ttl says "12h".
+var Cache = provider.CacheRules{
+	Retentions: []provider.CacheRetention{
+		{Name: "30m", TTL: 30 * time.Minute, Write: 1.25},
+		{Name: "12h", TTL: 12 * time.Hour, Write: 2.5},
+	},
+}
