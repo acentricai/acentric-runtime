@@ -40,6 +40,8 @@ type Failure struct {
 	// Status is 0 for a response that failed and came with HTTP 200.
 	Status              int
 	Code, Type, Message string
+	// ResetsAt is when a plan's used-up limit resets, in Unix seconds, where the failure says.
+	ResetsAt int64
 }
 
 // ReadUsage is usage as the format reports it: `input_tokens` is every prompt token, cached
@@ -285,6 +287,9 @@ func kindForCode(f Failure) (httpcall.Kind, bool) {
 func fieldsOf(detail any) Failure {
 	obj := httpcall.Object(detail)
 	f := Failure{Message: httpcall.String(obj["message"]), Type: httpcall.String(obj["type"])}
+	if at, ok := obj["resets_at"].(float64); ok && at > 0 {
+		f.ResetsAt = int64(at)
+	}
 	switch code := obj["code"].(type) {
 	case string:
 		f.Code = code

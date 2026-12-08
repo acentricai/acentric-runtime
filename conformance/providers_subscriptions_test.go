@@ -361,6 +361,8 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 		seenStreamField   bool
 		seenStoreFalse    bool
 		planErrorCode     string
+		planErrorBody     string
+		planErrorCalls    int
 		nowRef            func() time.Time
 	)
 
@@ -450,7 +452,17 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 			mu.Lock()
 			wantTok := currentAccessTok
 			errCode := planErrorCode
+			errBody := planErrorBody
+			if errBody != "" {
+				planErrorCalls++
+			}
 			mu.Unlock()
+			if errBody != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(errBody))
+				return
+			}
 			if errCode != "" {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
@@ -676,6 +688,33 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 	if pe == nil || pe.Kind != protocol.FailureAuth {
 		t.Fatalf("expected FailureAuth for chatpass_v2 error, got %+v", pe)
 	}
+
+	t.Run("A used-up plan is not tried again before it resets", func(t *testing.T) {
+		resets := time.Date(2026, 12, 12, 23, 43, 0, 0, time.UTC)
+		mu.Lock()
+		planErrorCode = ""
+		planErrorBody = fmt.Sprintf(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"plus","resets_at":%d,"resets_in_seconds":3600}}`, resets.Unix())
+		planErrorCalls = 0
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			planErrorBody = ""
+			mu.Unlock()
+		}()
+		_, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+			Provider: "chatgpt", APIKey: currentAccessTok, Model: "gpt-6.2-sol",
+			Messages: []harness.TurnMessage{{Role: "user", Text: "used up"}},
+		})
+		if pe == nil || pe.Kind != protocol.FailureRateLimit || pe.Retryable || !strings.Contains(pe.Message, "2026-12-12 23:43 UTC") {
+			t.Fatalf("expected a rate_limit not tried again, with its reset time, got %+v", pe)
+		}
+		mu.Lock()
+		calls := planErrorCalls
+		mu.Unlock()
+		if calls != 1 {
+			t.Fatalf("expected one call, got %d", calls)
+		}
+	})
 
 	// 8. Archive actor and delete account -> invokes OAuth refresh token revocation!
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/archive", nil, "", nil)
