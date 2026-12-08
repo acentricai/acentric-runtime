@@ -34,6 +34,10 @@ var coreForbiddenStdlib = map[string]string{
 	"os/exec":      "internal/core must not spawn subprocesses directly (use Executor or Machine interfaces)",
 }
 
+// providerRules is the root of the provider module: the properties and rules of every provider,
+// which core reads.
+const providerRules = "internal/provider"
+
 var adapterLayers = map[string]bool{
 	"store":    true,
 	"blob":     true,
@@ -196,6 +200,11 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 		}
 		if internalTarget != "" {
 			targetLayer := internalLayer(internalTarget)
+			// The provider module's root holds only what providers are known to do, as data and
+			// rules, and imports nothing but protocol: core reads it, never an adapter of it.
+			if internalTarget == providerRules {
+				return ""
+			}
 			if targetLayer != "protocol" && targetLayer != "core" {
 				return fmt.Sprintf("internal/core cannot import concrete layer %q; define an interface in internal/core", targetLayer)
 			}
@@ -208,6 +217,9 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 			}
 		}
 	default:
+		if pkgDir == providerRules && internalTarget != "" && internalLayer(internalTarget) != "protocol" {
+			return "internal/provider holds what providers are known to do, and can import only internal/protocol"
+		}
 		if adapterLayers[layer] && internalTarget != "" {
 			targetLayer := internalLayer(internalTarget)
 			if targetLayer != "protocol" && targetLayer != "core" && targetLayer != layer {
