@@ -77,7 +77,7 @@ Configure TLS termination with `deploy/systemd/Caddyfile`.
 - **Health.** What sends the server requests asks `/health`, and what restarts it asks `/health/live`.
 - **Agents' code** runs in `ACENTRIC_CODE_PROCESSES` workerd processes (2 without it, at most 64), each with all of its isolates on one thread.
 
-## 6. Changing the Secret Key (`reseal`) & Backup Restore
+## 6. Backups, Restoring & Changing the Secret Key
 
 - Change the key secrets are sealed with: give the new one as `ACENTRIC_SECRET_KEY` and the old one in `ACENTRIC_SECRET_KEYS_OLD`, and with the server stopped seal everything again with the new one (SQLite or PostgreSQL); after it, the old key seals nothing and may be taken out:
   ```bash
@@ -86,10 +86,14 @@ Configure TLS termination with `deploy/systemd/Caddyfile`.
   acentric-server reseal --storage-backend=postgres --database-url="$ACENTRIC_DATABASE_URL"
   ```
 - A data folder of an earlier version has its key in `master.key` beside the database. This version does not read it there: give it as `ACENTRIC_SECRET_KEY_FILE`, from outside the data.
-- Restore a SQLite + blobs backup archive:
+- **Backups.** A server whose database is SQLite backs itself up every `ACENTRIC_BACKUP_EVERY` (24h without it; `off` for none), keeping `ACENTRIC_BACKUP_KEEP` (3) of each kind in `ACENTRIC_BACKUP_DIR` (`<data>/backups`, on the same disk as the data: give another disk's to survive losing that one), and before a new version changes its database. With `ACENTRIC_BACKUP_URL=s3://bucket/folder` each is copied there as well, reached with AWS's own credentials (or at `AWS_ENDPOINT_URL_S3` for R2, MinIO and the like). `GET /v1/backups` says where they stand, `POST /v1/backups` takes one now, and `PUT /v1/backups/settings` sets them through the API in place of the environment's. With Postgres, back the database up with `pg_dump` and the blobs folder as a folder.
+- Take one beside a running server, check one, and put one back with the server stopped (a file, `-` for stdin/stdout, or `s3://bucket/folder/name.tar`):
   ```bash
-  acentric-server restore --archive=/path/to/backup.tar.gz --target-dir=/var/lib/acentric --force
+  acentric-server backup /somewhere/acentric.tar
+  acentric-server check-backup /somewhere/acentric.tar
+  acentric-server restore /somewhere/acentric.tar   # --without-keys to put back all but what a missing key sealed
   ```
+  What was in the data is moved into `before-restore-<time>` beside it. `acentric-server compact` gives back to the disk what the database no longer uses, with the server stopped.
 
 ## 7. Boat Sandbox Boot Assets
 

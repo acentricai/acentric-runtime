@@ -145,61 +145,122 @@ type AuditEventListResponse struct {
 }
 
 // --- Backups ---
+//
+// The server's own backups: where they go, how often, what became of the last, and those there
+// are, on the server and in the bucket they are copied to. A backup is not read through the API:
+// it has every conversation and every sealed secret in it, and is had by whoever runs the
+// server, from its folder or its bucket.
 
-// BackupLocalConfig configures local filesystem backup archives.
-type BackupLocalConfig struct {
-	Dir string `json:"dir"`
-}
+// BackupKind is why a backup was taken: every so often, before a new version changed the
+// database, or when asked for.
+type BackupKind string
 
-// BackupS3Config configures S3-compatible object storage backups (never returns SecretAccessKey).
-type BackupS3Config struct {
-	Endpoint        string `json:"endpoint,omitempty"`
-	Region          string `json:"region,omitempty"`
-	Bucket          string `json:"bucket"`
-	Prefix          string `json:"prefix,omitempty"`
-	AccessKeyID     string `json:"accessKeyId,omitempty"`
-	HasSecretKey    bool   `json:"hasSecretKey,omitempty"`
-	SecretAccessKey string `json:"secretAccessKey,omitempty"` // write-only on PUT
-}
+const (
+	BackupScheduled     BackupKind = "scheduled"
+	BackupBeforeUpgrade BackupKind = "before-upgrade"
+	BackupManual        BackupKind = "manual"
+)
 
-// BackupSettings is returned by GET/PUT /v1/backups/settings.
-type BackupSettings struct {
-	Destination string             `json:"destination"` // "none" | "local" | "s3"
-	Local       *BackupLocalConfig `json:"local,omitempty"`
-	S3          *BackupS3Config    `json:"s3,omitempty"`
-	Cron        string             `json:"cron,omitempty"`
-	TZ          string             `json:"tz,omitempty"`
-	Retention   int                `json:"retention,omitempty"`
-	UpdatedAt   *int64             `json:"updatedAt"`
-}
+// How often one may be taken, at the most and the least, and how many of each kind kept.
+const (
+	BackupEveryLeastMs int64 = 600_000
+	BackupEveryMostMs  int64 = 365 * 86_400_000
+	BackupKeepLeast          = 1
+	BackupKeepMost           = 1000
+)
 
-// UpdateBackupSettingsRequest is the body of PUT /v1/backups/settings.
-type UpdateBackupSettingsRequest struct {
-	Destination string             `json:"destination"` // "none" | "local" | "s3"
-	Local       *BackupLocalConfig `json:"local,omitempty"`
-	S3          *BackupS3Config    `json:"s3,omitempty"`
-	Cron        string             `json:"cron,omitempty"`
-	TZ          string             `json:"tz,omitempty"`
-	Retention   int                `json:"retention,omitempty"`
-}
-
-// Backup records one completed or failed backup snapshot.
+// Backup is one backup there is.
 type Backup struct {
-	ID          string  `json:"id"`
-	Destination string  `json:"destination"`
-	Location    string  `json:"location"`
-	Status      string  `json:"status"` // "ok" | "failed"
-	SizeBytes   int64   `json:"sizeBytes"`
-	SHA256      string  `json:"sha256,omitempty"`
-	Error       *string `json:"error,omitempty"`
-	StartedAt   int64   `json:"startedAt"`
-	FinishedAt  *int64  `json:"finishedAt"`
+	// Name is its file's name, in the backups' folder.
+	Name string     `json:"name"`
+	Kind BackupKind `json:"kind"`
+	// Version is the version that took it: for one before an upgrade, the version it was
+	// upgraded to.
+	Version   string `json:"version"`
+	CreatedAt int64  `json:"createdAt"`
+	Bytes     int64  `json:"bytes"`
+	// OnServer is whether it is in the folder on the server.
+	OnServer bool `json:"onServer"`
+	// InBucket is whether it is in the bucket backups are copied to.
+	InBucket bool `json:"inBucket"`
 }
 
-// BackupsResponse is returned by GET /v1/backups.
-type BackupsResponse struct {
+// BackupBucketState is the bucket each backup is copied to as well, and what went wrong listing
+// it, when something did.
+type BackupBucketState struct {
+	URL   string  `json:"url"`
+	Error *string `json:"error"`
+}
+
+// LastBackup is what became of the last backup taken since the server started: Name when it
+// was made, Error when it failed.
+type LastBackup struct {
+	OK    bool    `json:"ok"`
+	At    int64   `json:"at"`
+	Name  *string `json:"name,omitempty"`
+	Error *string `json:"error,omitempty"`
+}
+
+// Backups is returned by GET /v1/backups.
+type Backups struct {
+	// Dir is the folder they go in, on the server.
+	Dir string `json:"dir"`
+	// SameDisk is whether that is the disk of what they back up: they are lost with it.
+	SameDisk bool               `json:"sameDisk"`
+	Bucket   *BackupBucketState `json:"bucket"`
+	EveryMs  int64              `json:"everyMs"`
+	Keep     int                `json:"keep"`
+	// Next is when the next is taken.
+	Next *int64      `json:"next"`
+	Last *LastBackup `json:"last"`
+	// Items are those there are, newest first.
 	Items []Backup `json:"items"`
-	Last  *Backup  `json:"last"`
+}
+
+// BackupBucket is the bucket each backup is copied to as well. Never its secret.
+type BackupBucket struct {
+	URL string `json:"url"`
+	// Endpoint is where a store that is not S3 is reached. Null for S3.
+	Endpoint *string `json:"endpoint"`
+	Region   *string `json:"region"`
+	// AccessKeyID is the access key it is reached with. Null for the environment's own
+	// credentials.
+	AccessKeyID *string `json:"accessKeyId"`
+}
+
+// BackupSettings is returned by GET and PUT /v1/backups/settings.
+type BackupSettings struct {
+	// Source is where they come from: "environment", its ACENTRIC_BACKUP_*, until they are set
+	// through the API, and "api" from then on.
+	Source  string `json:"source"`
+	Enabled bool   `json:"enabled"`
+	EveryMs int64  `json:"everyMs"`
+	Keep    int    `json:"keep"`
+	// Dir is the folder they go in, on the server: set in the environment only.
+	Dir    string        `json:"dir"`
+	Bucket *BackupBucket `json:"bucket"`
+	// ChangedAt is when they were set through the API. Null for the environment's.
+	ChangedAt *int64 `json:"changedAt"`
+}
+
+// SetBackupBucket is the bucket asked for in PUT /v1/backups/settings.
+type SetBackupBucket struct {
+	// URL is the bucket and the folder in it: s3://bucket/folder.
+	URL         string  `json:"url"`
+	Endpoint    *string `json:"endpoint,omitempty"`
+	Region      *string `json:"region,omitempty"`
+	AccessKeyID string  `json:"accessKeyId"`
+	// SecretAccessKey is absent to keep the one set before, for the same access key.
+	SecretAccessKey *string `json:"secretAccessKey,omitempty"`
+}
+
+// SetBackupSettingsRequest is the body of PUT /v1/backups/settings.
+type SetBackupSettingsRequest struct {
+	Enabled bool  `json:"enabled"`
+	EveryMs int64 `json:"everyMs"`
+	Keep    int   `json:"keep"`
+	// Bucket is checked first, by writing to it: null for none.
+	Bucket *SetBackupBucket `json:"bucket"`
 }
 
 // --- Self-Updates ---

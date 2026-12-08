@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
@@ -52,9 +53,10 @@ func main() {
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "restore":
-			runRestoreSubcommand(logger, s, os.Args[2:])
-			return
+		case "backup", "check-backup", "restore":
+			os.Exit(runBackupCommand(s, os.Args[1], os.Args[2:]))
+		case "compact":
+			os.Exit(runCompact(s))
 		case "reseal":
 			runResealSubcommand(logger, s, os.Args[2:])
 			return
@@ -64,32 +66,6 @@ func main() {
 		}
 	}
 	runServe(logger, s, os.Args[1:])
-}
-
-func runRestoreSubcommand(logger *slog.Logger, s settings, args []string) {
-	fs := flag.NewFlagSet("restore", flag.ExitOnError)
-	archive := fs.String("archive", "", "Path to backup .tar.gz archive")
-	dataDir := fs.String("data-dir", s.Data, "Target data directory to restore into")
-	shaHex := fs.String("sha256", "", "Optional expected SHA-256 hex digest of archive")
-	force := fs.Bool("force", false, "Allow restoring into a non-empty target directory")
-	_ = fs.Parse(args)
-
-	res, err := ops.RestoreArchive(*archive, *dataDir, ops.RestoreOptions{
-		ExpectedSHA256: *shaHex,
-		Force:          *force,
-	})
-	if err != nil {
-		logger.Error("restore failed", "error", err)
-		os.Exit(1)
-	}
-	logger.Info("backup restored",
-		"backup_id", res.BackupID,
-		"version", res.Version,
-		"db_bytes", res.DBBytes,
-		"blobs", res.BlobCount,
-		"sha256", res.SHA256,
-		"data_dir", *dataDir,
-	)
 }
 
 // runResealSubcommand seals every sealed value again with ACENTRIC_SECRET_KEY, with no server
@@ -199,6 +175,9 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		os.Exit(1)
 	}
 
+	if abs, err := filepath.Abs(*dataDir); err == nil {
+		*dataDir = abs
+	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		logger.Error("create data directory", "error", err)
 		os.Exit(1)
@@ -233,10 +212,42 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		logger.Warn("ACENTRIC_SECRET_KEY is not set: agents can be given no secrets")
 	}
 
-	var (
-		store       core.Store
-		snapshooter ops.DBSnapshooter
-	)
+	// A database this version changes is backed up first, as the backups are set; and meanwhile
+	// its port says the server is upgrading, until the server itself takes it ([SRV-039]).
+	var holding *backups.Holding
+	if !s.BackupDirGiven {
+		s.BackupDir = filepath.Join(*dataDir, "backups")
+	}
+	backupBase := backups.Options{
+		Data:    *dataDir,
+		Dir:     s.BackupDir,
+		Version: protocol.Version,
+		Keys:    keysOf(s),
+		Log:     logger,
+	}
+	if backend == core.StorageSQLite {
+		upgrading, err := backups.Upgrading(*dataDir)
+		if err != nil {
+			logger.Error("The server was not started: its database could not be read: " + err.Error())
+			os.Exit(1)
+		}
+		if upgrading {
+			logger.Info(fmt.Sprintf("upgrading the database to %s: the server answers once it has", protocol.Version))
+			if !strings.HasSuffix(*addr, ":0") {
+				if holding, err = backups.HoldPort(*addr, protocol.Version); err != nil {
+					logger.Error("The server was not started: " + err.Error())
+					os.Exit(1)
+				}
+			}
+		}
+		if _, err := backups.BeforeUpgrade(context.Background(), backups.BeforeUpgradeOptions{Base: backupBase, Env: s.Backups, Sealer: sealer}); err != nil {
+			holding.Close()
+			logger.Error("The server was not started: " + err.Error())
+			os.Exit(1)
+		}
+	}
+
+	var store core.Store
 	if backend == core.StoragePostgres {
 		pgStore, err := postgres.Open(context.Background(), *databaseURL)
 		if err != nil {
@@ -245,7 +256,6 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 		defer pgStore.Close()
 		store = pgStore
-		snapshooter = pgStore
 	} else {
 		sqStore, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
 		if err != nil {
@@ -254,7 +264,6 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 		defer sqStore.Close()
 		store = sqStore
-		snapshooter = sqStore
 	}
 
 	authSvc, setupToken, err := core.NewAuthService(store, "", nil)
@@ -352,7 +361,6 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}
 	opsSvc := core.NewOpsService(
 		store, sealer, machineHub,
-		ops.NewBackupExecutor(snapshooter, filepath.Join(*dataDir, "blobs")),
 		releaseFeed(*releaseFeedURL, s.UpdateCheck),
 		binProv,
 		nil,
@@ -369,6 +377,31 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
 	})
 	told := ops.NewObserving(logger, metricsReg)
+
+	// The server's own backups, of its SQLite database and its blobs: a server whose database is
+	// in Postgres takes none, as Postgres's own tools back that up.
+	var backupControl *backups.Control
+	if backend == core.StorageSQLite {
+		base := backupBase
+		base.Audit = func(ctx context.Context, by protocol.Principal, action, name string, detail map[string]any) {
+			opsSvc.RecordAudit(ctx, by, action, "backup", name, "", detail)
+		}
+		base.Failed = metricsReg.BackupFailed
+		backupControl = backups.NewControl(backups.ControlOptions{
+			Store:  store,
+			Sealer: sealer,
+			Env:    s.Backups,
+			Base:   base,
+			Configured: func(ctx context.Context, by protocol.Principal, detail map[string]any) {
+				opsSvc.RecordAudit(ctx, by, "backup.configured", "backup_settings", "default", "", detail)
+			},
+		})
+		if err := backupControl.Load(context.Background()); err != nil {
+			holding.Close()
+			logger.Error("The server was not started: its backup settings could not be read: " + err.Error())
+			os.Exit(1)
+		}
+	}
 	opsSvc.SetModelUsageHook(told.ModelCalled)
 	actorSvc.SetObserver(told.Observer())
 
@@ -427,6 +460,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		Machines:      machineSvc,
 		MachineWS:     machineHub,
 		Ops:           opsSvc,
+		Backups:       backupsDep(backupControl),
 		Answered: func(a server.Answered) {
 			told.Answered(a.Method, a.Route, a.Status, a.Duration, a.RequestID, a.By)
 		},
@@ -498,7 +532,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 
 	go func() {
 		secTicker := time.NewTicker(time.Second)
-		backupTicker := time.NewTicker(30 * time.Second)
+		backupTicker := time.NewTicker(10 * time.Second)
 		retentionTicker := time.NewTicker(time.Hour)
 		defer secTicker.Stop()
 		defer backupTicker.Stop()
@@ -511,9 +545,8 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 				_ = harnessSvc.TickSchedules(ctx)
 				_ = machineSvc.SweepIdleSandboxes(ctx)
 			case <-backupTicker.C:
-				if _, err := opsSvc.TickScheduledBackups(ctx); err != nil && ctx.Err() == nil {
-					metricsReg.BackupFailed()
-					logger.Error("a backup failed", "error", err)
+				if backupControl != nil {
+					backupControl.Tick(ctx)
 				}
 			case <-retentionTicker.C:
 				res, err := opsSvc.SweepRetention(ctx, retentionPolicy)
@@ -544,12 +577,24 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 			_ = metricsSrv.Shutdown(shutdownCtx)
 		}
 		_ = harnessSvc.Close(shutdownCtx)
+		if backupControl != nil {
+			backupControl.Close()
+		}
 		machineSvc.Close()
 		registry.Close()
 	}()
 
+	if backupControl != nil {
+		backupControl.Start(ctx)
+	}
+	// The port is the server's own from here: the one held while it upgraded is handed over.
+	var serve func() error = srv.ListenAndServe
+	if holding != nil {
+		ln := holding.Listener()
+		serve = func() error { return srv.Serve(ln) }
+	}
 	logger.Info(fmt.Sprintf("acentric-server %s listening on http://%s", protocol.Version, *addr), "channel", protocol.Channel, "data", *dataDir)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
@@ -621,4 +666,12 @@ func resolveStorageBackend(explicit, databaseURL string) core.StorageBackend {
 		return core.StoragePostgres
 	}
 	return core.StorageSQLite
+}
+
+// backupsDep is the server's backups, for the API: nil, and no typed nil, when it takes none.
+func backupsDep(c *backups.Control) server.Backups {
+	if c == nil {
+		return nil
+	}
+	return c
 }

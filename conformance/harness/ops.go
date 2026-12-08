@@ -2,14 +2,12 @@ package harness
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
@@ -81,19 +79,4 @@ func (r *Runtime) SetReleases(releases []protocol.ReleaseInfo) {
 // ReleaseFeedFetchCount returns how many times the release feed has been fetched.
 func (r *Runtime) ReleaseFeedFetchCount() int {
 	return r.releaseFeed.FetchCount()
-}
-
-// EnableFakeS3Backups installs deterministic S3 verify/upload hooks to verify S3 secret sealing & verification.
-func (r *Runtime) EnableFakeS3Backups(expectedSecret string) {
-	r.backupExec.SetS3Hooks(
-		func(_ context.Context, dest core.BackupDestConfig) error {
-			if dest.S3SecretKey.Expose() != expectedSecret {
-				return errors.New("invalid s3 credentials")
-			}
-			return nil
-		},
-		func(_ context.Context, dest core.BackupDestConfig, key string, _ []byte, _ string) (string, error) {
-			return "s3://" + dest.S3Bucket + "/" + key, nil
-		},
-	)
 }

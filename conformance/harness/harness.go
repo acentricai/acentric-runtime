@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/core"
@@ -154,7 +155,7 @@ type Runtime struct {
 	machineHub   *machine.Hub
 	fakeSandbox  *sandbox.FakeProvider
 	opsSvc       *core.OpsService
-	backupExec   *ops.LocalBackupExecutor
+	backups      *backups.Control
 	releaseFeed  *ops.StaticReleaseFeed
 	binaryProv   *ops.MemoryBinaryProvider
 	searchClient *fakeSearchClient
@@ -232,6 +233,21 @@ type RuntimeOptions struct {
 	UpdaterDir         string
 	// KeepAlive is how often a stream of events with nothing to say says it is there.
 	KeepAlive time.Duration
+	// Backups is the runtime's own backups, of the folder DBPath is in: with them, DBPath and
+	// BlobDir are the database and blobs of that folder, as a server's are.
+	Backups *BackupOptions
+}
+
+// BackupOptions is how a runtime backs itself up, as ACENTRIC_BACKUP_* says for a server.
+type BackupOptions struct {
+	// Dir is the folder they go in: <data>/backups without it.
+	Dir string
+	// Off is ACENTRIC_BACKUP_EVERY=off.
+	Off bool
+	// EveryMs is how often: a day without it.
+	EveryMs int64
+	// Keep is how many of each kind: 3 without it.
+	Keep int
 }
 
 // Start creates and starts a fresh isolated Runtime and registers automatic cleanup on t.
@@ -244,10 +260,7 @@ func Start(t *testing.T) *Runtime {
 func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	t.Helper()
 
-	var (
-		store       core.Store
-		snapshooter ops.DBSnapshooter
-	)
+	var store core.Store
 	// ACENTRIC_TEST_STORE=postgres runs each runtime that keeps nothing across restarts on a
 	// Postgres database of its own, so that the suite checks both stores.
 	if opts.PostgresDSN == "" && opts.DBPath == "" && os.Getenv("ACENTRIC_TEST_STORE") == "postgres" {
@@ -266,7 +279,6 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			t.Fatalf("open postgres: %v", err)
 		}
 		store = pgStore
-		snapshooter = pgStore
 		t.Cleanup(func() { _ = pgStore.Close() })
 	} else {
 		dbPath := opts.DBPath
@@ -278,7 +290,6 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			t.Fatalf("open sqlite (%s): %v", dbPath, err)
 		}
 		store = sqStore
-		snapshooter = sqStore
 		t.Cleanup(func() { _ = sqStore.Close() })
 	}
 
@@ -392,13 +403,12 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
-	backupExec := ops.NewBackupExecutor(snapshooter, opts.BlobDir)
 	releaseFeed := ops.NewStaticReleaseFeed(
 		protocol.ReleaseInfo{Version: "0.2.0-nightly", Channel: protocol.Channel, Notes: "Bug fixes & faster daemon upgrades", PublishedAt: rt.Now().UnixMilli()},
 		protocol.ReleaseInfo{Version: "0.3.0-nightly", Channel: protocol.Channel, Notes: "Next release", PublishedAt: rt.Now().UnixMilli()},
 	)
 	binaryProv := ops.NewMemoryBinaryProvider()
-	opsSvc := core.NewOpsService(store, sealer, machineHub, backupExec, releaseFeed, binaryProv, rt.Now)
+	opsSvc := core.NewOpsService(store, sealer, machineHub, releaseFeed, binaryProv, rt.Now)
 	opsSvc.SetActorDeleter(func(ctx context.Context, actorID string) error {
 		return actorSvc.DeleteActor(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, actorID, true)
 	})
@@ -409,7 +419,8 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
 	})
 	rt.log = &lockedBuffer{}
-	told := ops.NewObserving(slog.New(slog.NewTextHandler(rt.log, &slog.HandlerOptions{Level: slog.LevelDebug})), metricsReg)
+	logger := slog.New(slog.NewTextHandler(rt.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	told := ops.NewObserving(logger, metricsReg)
 	opsSvc.SetModelUsageHook(told.ModelCalled)
 	actorSvc.SetObserver(told.Observer())
 	authSvc.SetAudit(opsSvc)
@@ -427,7 +438,9 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	rt.machineHub = machineHub
 	rt.fakeSandbox = fakeSandbox
 	rt.opsSvc = opsSvc
-	rt.backupExec = backupExec
+	if opts.Backups != nil {
+		rt.backups = startBackups(t, rt, opts, store, sealer, masterKey, opsSvc, metricsReg, logger)
+	}
 	rt.releaseFeed = releaseFeed
 	rt.binaryProv = binaryProv
 
@@ -442,6 +455,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		Machines:      machineSvc,
 		MachineWS:     machineHub,
 		Ops:           opsSvc,
+		Backups:       rt.backupsDep(),
 		Answered: func(a server.Answered) {
 			told.Answered(a.Method, a.Route, a.Status, a.Duration, a.RequestID, a.By)
 		},

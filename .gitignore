@@ -4,6 +4,9 @@
 *.exe
 *.out
 *.test
+# What `go build ./cmd/...` leaves at the top
+/acentric-server
+/acentric-machine
 
 # Coverage & profiling
 *.cover

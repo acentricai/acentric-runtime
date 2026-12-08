@@ -1,203 +1,22 @@
 package conformance_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/conformance/harness"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
-
-func TestS3SigV4BackupsCronRetentionAndRestore(t *testing.T) {
-	harness.Spec(t, "SRV-025")
-
-	// 1. Loopback S3-compatible server validating AWS4-HMAC-SHA256 headers and content SHA-256!
-	var (
-		mu      sync.Mutex
-		objects = make(map[string][]byte)
-		putKeys []string
-		delKeys []string
-	)
-	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential=AKIA_TEST/") || !strings.Contains(auth, "/us-east-1/s3/aws4_request") || !strings.Contains(auth, "Signature=") {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte("missing or invalid SigV4 header"))
-			return
-		}
-		if r.Header.Get("x-amz-date") == "" || r.Header.Get("x-amz-content-sha256") == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		sum := sha256.Sum256(body)
-		if hex.EncodeToString(sum[:]) != r.Header.Get("x-amz-content-sha256") {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte("x-amz-content-sha256 mismatch"))
-			return
-		}
-		key := strings.TrimPrefix(r.URL.Path, "/my-backups/")
-		mu.Lock()
-		defer mu.Unlock()
-		switch r.Method {
-		case http.MethodPut:
-			objects[key] = body
-			putKeys = append(putKeys, key)
-			w.WriteHeader(http.StatusOK)
-		case http.MethodDelete:
-			delete(objects, key)
-			delKeys = append(delKeys, key)
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	}))
-	defer s3Srv.Close()
-
-	rt := harness.Start(t)
-	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
-
-	// Configure S3 destination with cron + retention=2 -> performs real SigV4 probe PUT + DELETE!
-	var bSettings protocol.BackupSettings
-	resp := rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/backups/settings", protocol.UpdateBackupSettingsRequest{
-		Destination: "s3",
-		S3: &protocol.BackupS3Config{
-			Endpoint:        s3Srv.URL,
-			Region:          "us-east-1",
-			Bucket:          "my-backups",
-			Prefix:          "prod",
-			AccessKeyID:     "AKIA_TEST",
-			SecretAccessKey: "super-secret-s3-key",
-		},
-		Cron:      "0 * * * *",
-		TZ:        "UTC",
-		Retention: 2,
-	}, "", &bSettings)
-	if resp.StatusCode != http.StatusOK || bSettings.Destination != "s3" || bSettings.Retention != 2 {
-		t.Fatalf("PUT /v1/backups/settings s3 failed: %d %+v", resp.StatusCode, bSettings)
-	}
-
-	// Trigger 2 manual S3 backups (clock advances 1m between them so ordering is clear).
-	var b1, b2 protocol.Backup
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/backups", nil, "", &b1)
-	rt.Advance(time.Minute)
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/backups", nil, "", &b2)
-	if !strings.HasPrefix(b1.Location, "s3://my-backups/prod/") || b1.SHA256 == "" {
-		t.Fatalf("unexpected S3 backup 1: %+v", b1)
-	}
-
-	// Not due yet at +10m; becomes due after crossing the next hour boundary!
-	rt.Advance(10 * time.Minute)
-	if rt.TickScheduledBackups(t) {
-		t.Fatalf("expected backup cron not due yet")
-	}
-	rt.Advance(65 * time.Minute)
-	if !rt.TickScheduledBackups(t) {
-		t.Fatalf("expected scheduled backup to trigger after cron hour boundary")
-	}
-
-	// Retention=2 must have pruned b1 from S3 while keeping b2 and b3!
-	mu.Lock()
-	remaining := len(objects)
-	_, b1StillThere := objects["prod/"+b1.ID+".tar.gz"]
-	mu.Unlock()
-	if remaining != 2 || b1StillThere {
-		t.Fatalf("expected retention=2 to prune oldest S3 backup %s (remaining=%d b1Present=%v)", b1.ID, remaining, b1StillThere)
-	}
-
-	// 2. Real local backup + archive restore round-trip (DB + blobs + traversal/SHA/non-empty guards).
-	srcDir := t.TempDir()
-	srcDB := filepath.Join(srcDir, "acentric.db")
-	srcBlobs := filepath.Join(srcDir, "blobs")
-	localBackupDir := filepath.Join(t.TempDir(), "archives")
-
-	rtSrc := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: srcDB, BlobDir: srcBlobs})
-	rtSrc.SetupOwner(t, "restore@example.com", "strong-password-1")
-	rtSrc.DoJSON(t, rtSrc.Client, http.MethodPost, "/v1/accounts", protocol.CreateAccountRequest{
-		Provider: "fake", Name: "fake-acc", APIKey: "valid-key",
-	}, "", nil)
-	def := protocol.AgentDefinition{
-		Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
-		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Backup test agent."},
-	}
-	rtSrc.RegisterScriptedBundle("// bkp-v1", def, nil, nil, nil)
-	rtSrc.DoJSON(t, rtSrc.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "bkp-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// bkp-v1",
-	}, "", nil)
-	var createdActor protocol.CreateActorResponse
-	rtSrc.DoJSON(t, rtSrc.Client, http.MethodPost, "/v1/agents/bkp-agent/actors", protocol.CreateActorRequest{
-		Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},
-	}, "", &createdActor)
-	digest := rtSrc.PutActorBlob(t, createdActor.Actor.ID, "text/plain", []byte("precious-blob-data"))
-
-	rtSrc.DoJSON(t, rtSrc.Client, http.MethodPut, "/v1/backups/settings", protocol.UpdateBackupSettingsRequest{
-		Destination: "local",
-		Local:       &protocol.BackupLocalConfig{Dir: localBackupDir},
-	}, "", nil)
-	var localBkp protocol.Backup
-	resp = rtSrc.DoJSON(t, rtSrc.Client, http.MethodPost, "/v1/backups", nil, "", &localBkp)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("local backup failed: %d", resp.StatusCode)
-	}
-
-	// Guard 1: mismatched SHA-256 rejected.
-	restoreDir := filepath.Join(t.TempDir(), "restored")
-	if _, err := harness.RestoreArchive(localBkp.Location, restoreDir, strings.Repeat("0", 64), false); err == nil {
-		t.Fatalf("expected SHA-256 mismatch to fail restore")
-	}
-
-	// Guard 2: path-traversal tar archive rejected.
-	evilTar := filepath.Join(t.TempDir(), "evil.tar.gz")
-	writeMaliciousTar(t, evilTar)
-	if _, err := harness.RestoreArchive(evilTar, filepath.Join(t.TempDir(), "evil-out"), "", false); err == nil {
-		t.Fatalf("expected path-traversal tar archive to be rejected")
-	}
-
-	// Valid restore into fresh directory succeeds!
-	res, err := harness.RestoreArchive(localBkp.Location, restoreDir, localBkp.SHA256, false)
-	if err != nil {
-		t.Fatalf("RestoreArchive failed: %v", err)
-	}
-	if res.BackupID != localBkp.ID || res.DBBytes == 0 || res.BlobCount < 1 {
-		t.Fatalf("unexpected RestoreResult: %+v", res)
-	}
-
-	// Guard 3: non-empty target directory rejected when force=false!
-	if _, err := harness.RestoreArchive(localBkp.Location, restoreDir, localBkp.SHA256, false); err == nil {
-		t.Fatalf("expected non-empty restore dir to be rejected without force")
-	}
-
-	// Boot a fresh Runtime on the restored DB & blobs -> actor and blob survive intact!
-	rtRestored := harness.StartWithOptions(t, harness.RuntimeOptions{
-		DBPath:  filepath.Join(restoreDir, "acentric.db"),
-		BlobDir: filepath.Join(restoreDir, "blobs"),
-	})
-	resp = rtRestored.DoJSON(t, rtRestored.Client, http.MethodPost, "/v1/sign-in", protocol.SignInRequest{
-		Email: "restore@example.com", Password: "strong-password-1",
-	}, "", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sign-in on restored DB failed: %d", resp.StatusCode)
-	}
-	resp, blobBytes := rtRestored.GetRaw(t, rtRestored.Client, "/v1/actors/"+createdActor.Actor.ID+"/blobs/"+digest, "")
-	if resp.StatusCode != http.StatusOK || string(blobBytes) != "precious-blob-data" {
-		t.Fatalf("expected restored blob content, got %d %q", resp.StatusCode, string(blobBytes))
-	}
-}
 
 func TestDataRetentionSweeper(t *testing.T) {
 	harness.Spec(t, "SRV-026")
@@ -530,19 +349,19 @@ func TestServerCLISubcommandsAndDeployManifests(t *testing.T) {
 	rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/settings/search", protocol.UpdateSearchSettingsRequest{
 		Provider: "tavily", APIKey: "tavily-cli-key",
 	}, "", nil)
-	bkpDir := filepath.Join(t.TempDir(), "bkps")
-	rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/backups/settings", protocol.UpdateBackupSettingsRequest{
-		Destination: "local",
-		Local:       &protocol.BackupLocalConfig{Dir: bkpDir},
-	}, "", nil)
-	var bkp protocol.Backup
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/backups", nil, "", &bkp)
-
-	// Run `acentric-server restore` into a brand-new directory!
-	restoredDir := filepath.Join(t.TempDir(), "cli-restored")
-	cmd := exec.Command(serverBin, "restore", "--archive", bkp.Location, "--data-dir", restoredDir, "--sha256", bkp.SHA256)
+	// [SRV-030] `acentric-server backup` beside the server running on the data, and `restore`
+	// into a folder of its own.
+	archive := filepath.Join(t.TempDir(), "cli.tar")
+	cmd := exec.Command(serverBin, "backup", archive)
+	cmd.Env = append(os.Environ(), "ACENTRIC_DATA="+srcDir, "ACENTRIC_SECRET_KEY="+hex.EncodeToString(key1))
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("acentric-server restore failed: %v\n%s", err, string(out))
+		t.Fatalf("acentric-server backup failed: %v\n%s", err, out)
+	}
+	restoredDir := filepath.Join(t.TempDir(), "cli-restored")
+	cmd = exec.Command(serverBin, "restore", archive)
+	cmd.Env = append(os.Environ(), "ACENTRIC_DATA="+restoredDir, "ACENTRIC_SECRET_KEY="+hex.EncodeToString(key1))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("acentric-server restore failed: %v\n%s", err, out)
 	}
 
 	// [SRV-027] `acentric-server reseal` seals everything again with ACENTRIC_SECRET_KEY, opening
@@ -564,20 +383,5 @@ func TestServerCLISubcommandsAndDeployManifests(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(restoredDir, "master.key")); err == nil {
 		t.Fatalf("reseal wrote a key beside the database")
-	}
-}
-
-func writeMaliciousTar(t *testing.T, dst string) {
-	t.Helper()
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gw)
-	data := []byte("pwned")
-	_ = tw.WriteHeader(&tar.Header{Name: "../escape.txt", Mode: 0o600, Size: int64(len(data))})
-	_, _ = tw.Write(data)
-	_ = tw.Close()
-	_ = gw.Close()
-	if err := os.WriteFile(dst, buf.Bytes(), 0o600); err != nil {
-		t.Fatalf("write evil tar: %v", err)
 	}
 }

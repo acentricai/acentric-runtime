@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strings"
 
@@ -65,7 +66,10 @@ func (s *Store) SnapshotTo(ctx context.Context, dstPath string) error {
 	return err
 }
 
-func migrate(db *sql.DB) error {
+func migrate(db *sql.DB) error { return migrateUpTo(db, -1) }
+
+// migrateUpTo applies the first n migrations, or all of them for n < 0.
+func migrateUpTo(db *sql.DB, n int) error {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000))`); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
@@ -81,6 +85,9 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	sort.Strings(names)
+	if n >= 0 && n < len(names) {
+		names = names[:n]
+	}
 
 	for _, name := range names {
 		var exists int
@@ -112,4 +119,62 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// Schema is how many migrations this version's database has had: what a database of this
+// version is at.
+func Schema() int {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			n++
+		}
+	}
+	return n
+}
+
+// SchemaOf is how many migrations the database at path has had, read without changing it, and
+// false when there is no database there.
+func SchemaOf(path string) (int, bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, false, nil
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return 0, false, err
+	}
+	defer db.Close()
+	return SchemaIn(db)
+}
+
+// SchemaIn is how many migrations the database db has had, and false when it has none.
+func SchemaIn(db *sql.DB) (int, bool, error) {
+	var tables int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&tables); err != nil {
+		return 0, false, err
+	}
+	if tables == 0 {
+		return 0, false, nil
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
+		return 0, false, err
+	}
+	return n, true, nil
+}
+
+// MakeOlder makes a database at path of all this version's migrations but the last: as the
+// version before this one left it, for tests of an upgrade.
+func MakeOlder(path string) error {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	return migrateUpTo(db, Schema()-1)
 }

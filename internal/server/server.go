@@ -25,6 +25,8 @@ type Deps struct {
 	Machines  *core.MachineService
 	MachineWS MachineConnector
 	Ops       *core.OpsService
+	// Backups is the server's own backups: nil for one that keeps its database in Postgres.
+	Backups Backups
 	// Answered is told of each request once it is answered: for the log and the metrics.
 	Answered func(Answered)
 	// Report is told of what the server itself failed at, with the request's ID.

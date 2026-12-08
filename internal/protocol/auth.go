@@ -160,6 +160,9 @@ type PrincipalKind string
 const (
 	PrincipalOwner PrincipalKind = "owner"
 	PrincipalKey   PrincipalKind = "key"
+	// PrincipalSystem is the server itself, in the audit log: what it does of its own, such as
+	// a scheduled backup. No request is made as it.
+	PrincipalSystem PrincipalKind = "system"
 )
 
 // Principal describes the authenticated caller returned by GET /v1/me.
