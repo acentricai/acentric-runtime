@@ -85,6 +85,9 @@ func migrateUpTo(db *sql.DB, n int) error {
 		}
 	}
 	sort.Strings(names)
+	if err := newer(db, names); err != nil {
+		return err
+	}
 	if n >= 0 && n < len(names) {
 		names = names[:n]
 	}
@@ -117,6 +120,36 @@ func migrateUpTo(db *sql.DB, n int) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit migration %s: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// newer refuses a database a newer version has changed: one that has had a migration this
+// version does not know, whose tables it would read and write without knowing them.
+func newer(db *sql.DB, known []string) error {
+	rows, err := db.Query(`SELECT name FROM schema_migrations`)
+	if err != nil {
+		return fmt.Errorf("read schema_migrations: %w", err)
+	}
+	defer rows.Close()
+	knows := make(map[string]bool, len(known))
+	for _, name := range known {
+		knows[name] = true
+	}
+	had, unknown := 0, false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		had++
+		unknown = unknown || !knows[name]
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if unknown {
+		return fmt.Errorf("the database is at schema %d, and this server knows %d: it was made by a newer version", had, len(known))
 	}
 	return nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
 
@@ -116,6 +117,34 @@ func MakeOlderDatabase(t *testing.T, path string) {
 	t.Helper()
 	if err := sqlite.MakeOlder(path); err != nil {
 		t.Fatalf("make an older database: %v", err)
+	}
+}
+
+// MakeNewerDatabase makes a SQLite database at path as a newer version leaves it: with every
+// migration of this version's, and one this version does not know.
+func MakeNewerDatabase(t *testing.T, path string) {
+	t.Helper()
+	s, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatalf("make a newer database: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.DB().Exec(`INSERT INTO schema_migrations (name) VALUES ('999_of_a_newer_version.sql')`); err != nil {
+		t.Fatalf("make a newer database: %v", err)
+	}
+}
+
+// MakeNewerPostgres makes the Postgres database at dsn as a newer version leaves it: with every
+// migration of this version's, and one this version does not know.
+func MakeNewerPostgres(t *testing.T, dsn string) {
+	t.Helper()
+	s, err := postgres.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("make a newer database: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.DB().Exec(`INSERT INTO schema_migrations (name, applied_at) VALUES ('999_of_a_newer_version.sql', 0)`); err != nil {
+		t.Fatalf("make a newer database: %v", err)
 	}
 }
 

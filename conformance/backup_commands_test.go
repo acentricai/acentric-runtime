@@ -289,3 +289,40 @@ func TestUpgradeBacksUpFirstAndHoldsThePort(t *testing.T) {
 		t.Fatalf("backed up with backups off: %v\n%s", err, q.printed())
 	}
 }
+
+// A server is not started on a database a newer version changed, nor does it change it.
+func TestServerRefusesADatabaseOfANewerVersion(t *testing.T) {
+	harness.Spec(t, "SRV-040")
+	workerd := fakeWorkerd(t)
+	serve := func(data string, env ...string) string {
+		addr := freeAddr(t)
+		return runServerAt(t, "http://"+addr, data, append([]string{"ACENTRIC_WORKERD_BIN=" + workerd}, env...),
+			"serve", "--addr="+addr, "--data-dir="+data).ended(t, 20*time.Second)
+	}
+
+	data := t.TempDir()
+	harness.MakeNewerDatabase(t, filepath.Join(data, "acentric.db"))
+	said := serve(data)
+	if !strings.Contains(said, "it was made by a newer version") || !strings.Contains(said, "the database is at schema ") {
+		t.Fatalf("a server on a newer SQLite database:\n%s", said)
+	}
+	// It took no backup before an upgrade: it is not one.
+	if left, _ := filepath.Glob(filepath.Join(data, "backups", "*")); len(left) > 0 {
+		t.Fatalf("a backup was taken of a newer database: %v", left)
+	}
+	// And it is refused again, as it was left.
+	if again := serve(data); !strings.Contains(again, "it was made by a newer version") {
+		t.Fatalf("a newer SQLite database the second time:\n%s", again)
+	}
+
+	dsn, ok := harness.StartEphemeralPostgres(t)
+	if !ok {
+		t.Log("no Postgres here: the SQLite database alone was checked")
+		return
+	}
+	harness.MakeNewerPostgres(t, dsn)
+	said = serve(t.TempDir(), "ACENTRIC_STORAGE_BACKEND=postgres", "ACENTRIC_DATABASE_URL="+dsn)
+	if !strings.Contains(said, "it was made by a newer version") {
+		t.Fatalf("a server on a newer Postgres database:\n%s", said)
+	}
+}
