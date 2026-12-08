@@ -14,10 +14,10 @@ rules.
 | `claude-opus-5-5`          | yes  | instructions, tools, webSearch, account*  | stale          | Opus 5.5, Sonnet 5.5, Haiku 5.5 |
 | `claude-sonnet-5-5`        | yes  | instructions, tools, webSearch, account   | stale          | Sonnet 5.5, Haiku 5.5         |
 | `claude-haiku-5-5`         | yes  | instructions, tools, webSearch, account   | stale          | Haiku 5.5                     |
-| `gpt-6.2-astra`            | yes  | instructions, tools, webSearch, account   | dropped        | (to check)                    |
-| `gpt-6.2-sol`              | yes  | instructions, tools, webSearch, account   | dropped        | (to check)                    |
-| `gpt-6.1-terra`            | yes  | none                                      |                | (to check)                    |
-| `gpt-6-luna`               | yes  | none                                      |                | (to check)                    |
+| `gpt-6.2-astra`            | yes  | instructions, tools, webSearch, account   | dropped        | Astra, Sol, Luna              |
+| `gpt-6.2-sol`              | yes  | instructions, tools, webSearch, account   | dropped        | Sol, Luna                     |
+| `gpt-6.1-terra`            | yes  | none                                      |                | Terra, Luna                   |
+| `gpt-6-luna`               | yes  | none                                      |                | Luna                          |
 | Fireworks models           | yes  | none                                      |                | any                           |
 
 The Claude plan's models are Anthropic's and declare the same, but Claude Code keeps that

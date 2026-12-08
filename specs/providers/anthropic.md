@@ -77,14 +77,24 @@ A refusal is an answer, not a failure. It costs nothing unless its category is `
   dropped, on a model or account switch. We never read it.
 - **Tool results go one per message.** Each tool result is its own user message. The docs say a
   round's results go together in one.
-- **`thinking_tokens` is not in the docs.** We read
-  `usage.output_tokens_details.thinking_tokens`. The output count already includes thinking.
 - **Account states are invalid requests.** A Fable 5.2 call from an organisation without data
   retention, and a beta the organisation does not have, both come back as 400s. We treat them as
   invalid requests.
 
-## To check with a real call
+## Checked with real calls
 
-- Whether Opus 5.5's reasoning is bound to its account.
-- Whether consecutive user messages are joined, or refused.
-- The size of `thinking_tokens`, if it exists.
+On 2026-12-09:
+
+- Fable 5.2 refuses with a 400 after a change of system prompt or tools, every time.
+- Opus, Sonnet and Haiku 5.5 take the same call without a failure. With the binding beta, the
+  answer says `thinking_mismatch_allowed`: the stale thinking was read.
+- `drop_block` drops it on all four, and says `thinking_dropped`.
+- After a switch, Fable 5.2 reads all four; Opus 5.5 reads Opus, Sonnet and Haiku; Sonnet 5.5
+  reads Sonnet and Haiku; Haiku 5.5 reads only its own. Fable 5.2's thinking is read by no other.
+- Two user messages in a row are joined into one.
+- `usage.output_tokens_details.thinking_tokens` is sent, and counts what the output's thinking was.
+- A compaction block is `{type, content, signature}`, with the summary as a string. The thinking
+  of a kept turn after it stays good.
+
+Whether Opus 5.5's thinking is bound to its account needs two organisations, which we do not
+have.

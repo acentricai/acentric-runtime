@@ -55,19 +55,25 @@ The engine compacts by asking the model for a written summary.
 - **Answers are stored.** Fireworks keeps a call and its answer for up to 30 days unless the
   call says `store: false`. Zero data retention does not cover it. We never send `store: false`,
   though we never read anything back either.
-- **Usage may be named otherwise.** We read `input_tokens`, `output_tokens` and their details,
-  as OpenAI names them. Fireworks' reference says `prompt_tokens` and `completion_tokens`. If that
-  is what it sends, every call costs nothing.
-- **The window may be smaller.** Model pages say 1,040k, not 1,048,576.
+- **Reasoning is not read.** Fireworks sends it as `content` parts of type `reasoning_text`, with
+  `summary` empty. We read only `summary`, so an answer's reasoning reads as empty.
 - **GLM 5.3 takes no images.** The catalog says so, but the engine downgrades images by what the
   provider takes, not the model. GLM 5.3 is sent images.
-- **Context errors are guessed.** Fireworks documents no message for a call that is too long.
+- **A call too long is not recognised.** Fireworks says "This model's maximum context length is
+  1048576 tokens", which our pattern does not match. So the engine does not compact and try again.
 
-## To check with a real call
+## Checked with real calls
 
-- The names in `usage`.
-- Whether a reasoning item sent back is read by the model.
-- The levels GLM 5.3 and GLM 5.3 Flash take. The docs cover only GLM 5.2: high and max.
-- What a call too long for its model says.
-- Whether `reasoning.effort` takes `low` and `max` on the Responses API. The docs show only
-  `high`.
+On 2026-12-09:
+
+- `usage` has OpenAI's names: `input_tokens`, `input_tokens_details.cached_tokens`,
+  `output_tokens`, `output_tokens_details.reasoning_tokens`.
+- Every model takes `low`, `medium`, `high`, `xhigh` and `max`. Kimi and DeepSeek take `none`;
+  GLM 5.3 and GLM 5.3 Flash refuse it, as models that always think.
+- Reasoning sent back is read into the prompt by all four: the input grows by it. In a tool loop,
+  Kimi K3.1 recalls what only its reasoning held.
+- Tool call IDs look like `call_<hex>` and `chatcmpl-tool-<hex>`.
+- GLM 5.3 refuses an image: 400 "Invalid image or video input". The other three take one.
+- A file is dropped without a word by every model.
+- The window is 1,048,576 tokens.
+- `store: false` is taken.

@@ -56,9 +56,15 @@ As for [OpenAI](openai.md), and:
   and the `codex.rate_limits` event, say how much of the plan is used and when it resets. We
   ignore them.
 
-## To check with a real call
+## Checked with real calls
 
-- Which sign-in flow and backend OpenAI means third-party apps to use.
-- Whether a plan's calls refuse a `configuration_update`. Codex drops it only for models that do
-  not take one.
-- Whether a plan refuses calls that are not streamed.
+On 2026-12-09, with Codex's sign-in, on a plan whose weekly limit was used up:
+
+- Every model answers 429 with `{"type": "usage_limit_reached", "plan_type", "resets_at",
+  "limit_window_minutes", "resets_in_seconds"}`.
+- Every answer carries `x-codex-primary-used-percent`, `x-codex-primary-reset-at` and the like.
+- A call that is not streamed is refused: "Stream must be set to true".
+- Codex's token is refused by `api.openai.com`, for want of the `api.responses.write` scope. Our
+  flow needs its own sign-in.
+
+Nothing else could be called until the limit resets, on 2026-12-12 at 23:43.
