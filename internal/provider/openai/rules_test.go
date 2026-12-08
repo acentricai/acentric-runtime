@@ -1,8 +1,10 @@
 package openai
 
 import (
+	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider"
@@ -38,5 +40,25 @@ func TestRulesAreWhatCallsShowed(t *testing.T) {
 	}
 	if _, ok := r.SummaryOf(protocol.AssistantMessage{Content: []map[string]any{{"type": "compaction", "content": "x"}}}); ok {
 		t.Fatal("OpenAI's compaction is sealed")
+	}
+}
+
+// The catalog's write price is the default retention's multiple of the input price, at every
+// size of call.
+func TestCachePricesAreTheRetentions(t *testing.T) {
+	short, long := Cache.DefaultRetention(), Cache.Retentions[1]
+	if short.Name != "30m" || short.TTL != 30*time.Minute || short.Write != 1.25 || long.Name != "12h" || long.TTL != 12*time.Hour || long.Write != 2.5 {
+		t.Fatalf("OpenAI's cache: %+v", Cache)
+	}
+	for _, m := range CatalogModels() {
+		prices := []protocol.Prices{m.Price.Prices}
+		for _, tier := range m.Price.Above {
+			prices = append(prices, tier.Prices)
+		}
+		for _, p := range prices {
+			if p.CacheWrite == nil || math.Abs(*p.CacheWrite-p.Input*short.Write) > 1e-9 {
+				t.Errorf("%s: input %v, write %v", m.ID, p.Input, p.CacheWrite)
+			}
+		}
 	}
 }

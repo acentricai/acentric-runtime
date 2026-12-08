@@ -16,8 +16,10 @@ func ProviderRules() provider.Rules {
 		CallIDs:     provider.AnyCallID,
 		NeedsSQLite: true,
 		RenewBefore: time.Minute,
-		Models:      openai.ModelRules(false),
-		Other:       openai.OtherModel(false),
+		// OpenAI's, at no cost by the token.
+		Cache:  openai.Cache,
+		Models: openai.ModelRules(false),
+		Other:  openai.OtherModel(false),
 	}
 }
 

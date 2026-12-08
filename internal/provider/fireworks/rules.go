@@ -31,6 +31,9 @@ func ProviderRules() provider.Rules {
 		Format:          apiFormat,
 		CallIDs:         provider.AnyCallID,
 		ChargedPerToken: true,
+		// Fireworks caches on its own, with nothing to ask for: an entry is kept from several
+		// minutes to several hours, as busy as it is, and writing it costs nothing more.
+		Cache: provider.CacheRules{Retentions: []provider.CacheRetention{{Write: 1}}},
 		Models: []provider.ModelRules{
 			model("accounts/fireworks/models/kimi-k3p1-pro", fewer),
 			model("accounts/fireworks/models/deepseek-v4p1-flash-1017", deepseek),

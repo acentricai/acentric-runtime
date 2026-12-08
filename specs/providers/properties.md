@@ -14,6 +14,7 @@ needsSQLite      boolean          It keeps sign-ins or sessions only one SQLite 
 renewBefore?     number           Milliseconds before an access token ends that it is renewed
 signedOutOnAuthFailure  boolean   A call refused as unauthorised means the account's sign-in has ended: it is kept signed out until it is signed in again
 compaction       CompactionRules  How its conversations are made shorter
+cache            CacheRules       How it keeps what a call sent, for a later call that starts the same
 models           ModelRules[]     Its models' rules, by the catalog's IDs
 other            ModelRules       The rules of a model it has that is not in `models`
 ```
@@ -64,3 +65,21 @@ mode               "older" | "all" | "inside" | "summary"  Who compacts, and wha
 summaryReadable    boolean                                 What it compacts to can be read as text, so another provider can be sent it as a summary
 keptAtTurnChange   boolean                                 The part kept after it starts where the model's turn and another's change over
 ```
+
+## Cache
+
+```shape CacheRules
+retentions  CacheRetention[]  How long it can be asked to keep what it caches, the one a call has when it asks for none first
+marked      boolean           A call says where what it caches ends; otherwise the provider decides
+```
+
+```shape CacheRetention
+name?   string   How a call asks for it, such as `1h`; none when it cannot be asked for
+ttl?    number   Milliseconds an entry is kept after it was last written or read; none when the provider says no time
+write   number   What a token written to the cache costs, as a multiple of the model's input price at the call's size
+```
+
+A token read from the cache costs the model's `cacheRead` price, whatever the retention. A
+retention's `write` is what the catalog's `cacheWrite` is for the first, and `cacheWrite1h` for
+Anthropic's `1h`. The engine asks for the first retention of every provider. The others are
+declared for when it asks for one.

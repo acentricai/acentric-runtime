@@ -60,6 +60,28 @@ A compaction call sends `compaction: {type: "summarize"}` with the beta `compact
 sends the same model, instructions, tools and thinking as the actor's calls. Every later call
 that starts with the block names the beta too. Only the newest block is sent.
 
+## Cache
+
+A call marks where what is cached ends with `cache_control`. A read keeps the entry for its
+time again.
+
+| Retention | Asked for as                                | Kept for   | Write |
+| --------- | ------------------------------------------- | ---------- | ----- |
+| `5m`      | `{type: "ephemeral"}`                       | 5 minutes  | 1.25× |
+| `1h`      | `{type: "ephemeral", ttl: "1h"}`            | 1 hour     | 2×    |
+
+| Model               | Input  | Write, 5m | Write, 1h | Read  |
+| ------------------- | ------ | --------- | --------- | ----- |
+| `claude-fable-5-2`  | 8      | 10        | 16        | 0.2   |
+| `claude-opus-5-5`   | 4      | 5         | 8         | 0.2   |
+| `claude-sonnet-5-5` | 2      | 2.5       | 4         | 0.1   |
+| `claude-haiku-5-5`  | 0.1    | 0.125     | 0.2       | 0.01  |
+| Haiku, above 100,000 | 0.5   | 0.625     | 1         | 0.05  |
+
+US dollars a million tokens. The engine marks the instructions and the newest block it can, at
+`5m`. A mark with the longer time has to come before one with the shorter. Usage says how many
+tokens were written at each, in `cache_creation`.
+
 ## Failures
 
 | Anthropic says                                       | The engine's failure | Tried again |

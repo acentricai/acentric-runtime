@@ -1,8 +1,10 @@
 package anthropic
 
 import (
+	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider"
@@ -61,3 +63,26 @@ func TestRulesWithoutDropBlock(t *testing.T) {
 		t.Error("a model not in the catalog may read stale thinking")
 	}
 }
+
+// The catalog's write prices are the declared retentions' multiples of the input price, at
+// every size of call.
+func TestCachePricesAreTheRetentions(t *testing.T) {
+	short, _ := Cache.Retention("5m")
+	long, _ := Cache.Retention("1h")
+	if Cache.DefaultRetention() != short || short.TTL != 5*time.Minute || long.TTL != time.Hour || !Cache.Marked {
+		t.Fatalf("Anthropic's cache: %+v", Cache)
+	}
+	for _, m := range CatalogModels() {
+		prices := []protocol.Prices{m.Price.Prices}
+		for _, tier := range m.Price.Above {
+			prices = append(prices, tier.Prices)
+		}
+		for _, p := range prices {
+			if p.CacheWrite == nil || p.CacheWrite1h == nil || !near(*p.CacheWrite, p.Input*short.Write) || !near(*p.CacheWrite1h, p.Input*long.Write) {
+				t.Errorf("%s: input %v, writes %v and %v", m.ID, p.Input, p.CacheWrite, p.CacheWrite1h)
+			}
+		}
+	}
+}
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
