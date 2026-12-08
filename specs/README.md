@@ -30,4 +30,3 @@ Specs are migrated one vertical slice at a time from design drafts into structur
 | [actors.md](./actors.md) | `ACT` | Agents, deployments, actors, sealed sub-resources, inputs, SSE | Active |
 | [harness.md](./harness.md) | `HAR` | Turn loop, crash recovery, `code` / `bash` compute modes, `schedule`, subagents, compaction | Active |
 | [machines.md](./machines.md) | `MACH` | Machines, Go daemon (`show`, `$ACTOR_DIR`, `tools` CLI), sandboxes, templates | Active |
-| [client-and-cli.md](./client-and-cli.md) | `CLI` | `@acentric/client` TypeScript SDK and `acentric` Go CLI | Active |
