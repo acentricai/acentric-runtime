@@ -14,7 +14,14 @@ import (
 type stepContext struct {
 	rc           resolvedCredential
 	systemPrompt string
+	// tools is what the model may call now. sendTools is the call's own tools: tools, or those
+	// its calls go on being sent with where its model takes a change of tools in its
+	// conversation (toolsInPlace), and allowed then names the only ones it may call, when not
+	// nil.
 	tools        []ToolSpec
+	sendTools    []ToolSpec
+	allowed      []string
+	toolsInPlace ToolsChanger
 	webSearch    bool
 	// model is what the actor's model is declared to do.
 	model provider.ModelRules
@@ -43,11 +50,22 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 		webSearch:    dep.Definition.WebSearch && spec.Capabilities.WebSearch,
 		model:        prov.Rules().Model(actor.Model.ID),
 	}
-	fingerprint := computePromptFingerprint(st.systemPrompt, st.tools, st.webSearch)
 	state, err := h.loadReasoning(ctx, actor.ID)
 	if err != nil {
 		return nil, err
 	}
+	// Where the model takes a change of tools in its conversation, its calls go on being sent
+	// with the tools they were sent with, as long as nothing else they are bound to changed.
+	st.sendTools = st.tools
+	if changer, ok := prov.(ToolsChanger); ok && st.model.Reasoning.ToolsInPlace {
+		st.toolsInPlace = changer
+		var sent []ToolSpec
+		if state.Provider == spec.ID && state.Tools != "" && json.Unmarshal([]byte(state.Tools), &sent) == nil &&
+			computePromptFingerprint(st.systemPrompt, sent, st.webSearch) == state.Fingerprint {
+			st.sendTools = sent
+		}
+	}
+	fingerprint := computePromptFingerprint(st.systemPrompt, st.sendTools, st.webSearch)
 	nextSeq, err := h.nextSeqOf(ctx, actor.ID)
 	if err != nil {
 		return nil, err
@@ -73,6 +91,13 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	// Where its level was changed in its conversation, the call's own stays what it was until
 	// a compaction or a switch of provider ([HAR-033]).
 	st.reasoning.Sent = state.Sent
+	if st.toolsInPlace != nil {
+		sent, err := json.Marshal(st.sendTools)
+		if err != nil {
+			return nil, err
+		}
+		st.reasoning.Tools = string(sent)
+	}
 	if err := h.reproject(ctx, actor, prov, st); err != nil {
 		return nil, err
 	}
@@ -102,6 +127,69 @@ func (h *Harness) reproject(ctx context.Context, actor *ActorRecord, prov ModelP
 		return err
 	}
 	st.view = view
+	if st.toolsInPlace != nil {
+		return h.changeToolsInPlace(ctx, actor, prov, st)
+	}
+	return nil
+}
+
+// changeToolsInPlace gives the model, in its conversation, the tools it may call now that it
+// was not given: the call's own tools and those its conversation added are what it has. Those
+// of them it may no longer call are left out of what the call allows.
+func (h *Harness) changeToolsInPlace(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
+	providerID := prov.Spec().ID
+	given := map[string]string{}
+	give := func(tools []ToolSpec) {
+		for _, t := range tools {
+			def, _ := json.Marshal(t)
+			given[t.Name] = string(def)
+		}
+	}
+	give(st.sendTools)
+	for _, e := range st.view.entries {
+		if e.item.Role != itemNative {
+			continue
+		}
+		var m struct {
+			Provider string     `json:"provider"`
+			Tools    []ToolSpec `json:"tools"`
+		}
+		if json.Unmarshal(e.item.Data, &m) == nil && m.Provider == providerID {
+			give(m.Tools)
+		}
+	}
+	var added []ToolSpec
+	for _, t := range st.tools {
+		if def, _ := json.Marshal(t); given[t.Name] != string(def) {
+			added = append(added, t)
+		}
+	}
+	if len(added) > 0 {
+		data, err := json.Marshal(map[string]any{
+			"provider": providerID,
+			"message":  st.toolsInPlace.ToolsChange(actor.Model.ID, added),
+			"tools":    added,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := h.actors.AppendMessage(ctx, actor.ID, itemNative, data); err != nil {
+			return err
+		}
+		give(added)
+		view, err := h.projectHistory(ctx, actor.ID, prov, st.rc.AccountID, actor.Model.ID, st.reasoning.ReasoningFrom)
+		if err != nil {
+			return err
+		}
+		st.view = view
+	}
+	st.allowed = nil
+	if len(given) != len(st.tools) {
+		st.allowed = make([]string, 0, len(st.tools))
+		for _, t := range st.tools {
+			st.allowed = append(st.allowed, t.Name)
+		}
+	}
 	return nil
 }
 
@@ -235,7 +323,8 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 				SessionID:    actor.ID,
 				SystemPrompt: st.systemPrompt,
 				Messages:     plan.messages,
-				Tools:        st.tools,
+				Tools:        st.sendTools,
+				AllowedTools: st.allowed,
 				WebSearch:    st.webSearch,
 				Compact:      true,
 			}

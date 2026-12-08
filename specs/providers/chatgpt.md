@@ -22,6 +22,7 @@ A call is streamed and `store: false`. It sends no `max_output_tokens`, `metadat
 ### A level does not change in place
 
 A plan's calls do not take a `configuration_update`. A new level is sent with the next call.
+Tools are not changed in place either: each call is sent with the tools offered now.
 
 ### Compaction is asked for with a threshold
 

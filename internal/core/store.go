@@ -238,6 +238,11 @@ type ReasoningRecord struct {
 	// so that what the provider keeps of the conversation stays good. Empty when its calls are
 	// sent with the actor's own level.
 	Sent protocol.Reasoning
+	// Tools is the tools the actor's calls go on being sent with, as JSON, where its model takes
+	// a change of tools in its conversation: tools added since are said in the conversation,
+	// and those taken away left out of what it may call. Empty when its calls are sent with its
+	// own.
+	Tools string
 }
 
 // ServerSettingRecord stores a server-level setting with optional sealed secret payload.

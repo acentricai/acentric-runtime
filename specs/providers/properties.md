@@ -45,6 +45,7 @@ boundTo        string[]                            What it is tied to: after one
 onMismatch?    "refused" | "dropped" | "stale"     What the provider does with reasoning sent after such a change; none when it is bound to nothing
 readableFrom?  string[]                            The models whose reasoning it reads after a switch to it; another's it drops, unbilled
 levelInPlace   boolean                             Its level can be changed by a message in the conversation, keeping the reasoning
+toolsInPlace   boolean                             It can be given tools by a message in the conversation, and have tools taken from what it may call by the call's choice of tools, keeping the reasoning
 ```
 
 A binding is one of `instructions` (the system prompt, as sent), `tools` (the tools offered,

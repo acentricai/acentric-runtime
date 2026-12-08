@@ -48,6 +48,16 @@ that was dropped once is never sent again.
 When an actor moves to another provider, the reasoning of earlier answers is not sent again, even
 after it moves back.
 
+### A change of tools is made in place where the model takes it
+
+On a model with `toolsInPlace`, a call goes on being sent with the tools its calls were sent
+with, so the reasoning bound to them stays good. A tool offered now that the model was not
+given, or was given as it was before, is given by the provider's own message at the end of the
+conversation. A tool no longer offered is left out of what the call lets the model call. This
+lasts until the instructions or web search change, or the actor moves to another provider.
+Then the call is sent with the tools offered now. After a compaction, a tool given in the part
+compacted is given again.
+
 ### A switch of model within a provider changes nothing
 
 The engine sends the same history. A model that cannot read another model's reasoning drops it,

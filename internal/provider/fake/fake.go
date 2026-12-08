@@ -138,6 +138,23 @@ func (p *Provider) SetBindsReasoning(binds bool) {
 	}
 }
 
+// SetToolsInPlace sets whether the provider's models are given tools in their conversation, by
+// a message of its own, keeping their reasoning.
+func (p *Provider) SetToolsInPlace(inPlace bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rules.Other.Reasoning.ToolsInPlace = inPlace
+}
+
+// ToolsChange is the fake's message that gives a model tools: the names of those it gives.
+func (p *Provider) ToolsChange(_ string, tools []core.ToolSpec) map[string]any {
+	names := make([]any, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return map[string]any{"type": "additional_tools", "tools": names}
+}
+
 // SetMaxInput sets the most tokens the provider's models read; zero is their whole window.
 func (p *Provider) SetMaxInput(tokens int) {
 	p.mu.Lock()

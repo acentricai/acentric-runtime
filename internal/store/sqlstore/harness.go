@@ -433,9 +433,9 @@ func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]core.Com
 func (s *Store) GetActorReasoning(ctx context.Context, actorID string) (*core.ReasoningRecord, error) {
 	rec := core.ReasoningRecord{ActorID: actorID}
 	err := s.db.QueryRowContext(ctx,
-		`SELECT provider, account, fingerprint, reasoning_from, reasoning_sent FROM actor_reasoning WHERE actor_id = ?`,
+		`SELECT provider, account, fingerprint, reasoning_from, reasoning_sent, reasoning_tools FROM actor_reasoning WHERE actor_id = ?`,
 		actorID,
-	).Scan(&rec.Provider, &rec.Account, &rec.Fingerprint, &rec.ReasoningFrom, &rec.Sent)
+	).Scan(&rec.Provider, &rec.Account, &rec.Fingerprint, &rec.ReasoningFrom, &rec.Sent, &rec.Tools)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrNotFound
 	}
@@ -449,12 +449,12 @@ func (s *Store) GetActorReasoning(ctx context.Context, actorID string) (*core.Re
 // it is the larger.
 func (s *Store) PutActorReasoning(ctx context.Context, rec core.ReasoningRecord) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO actor_reasoning (actor_id, provider, account, fingerprint, reasoning_from, reasoning_sent) VALUES (?, ?, ?, ?, ?, ?)
+		`INSERT INTO actor_reasoning (actor_id, provider, account, fingerprint, reasoning_from, reasoning_sent, reasoning_tools) VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(actor_id) DO UPDATE SET provider = excluded.provider, account = excluded.account,
-		   fingerprint = excluded.fingerprint, reasoning_sent = excluded.reasoning_sent,
+		   fingerprint = excluded.fingerprint, reasoning_sent = excluded.reasoning_sent, reasoning_tools = excluded.reasoning_tools,
 		   reasoning_from = CASE WHEN excluded.reasoning_from > actor_reasoning.reasoning_from
 		     THEN excluded.reasoning_from ELSE actor_reasoning.reasoning_from END`,
-		rec.ActorID, rec.Provider, rec.Account, rec.Fingerprint, rec.ReasoningFrom, rec.Sent,
+		rec.ActorID, rec.Provider, rec.Account, rec.Fingerprint, rec.ReasoningFrom, rec.Sent, rec.Tools,
 	)
 	return err
 }

@@ -63,6 +63,15 @@ type ReasoningChanger interface {
 	ReasoningChange(model string, level protocol.Reasoning) map[string]any
 }
 
+// ToolsChanger is implemented by a provider whose models can be given tools from a place in a
+// conversation on: ToolsChange is the message of its own that adds them, put at the
+// conversation's end. The request's own tools then stay those its calls were sent with, and
+// GenerateRequest.AllowedTools says which of all of them the model may call, so that what the
+// provider keeps of the conversation stays good.
+type ToolsChanger interface {
+	ToolsChange(model string, tools []ToolSpec) map[string]any
+}
+
 // GenerateRequest carries a normalized model invocation to a ModelProvider.
 type GenerateRequest struct {
 	Credential   protocol.Secret
@@ -74,6 +83,9 @@ type GenerateRequest struct {
 	Tools        []ToolSpec
 	Reasoning    protocol.Reasoning
 	WebSearch    bool
+	// AllowedTools, when not nil, names the only tools the model may call, of Tools and those
+	// added in the conversation: none when it is empty. Web search stays as WebSearch says.
+	AllowedTools []string
 	MaxTokens    int
 	// Compact asks a provider whose Capabilities.Compaction is "older" or "all" to compact the
 	// messages it is sent instead of answering them. Its answer is read with
