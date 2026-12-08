@@ -222,6 +222,8 @@ const (
 	// compactionBeta is the beta a summary is asked for under (compaction on demand), and that
 	// every later request carrying the block it answered with names.
 	compactionBeta = "compact-2026-09-04"
+	// effortBeta is the beta of an effort set by a system message, from that message on.
+	effortBeta = "mid-conversation-output-config-2026-07-01"
 )
 
 // ephemeral marks what Anthropic keeps of what it has read, to read again at a lower price.
@@ -264,6 +266,10 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 					"is_error":    m.IsError,
 				}},
 			})
+		case "native":
+			// Anthropic's own, as it was written: a system message that sets the effort from
+			// where it is on.
+			messages = append(messages, m.Native)
 		case "assistant":
 			if m.Assistant != nil {
 				// An answer that was thinking and nothing else, with its thinking left out, is nothing.
@@ -328,11 +334,39 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 		payload["compaction"] = map[string]any{"type": "summarize"}
 	}
 	var betas []string
+	if setsEffort(messages) {
+		betas = append(betas, effortBeta)
+	}
 	if req.Compact || startsCompacted(req.Messages) {
 		betas = append(betas, compactionBeta)
 	}
 	return payload, betas, nil
 }
+
+// setsEffort says whether a conversation holds a system message that sets the effort from
+// where it is on: the request then names its beta.
+func setsEffort(messages []map[string]any) bool {
+	for _, m := range messages {
+		if m["role"] == "system" && m["output_config"] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// ReasoningChange is the message that changes the effort from where it is in a conversation
+// on ([HAR-033]): a system message that says nothing, and sets it. The request's own effort
+// then stays what it was, and what Anthropic keeps of the conversation stays good. Every model
+// known here takes it, with thinking on, as it always is.
+func (p *Provider) ReasoningChange(_ string, level protocol.Reasoning) map[string]any {
+	return map[string]any{
+		"role":          "system",
+		"content":       []any{},
+		"output_config": map[string]any{"effort": effortOf(level)},
+	}
+}
+
+var _ core.ReasoningChanger = (*Provider)(nil)
 
 // startsCompacted says whether a conversation starts with what a compaction left: an answer
 // that holds its block.

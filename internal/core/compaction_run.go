@@ -68,10 +68,22 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 		Fingerprint:   fingerprint,
 		ReasoningFrom: max(from, state.ReasoningFrom),
 	}
+	// Where its level was changed in its conversation, the call's own stays what it was until
+	// a compaction or a switch of provider ([HAR-033]).
+	st.reasoning.Sent = state.Sent
 	if err := h.reproject(ctx, actor, prov, st); err != nil {
 		return nil, err
 	}
 	return st, nil
+}
+
+// level is the reasoning level the step's calls are sent with: the one they were sent with
+// before the actor's level was changed by a message in its conversation, or its own.
+func (st *stepContext) level(actor *ActorRecord) protocol.Reasoning {
+	if st.reasoning.Sent != "" {
+		return st.reasoning.Sent
+	}
+	return actor.Model.Reasoning
 }
 
 // reproject builds the step's conversation again, after its watermark moved or the
@@ -272,7 +284,7 @@ func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov Mo
 	req.Credential = st.rc.Secret
 	req.BaseURL = st.rc.BaseURL
 	req.Model = actor.Model.ID
-	req.Reasoning = actor.Model.Reasoning
+	req.Reasoning = st.level(actor)
 	start := h.now()
 	res, err := h.generateWithRetry(ctx, prov, req)
 	h.recordModelUsage(context.Background(), actor, st.rc, "compaction", res, err, h.now().Sub(start).Milliseconds())
@@ -306,16 +318,19 @@ func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov 
 	if _, err := h.actors.AppendMessage(ctx, actor.ID, itemNotice, notice); err != nil {
 		return nil, err
 	}
+	// The conversation starts anew: its calls are sent with the actor's own level again
+	// ([HAR-033]).
+	st.reasoning.Sent = ""
+	state := st.reasoning
 	if kind == protocol.CompactionSummary && st.binds {
 		next, err := h.nextSeqOf(ctx, actor.ID)
 		if err != nil {
 			return nil, err
 		}
-		state := st.reasoning
 		state.ReasoningFrom = max(state.ReasoningFrom, next)
-		if err := h.store.PutActorReasoning(ctx, state); err != nil {
-			return nil, err
-		}
+	}
+	if err := h.store.PutActorReasoning(ctx, state); err != nil {
+		return nil, err
 	}
 	return &rec, nil
 }

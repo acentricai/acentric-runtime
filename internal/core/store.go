@@ -230,6 +230,11 @@ type ReasoningRecord struct {
 	Account       string
 	Fingerprint   string
 	ReasoningFrom int64
+	// Sent is the reasoning level the actor's calls go on being sent with, where its level was
+	// changed by a message in its conversation ([HAR-033]): the request's own stays what it was,
+	// so that what the provider keeps of the conversation stays good. Empty when its calls are
+	// sent with the actor's own level.
+	Sent protocol.Reasoning
 }
 
 // ServerSettingRecord stores a server-level setting with optional sealed secret payload.
