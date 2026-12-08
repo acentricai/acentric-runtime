@@ -19,7 +19,7 @@ func (s *Store) DrainPendingInputs(ctx context.Context, actorID string, delivere
 	defer func() { _ = tx.Rollback() }()
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, actor_id, type, payload_json, external_id, status, created_at, delivered_at
+		`SELECT id, actor_id, type, payload_json, content_json, external_id, status, created_at, delivered_at
 		 FROM actor_inputs
 		 WHERE actor_id = ? AND status = 'pending'
 		 ORDER BY created_at ASC, id ASC`,

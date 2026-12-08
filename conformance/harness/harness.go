@@ -140,30 +140,33 @@ type Runtime struct {
 	Client     *http.Client
 	SetupToken string
 
-	ts           *httptest.Server
-	metricsTS    *httptest.Server
-	MetricsURL   string
-	store        core.Store
-	blobs        core.BlobStore
-	bus          *bus.MemoryBus
-	fakeExec     *fakeexec.Executor
-	registry     *core.ProviderRegistry
-	actorSvc     *core.ActorService
-	harnessSvc   *core.Harness
-	settingsSvc  *core.SettingsService
-	machineSvc   *core.MachineService
-	machineHub   *machine.Hub
-	fakeSandbox  *sandbox.FakeProvider
-	opsSvc       *core.OpsService
-	backups      *backups.Control
-	releaseFeed  *ops.StaticReleaseFeed
-	binaryProv   *ops.MemoryBinaryProvider
-	searchClient *fakeSearchClient
-	fakeAPI      *fake.Provider
-	fakeAlt      *fake.Provider
-	fakeStrict   *fake.Provider
-	fakePlan     *fake.Provider
-	actorRefs    *actorRefOverride
+	ts *httptest.Server
+	// inputHandlers are scripted bundles' handlers of inputs, by their code ("" for the one
+	// every bundle has).
+	inputHandlers sync.Map
+	metricsTS     *httptest.Server
+	MetricsURL    string
+	store         core.Store
+	blobs         core.BlobStore
+	bus           *bus.MemoryBus
+	fakeExec      *fakeexec.Executor
+	registry      *core.ProviderRegistry
+	actorSvc      *core.ActorService
+	harnessSvc    *core.Harness
+	settingsSvc   *core.SettingsService
+	machineSvc    *core.MachineService
+	machineHub    *machine.Hub
+	fakeSandbox   *sandbox.FakeProvider
+	opsSvc        *core.OpsService
+	backups       *backups.Control
+	releaseFeed   *ops.StaticReleaseFeed
+	binaryProv    *ops.MemoryBinaryProvider
+	searchClient  *fakeSearchClient
+	fakeAPI       *fake.Provider
+	fakeAlt       *fake.Provider
+	fakeStrict    *fake.Provider
+	fakePlan      *fake.Provider
+	actorRefs     *actorRefOverride
 
 	envMu  sync.Mutex
 	envMap map[string]string

@@ -147,6 +147,7 @@ func NewHarness(
 	}
 	if actors != nil {
 		actors.SetWakeHook(h.Wake)
+		actors.SetInputHandler(h.handleInput)
 		if settings != nil {
 			actors.SetSettings(settings)
 		}
@@ -2156,6 +2157,22 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 			raw, _ := json.Marshal(map[string]any{"text": wrapped})
 			_, _ = h.actors.AppendMessage(ctx, actor.ID, "input", raw)
 		default:
+			// What the handler made of it as it was sent ([ACT-010]).
+			if len(in.Content) > 0 {
+				var handled struct {
+					Text  string                 `json:"text"`
+					Parts []protocol.ContentPart `json:"parts"`
+				}
+				_ = json.Unmarshal(in.Content, &handled)
+				wrapped := fmt.Sprintf("<input type=%q at=%q>\n%s\n</input>", in.Type, ts, handled.Text)
+				payload := map[string]any{"type": in.Type, "text": wrapped}
+				if len(handled.Parts) > 0 {
+					payload["parts"] = handled.Parts
+				}
+				raw, _ := json.Marshal(payload)
+				_, _ = h.actors.AppendMessage(ctx, actor.ID, "input", raw)
+				continue
+			}
 			text := string(in.Payload)
 			outcome, callErr := h.executor.Call(ctx, BundleCallParams{
 				Key:            dep.Hash,
@@ -2179,6 +2196,51 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 		}
 	}
 	return nil
+}
+
+// handleInput runs the agent's handler of an input as it is sent, and is what the actor will read
+// of it, as {text, parts}. A payload the handler refuses, or that it fails on, is invalid_input;
+// code that does not answer is unavailable ([ACT-010]).
+func (h *Harness) handleInput(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error) {
+	code, err := h.actors.loadDeploymentCode(ctx, dep)
+	if err != nil {
+		return nil, err
+	}
+	outcome, err := h.executor.Call(ctx, BundleCallParams{
+		Key:            dep.Hash,
+		Code:           code,
+		AllowedSecrets: dep.Definition.Secrets,
+		Op:             protocol.BundleOp{Op: protocol.BundleOpInputHandle, Type: typ, Payload: payload},
+		Context:        buildBundleContext(agent, actor),
+		Host:           h.bundleHostFor(actor),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: the agent's code did not take the input: %v", ErrUnavailable, err)
+	}
+	if !outcome.OK {
+		if outcome.Kind == "invalid" {
+			said := make([]string, 0, len(outcome.Issues))
+			for _, issue := range outcome.Issues {
+				where := ""
+				for _, step := range issue.Path {
+					where += fmt.Sprintf(".%v", step)
+				}
+				if where != "" {
+					said = append(said, strings.TrimPrefix(where, ".")+": "+issue.Message)
+				} else {
+					said = append(said, issue.Message)
+				}
+			}
+			return nil, fmt.Errorf("%w: the input is not what %s takes. %s", ErrInvalidInput, typ, strings.Join(said, "; "))
+		}
+		msg := "its handler failed"
+		if outcome.Error != nil && outcome.Error.Message != "" {
+			msg = outcome.Error.Message
+		}
+		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, msg)
+	}
+	text, parts := h.parseContentParts(ctx, actor.ID, outcome.Value)
+	return json.Marshal(map[string]any{"text": text, "parts": parts})
 }
 
 func (h *Harness) buildSystemPrompt(actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider) string {

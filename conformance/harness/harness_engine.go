@@ -168,6 +168,13 @@ func (r *Runtime) RecoverActor(t *testing.T, actorID string) {
 	}
 }
 
+// InputHandler is a scripted bundle's handler of its inputs.
+type InputHandler func(typ string, payload json.RawMessage) protocol.CallOutcome
+
+// SetInputHandler gives the scripted bundle of code a handler of its inputs, in place of the one
+// that takes every input as "handled:<type>:<payload>".
+func (r *Runtime) SetInputHandler(code string, fn InputHandler) { r.inputHandlers.Store(code, fn) }
+
 // RegisterScriptedBundle registers a fake bundle with custom tool/input/subagent/config handlers.
 func (r *Runtime) RegisterScriptedBundle(
 	code string,
@@ -194,6 +201,9 @@ func (r *Runtime) RegisterScriptedBundle(
 				b, _ := json.Marshal("instructions for " + bctx.Agent.Name)
 				return protocol.CallOutcome{OK: true, Value: b}, nil
 			case protocol.BundleOpInputHandle:
+				if fn, ok := r.inputHandlers.Load(code); ok {
+					return fn.(InputHandler)(op.Type, op.Payload), nil
+				}
 				b, _ := json.Marshal("handled:" + op.Type + ":" + string(op.Payload))
 				return protocol.CallOutcome{OK: true, Value: b}, nil
 			case protocol.BundleOpToolExecute:
