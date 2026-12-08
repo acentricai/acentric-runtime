@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -252,8 +253,23 @@ func TestServerThatLosesItsDatabaseStops(t *testing.T) {
 	}
 
 	// Cut again while another server waits for it: the other takes it, and the first stops.
+	// The cut waits until the other asks for the database, which it does each second: before
+	// that, the first would take it again, as no other wants it.
+	const connected = `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'`
+	before, _ := strconv.Atoi(harness.PostgresQuery(t, dsn, connected))
 	second := runServer(t, []string{"ACENTRIC_DATABASE_WAIT=60s"}, args...)
-	time.Sleep(2 * time.Second)
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		now, _ := strconv.Atoi(harness.PostgresQuery(t, dsn, connected))
+		if now > before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the second server did not ask for the database:\n%s", second.printed())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(time.Second)
 	if got := harness.PostgresQuery(t, dsn, cut); got != "1" {
 		t.Fatalf("expected the first server's lock to be cut, got %q", got)
 	}
