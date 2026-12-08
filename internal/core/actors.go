@@ -17,16 +17,17 @@ import (
 // ActorService manages actor creation, updates, sealed sub-resources, lifecycle, inputs,
 // messages, store KV, blobs, and whole-message SSE event subscriptions.
 type ActorService struct {
-	store    Store
-	blobs    BlobStore
-	bus      EventBus
-	sealer   Sealer
-	executor Executor
-	registry *ProviderRegistry
-	audit    AuditRecorder
-	now      func() time.Time
-	onWake   func(actorID string)
-	settings *SettingsService
+	store     Store
+	blobs     BlobStore
+	bus       EventBus
+	sealer    Sealer
+	executor  Executor
+	registry  *ProviderRegistry
+	audit     AuditRecorder
+	now       func() time.Time
+	onWake    func(actorID string)
+	settings  *SettingsService
+	observing observing
 }
 
 // SetSettings attaches the server settings actors are checked against: the fallback search.
@@ -994,6 +995,12 @@ func (s *ActorService) TransitionStatus(ctx context.Context, actorID string, exp
 		return ActorRecord{}, err
 	}
 	s.publishStatus(ctx, saved)
+	if actor.Status != protocol.ActorWorking && saved.Status == protocol.ActorWorking {
+		s.observing.started(saved.ID, saved.AgentID, s.now())
+	}
+	if lastTurn != nil {
+		s.observing.ended(saved.ID, saved.AgentID, lastTurn.End, lastTurn.Reason, s.now())
+	}
 	return saved, nil
 }
 

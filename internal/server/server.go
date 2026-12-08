@@ -1,11 +1,10 @@
 package server
 
 import (
-	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"time"
 
@@ -17,16 +16,25 @@ const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON 
 
 // Deps supplies core services to the HTTP server without coupling server to concrete adapters.
 type Deps struct {
-	Auth          *core.AuthService
-	Accounts      *core.AccountService
-	Agents        *core.AgentService
-	Actors        *core.ActorService
-	Harness       *core.Harness
-	Settings      *core.SettingsService
-	Machines      *core.MachineService
-	MachineWS     MachineConnector
-	Ops           *core.OpsService
-	OnHTTPRequest func(method, route string, status int, dur time.Duration)
+	Auth      *core.AuthService
+	Accounts  *core.AccountService
+	Agents    *core.AgentService
+	Actors    *core.ActorService
+	Harness   *core.Harness
+	Settings  *core.SettingsService
+	Machines  *core.MachineService
+	MachineWS MachineConnector
+	Ops       *core.OpsService
+	// Answered is told of each request once it is answered: for the log and the metrics.
+	Answered func(Answered)
+	// Report is told of what the server itself failed at, with the request's ID.
+	Report func(err error, requestID string)
+	// Ready is what keeps the server from taking requests now, such as a database that does
+	// not answer: /health says the server is not ready while there is any.
+	Ready func(ctx context.Context) []string
+	// KeepAlive is how often a stream of events with nothing to say says it is there: 25 s
+	// by default ([SRV-038]).
+	KeepAlive time.Duration
 	// PublicURL is where people reach the server, when it was told: without it, where each
 	// request says it came to.
 	PublicURL string
@@ -40,7 +48,15 @@ type Deps struct {
 type Server struct {
 	deps Deps
 	mux  *http.ServeMux
+	// streams ends with EndStreams: streams of events end then, which no request otherwise
+	// ends.
+	streams    context.Context
+	endStreams context.CancelFunc
 }
+
+// EndStreams ends every stream of events, as the server stops: give it to
+// http.Server.RegisterOnShutdown.
+func (s *Server) EndStreams() { s.endStreams() }
 
 // New constructs a Server with all registered /v1 routes.
 func New(deps Deps) *Server {
@@ -48,54 +64,15 @@ func New(deps Deps) *Server {
 		deps: deps,
 		mux:  http.NewServeMux(),
 	}
+	s.streams, s.endStreams = context.WithCancel(context.Background())
 	s.routes()
 	return s
 }
 
-// ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.deps.OnHTTPRequest == nil {
-		s.mux.ServeHTTP(w, r)
-		return
-	}
-	start := time.Now()
-	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	s.mux.ServeHTTP(rec, r)
-	route := r.Pattern
-	if route == "" {
-		route = r.URL.Path
-	}
-	s.deps.OnHTTPRequest(r.Method, route, rec.status, time.Since(start))
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (r *statusRecorder) Flush() {
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	h, ok := r.ResponseWriter.(http.Hijacker)
-	if !ok {
-		return nil, nil, errors.New("hijacking not supported")
-	}
-	return h.Hijack()
-}
-
-func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /health", s.handleReady)
+	s.mux.HandleFunc("GET /health/live", s.handleLive)
 
 	// Single-owner auth & sessions
 	s.mux.HandleFunc("POST /v1/setup", s.handleSetup)
@@ -267,15 +244,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeError(w http.ResponseWriter, status int, code protocol.ErrorCode, message string, details map[string]any) {
 	writeJSON(w, status, protocol.ErrorEnvelope{
 		Error: protocol.ErrorBody{
-			Code:    code,
-			Message: message,
-			Details: details,
+			Code:      code,
+			Message:   message,
+			Details:   details,
+			RequestID: requestIDOf(w),
 		},
 	})
 }
 
 func writeCoreError(w http.ResponseWriter, err error) {
+	waitOf(w, err)
 	switch {
+	case errors.Is(err, core.ErrRateLimited):
+		writeError(w, http.StatusTooManyRequests, protocol.ErrRateLimited, err.Error(), nil)
 	case errors.Is(err, core.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, err.Error(), nil)
 	case errors.Is(err, core.ErrUnauthorized):
@@ -317,6 +298,7 @@ func writeCoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, core.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, err.Error(), nil)
 	default:
+		failedOf(w, err)
 		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "internal server error", nil)
 	}
 }

@@ -934,6 +934,23 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 	if ctx.Err() != nil {
 		return toolExecResult{text: "Tool call interrupted.", isError: true}
 	}
+	began := h.now()
+	res := h.runTool(ctx, actor, agent, dep, code, call)
+	// A call given up as the turn was ended is not told of ([SRV-038]).
+	if ctx.Err() == nil {
+		tell(h.actors.observing.get().ToolFinished, ToolFinished{
+			Actor:    actor.ID,
+			Agent:    actor.AgentID,
+			Name:     call.Name,
+			Kind:     toolKind(call.Name),
+			IsError:  res.isError,
+			Duration: h.now().Sub(began),
+		})
+	}
+	return res
+}
+
+func (h *Harness) runTool(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, code string, call protocol.ToolCall) toolExecResult {
 	switch call.Name {
 	case "spawn_agent":
 		return h.toolSpawnAgent(ctx, actor, agent, dep, code, call.ID, call.Arguments)

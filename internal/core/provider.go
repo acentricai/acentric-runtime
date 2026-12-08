@@ -23,6 +23,11 @@ type ProviderError struct {
 	Recoverable  bool // For sign-in complete: keeps pending sign-in alive so user can retry
 }
 
+// RetryAfter is how long the provider said to wait, or 0.
+func (e *ProviderError) RetryAfter() time.Duration {
+	return time.Duration(e.RetryAfterMs) * time.Millisecond
+}
+
 func (e *ProviderError) Error() string {
 	return fmt.Sprintf("provider %s: %s", e.Kind, e.Message)
 }

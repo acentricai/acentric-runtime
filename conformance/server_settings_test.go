@@ -74,6 +74,8 @@ func TestServerRefusesSettingsThatAreWrong(t *testing.T) {
 		{[]string{"ACENTRIC_RETAIN_AUDIT=30m"}, "ACENTRIC_RETAIN_AUDIT is how long it is kept, such as 90d or 12h, from 1h to 36500d, and is 30m"},
 		{[]string{"ACENTRIC_CLAUDE_IDLE=2m"}, "ACENTRIC_CLAUDE_IDLE is for a server that has ACENTRIC_CLAUDE=on"},
 		{[]string{"ACENTRIC_PORT=4321", "ACENTRIC_METRICS_PORT=4321"}, "ACENTRIC_METRICS_PORT is a port of its own"},
+		{[]string{"ACENTRIC_CODE_PROCESSES=0"}, "ACENTRIC_CODE_PROCESSES is a whole number from 1 to 64, and is 0"},
+		{[]string{"ACENTRIC_CODE_PROCESSES=65"}, "ACENTRIC_CODE_PROCESSES is a whole number from 1 to 64, and is 65"},
 	} {
 		p := runServer(t, c.env, "--workerd-bin="+workerd)
 		out := p.ended(t, 30*time.Second)

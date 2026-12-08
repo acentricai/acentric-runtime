@@ -8,7 +8,7 @@ Defines the foundational HTTP `/v1` wire conventions and security invariants sha
 
 ## Error Envelope
 
-- `[PROTO-002]` Any unmatched route or API error returns a JSON body matching `{ "error": { "code": "<ErrorCode>", "message": "<string>", "details"?: <object> } }`. Unmatched paths return HTTP `404` with `error.code == "not_found"`.
+- `[PROTO-002]` Any unmatched route or API error returns a JSON body matching `{ "error": { "code": "<ErrorCode>", "message": "<string>", "details"?: <object>, "requestId": "<string>" } }`, `requestId` being the answer's `X-Request-Id` (`[SRV-038]`). Unmatched paths return HTTP `404` with `error.code == "not_found"`.
 
 ## Secret Redaction Invariant
 

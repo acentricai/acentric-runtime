@@ -203,3 +203,6 @@ func findWorkerdBinary() string {
 	}
 	return ""
 }
+
+// WorkerdBinary is a workerd program found on this machine, or "" when there is none.
+func WorkerdBinary() string { return findWorkerdBinary() }

@@ -1,6 +1,9 @@
 package core
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Domain sentinel errors translated cleanly to HTTP status codes in internal/server.
 var (
@@ -29,4 +32,12 @@ var (
 	ErrTooLarge             = errors.New("payload too large")
 	// ErrSearchKeyRejected is a search provider refusing the key it was called with.
 	ErrSearchKeyRejected = errors.New("search key rejected")
+	// ErrRateLimited is a request refused for a while, as after too many failed sign-ins.
+	ErrRateLimited = errors.New("rate limited")
 )
+
+// Waiter is an error that says how long to wait before trying again: the API says it in
+// Retry-After ([SRV-038]).
+type Waiter interface {
+	RetryAfter() time.Duration
+}

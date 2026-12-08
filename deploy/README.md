@@ -69,7 +69,15 @@ Configure TLS termination with `deploy/systemd/Caddyfile`.
 - **Ingress overlay (`deploy/kubernetes/ingress`)**:
   Includes SSE/WebSocket-safe timeouts (`proxy-buffering: "off"`).
 
-## 5. Changing the Secret Key (`reseal`) & Backup Restore
+## 5. While It Runs
+
+- **Watch it.** `/health` answers 200 when it takes requests, and 503 with why when it does not (it is stopping, its database does not answer, or no process runs agents' code); `/health/live` answers 200 while its process is there. With `ACENTRIC_METRICS_PORT`, Prometheus' metrics are at `/metrics` on that port: requests, turns, calls of models and tools (with tokens and cost), what retention removed, backups that failed, and the process. Alert on `/health` not 200 for more than a few minutes, and on `acentric_backup_failures_total` going up.
+- **Its log** is a line for each request (with its `requestId`, which every answer says in `x-request-id`) and each turn that ended, and for what failed, with no secret in any: `ACENTRIC_LOG_FORMAT=json` for one JSON object to a line, `ACENTRIC_LOG_LEVEL=debug` for each model and tool call too.
+- **Stopping.** Told to stop, the server says so at `/health` for three seconds before it takes no more, for what is in front to send requests elsewhere, and then lets the requests it has finish.
+- **Health.** What sends the server requests asks `/health`, and what restarts it asks `/health/live`.
+- **Agents' code** runs in `ACENTRIC_CODE_PROCESSES` workerd processes (2 without it, at most 64), each with all of its isolates on one thread.
+
+## 6. Changing the Secret Key (`reseal`) & Backup Restore
 
 - Change the key secrets are sealed with: give the new one as `ACENTRIC_SECRET_KEY` and the old one in `ACENTRIC_SECRET_KEYS_OLD`, and with the server stopped seal everything again with the new one (SQLite or PostgreSQL); after it, the old key seals nothing and may be taken out:
   ```bash
@@ -83,6 +91,6 @@ Configure TLS termination with `deploy/systemd/Caddyfile`.
   acentric-server restore --archive=/path/to/backup.tar.gz --target-dir=/var/lib/acentric --force
   ```
 
-## 6. Boat Sandbox Boot Assets
+## 7. Boat Sandbox Boot Assets
 
 `deploy/sandbox/boot` and `deploy/sandbox/acentric-machine.service` mirror the exact files installed by `sandbox.BoatProvider` inside Boat template snapshots (`/usr/local/lib/acentric/boot` and `/etc/systemd/system/acentric-machine.service`).

@@ -393,7 +393,7 @@ func TestDeploymentTemplatesAndPackaging(t *testing.T) {
 		"../deploy/systemd/Caddyfile":                      {"reverse_proxy 127.0.0.1:4000"},
 		"../deploy/kubernetes/base/namespace.yaml":         {"kind: Namespace"},
 		"../deploy/kubernetes/base/service.yaml":           {"kind: Service"},
-		"../deploy/kubernetes/base/statefulset.yaml":       {"kind: StatefulSet", "/v1/health", "ghcr.io/acentricai/acentric-runtime:"},
+		"../deploy/kubernetes/base/statefulset.yaml":       {"kind: StatefulSet", "path: /health/live", "path: /health,", "ghcr.io/acentricai/acentric-runtime:"},
 		"../deploy/kubernetes/base/kustomization.yaml":     {"statefulset.yaml"},
 		"../deploy/kubernetes/postgres/deployment.yaml":    {"ACENTRIC_STORAGE_BACKEND", "ACENTRIC_DATABASE_URL", "replicas: 1", "type: Recreate", "ghcr.io/acentricai/acentric-runtime:"},
 		"../.github/workflows/release.yml":                 {"docker/build-push-action", "linux/amd64,linux/arm64", "ghcr.io/acentricai/acentric-runtime", "packages: write"},

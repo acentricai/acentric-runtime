@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -172,10 +173,15 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	enableClaude := fs.Bool("enable-claude", s.Claude != nil, "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
 	databaseWait := fs.Duration("database-wait", s.DatabaseWait, "With postgres: how long a server waits for another server to let the database go before it gives up")
 	workerdBin := fs.String("workerd-bin", s.WorkerdBin, "The workerd program agents' code runs in (default: workerd on PATH)")
+	codeProcesses := fs.Int("code-processes", s.CodeProcesses, "How many workerd processes agents' code runs in, from 1 to 64 (ACENTRIC_CODE_PROCESSES, default 2)")
 	maxTurns := fs.Int("max-turns", s.MaxTurns, "How many actors are in a turn at once, from 1 to 10000 (ACENTRIC_MAX_TURNS, default 1000); the rest wait their turn, in order")
 	_ = fs.Parse(args)
 	if *maxTurns < 1 || *maxTurns > 10000 {
 		fmt.Fprintf(os.Stderr, "The server was not started: --max-turns is a whole number from 1 to 10000, and is %d\n", *maxTurns)
+		os.Exit(2)
+	}
+	if *codeProcesses < 1 || *codeProcesses > 64 {
+		fmt.Fprintf(os.Stderr, "The server was not started: --code-processes is a whole number from 1 to 64, and is %d\n", *codeProcesses)
 		os.Exit(2)
 	}
 
@@ -302,12 +308,24 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		os.Exit(1)
 	}
 	network := workerd.NetworkPolicy{AllowAny: s.NetworkAny, AllowCIDRs: s.NetworkAllow}
-	execSvc, err := workerd.New(workerd.Options{Binary: workerdPath, Network: network})
+	execSvc, err := workerd.New(workerd.Options{
+		Binary:    workerdPath,
+		Network:   network,
+		Processes: *codeProcesses,
+		Log:       func(line string) { logger.Warn(line, "from", "workerd") },
+	})
 	if err != nil {
 		logger.Error("initialize workerd executor", "error", err)
 		os.Exit(1)
 	}
 	defer execSvc.Close()
+	// The processes start beside the rest: one that does not is said, and /health says it
+	// until one runs.
+	go func() {
+		if err := execSvc.Start(context.Background()); err != nil {
+			logger.Error("workerd did not start", "error", err)
+		}
+	}()
 
 	agentSvc := core.NewAgentService(store, blobStore, sealer, execSvc, nil)
 	actorSvc := core.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
@@ -350,7 +368,9 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	metricsReg := ops.NewMetrics(func(ctx context.Context) (protocol.EngineStats, error) {
 		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
 	})
-	opsSvc.SetModelUsageHook(metricsReg.ObserveModelCall)
+	told := ops.NewObserving(logger, metricsReg)
+	opsSvc.SetModelUsageHook(told.ModelCalled)
+	actorSvc.SetObserver(told.Observer())
 
 	authSvc.SetAudit(opsSvc)
 	accountSvc.SetAudit(opsSvc)
@@ -379,24 +399,49 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		logger.Info("Copy it somewhere safe, and remove the file: it is not written again.")
 	}
 
-	srv := &http.Server{
-		Addr: *addr,
-		Handler: server.New(server.Deps{
-			PublicURL:     givenPublicURL,
-			InstallScript: install.Script,
-			Auth:          authSvc,
-			Accounts:      accountSvc,
-			Agents:        agentSvc,
-			Actors:        actorSvc,
-			Harness:       harnessSvc,
-			Settings:      settingsSvc,
-			Machines:      machineSvc,
-			MachineWS:     machineHub,
-			Ops:           opsSvc,
-			OnHTTPRequest: metricsReg.ObserveHTTPRequest,
-		}),
-		ReadHeaderTimeout: 10 * time.Second,
+	// A server told to stop goes on answering for drainFor once /health says it is stopping:
+	// for what is in front to see that, and send requests elsewhere ([SRV-038]).
+	var draining atomic.Bool
+	ready := func(ctx context.Context) []string {
+		var problems []string
+		if draining.Load() {
+			problems = append(problems, "it is stopping")
+		}
+		if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, core.ErrNotFound) {
+			problems = append(problems, "its database does not answer: "+err.Error())
+		}
+		if execSvc.Live() == 0 && execSvc.Start(ctx) != nil {
+			problems = append(problems, "no process runs agents' code")
+		}
+		return problems
 	}
+	api := server.New(server.Deps{
+		PublicURL:     givenPublicURL,
+		InstallScript: install.Script,
+		Auth:          authSvc,
+		Accounts:      accountSvc,
+		Agents:        agentSvc,
+		Actors:        actorSvc,
+		Harness:       harnessSvc,
+		Settings:      settingsSvc,
+		Machines:      machineSvc,
+		MachineWS:     machineHub,
+		Ops:           opsSvc,
+		Answered: func(a server.Answered) {
+			told.Answered(a.Method, a.Route, a.Status, a.Duration, a.RequestID, a.By)
+		},
+		Report: told.Failed,
+		Ready:  ready,
+	})
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           api,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Longer than what is in front keeps a connection it has no use for, so that it is
+		// never the server that closes one a request is just being sent on.
+		IdleTimeout: 65 * time.Second,
+	}
+	srv.RegisterOnShutdown(api.EndStreams)
 
 	var metricsSrv *http.Server
 	if strings.TrimSpace(*metricsAddr) != "" {
@@ -466,15 +511,32 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 				_ = harnessSvc.TickSchedules(ctx)
 				_ = machineSvc.SweepIdleSandboxes(ctx)
 			case <-backupTicker.C:
-				_, _ = opsSvc.TickScheduledBackups(ctx)
+				if _, err := opsSvc.TickScheduledBackups(ctx); err != nil && ctx.Err() == nil {
+					metricsReg.BackupFailed()
+					logger.Error("a backup failed", "error", err)
+				}
 			case <-retentionTicker.C:
-				_, _ = opsSvc.SweepRetention(ctx, retentionPolicy)
+				res, err := opsSvc.SweepRetention(ctx, retentionPolicy)
+				if err != nil {
+					if ctx.Err() == nil {
+						logger.Error("removing old data failed", "error", err)
+					}
+					continue
+				}
+				told.Removed(res)
 			}
 		}
 	}()
 
 	go func() {
 		<-ctx.Done()
+		logger.Info("stopping")
+		draining.Store(true)
+		select {
+		case <-lockLost:
+			// Another server may have the database already: this one stops at once.
+		case <-time.After(drainFor):
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
@@ -517,6 +579,10 @@ func resolveWorkerd(named string) (string, error) {
 	}
 	return named, nil
 }
+
+// drainFor is how long a server told to stop goes on answering, once /health says it is
+// stopping ([SRV-038]).
+const drainFor = 3 * time.Second
 
 // firstKeyFile is where in the data a server that had no key writes the first one it made.
 const firstKeyFile = "first-admin-key"
