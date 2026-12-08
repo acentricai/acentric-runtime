@@ -254,12 +254,20 @@ func TestLiveEngineStatsAndAuditLog(t *testing.T) {
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "stats-box"}, "", &mach)
 	rt.StartLoopbackDaemon(t, mach.Machine.ID, mach.Token)
 
-	// Advance clock by 5s and check GET /v1/stats.
+	// Advance clock by 5s and check GET /v1/stats. The daemon is connected before the server
+	// has it online: the stats are read once it does.
 	rt.Advance(5 * time.Second)
 	var stats protocol.EngineStats
-	resp := rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/stats", nil, "", &stats)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /v1/stats: %d", resp.StatusCode)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		stats = protocol.EngineStats{}
+		resp := rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/stats", nil, "", &stats)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /v1/stats: %d", resp.StatusCode)
+		}
+		if stats.Machines.Connected.Online == 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if stats.Actors.Total != 2 || stats.Actors.Idle != 1 || stats.Actors.Archived != 1 {
 		t.Fatalf("unexpected actor counts: %+v", stats.Actors)
@@ -296,7 +304,7 @@ func TestLiveEngineStatsAndAuditLog(t *testing.T) {
 
 	// [SRV-017][SRV-018] Query audit log using audit-only key, test filters & verify zero secret leaks!
 	var events protocol.AuditEventListResponse
-	resp = rt.DoJSON(t, anon, http.MethodGet, "/v1/audit-events?limit=50", nil, auditKey.Token, &events)
+	resp := rt.DoJSON(t, anon, http.MethodGet, "/v1/audit-events?limit=50", nil, auditKey.Token, &events)
 	if resp.StatusCode != http.StatusOK || len(events.Items) < 5 {
 		t.Fatalf("expected >=5 audit events, got %d len=%d", resp.StatusCode, len(events.Items))
 	}
