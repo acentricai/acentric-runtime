@@ -4,7 +4,8 @@
 //
 // It is run by the provider's own host, as the SDK is. The test's folder is FAKE_CLAUDE_DIR:
 //   script/NNNN.json   the model's answers, taken in order by whichever session asks
-//                      ({content, stop?, usage?}, or {fail, limited?} for a call the SDK gives up on)
+//                      ({content, stop?, usage?}, or {fail, limited?, error?, terminal?, limitType?,
+//                      errorCode?} for a call the SDK gives up on)
 //   record/NNNN.json   each session: what it was started with, heard, resumed with, and got
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -132,6 +133,8 @@ export function query(params) {
               rate_limit_info: {
                 status: 'rejected',
                 resetsAt: Date.now() / 1000 + (answer.resetsIn ?? 3600),
+                ...(answer.limitType ? { rateLimitType: answer.limitType } : {}),
+                ...(answer.errorCode ? { errorCode: answer.errorCode } : {}),
               },
             };
           }
@@ -140,8 +143,9 @@ export function query(params) {
             parent_tool_use_id: null,
             uuid: 'x',
             message: { content: [{ type: 'text', text: answer.fail }] },
+            ...(answer.error ? { error: answer.error } : {}),
           };
-          yield { type: 'result', subtype: 'success', terminal_reason: 'api_error', result: answer.fail };
+          yield { type: 'result', subtype: 'success', terminal_reason: answer.terminal ?? 'api_error', result: answer.fail };
           lastFailed = true;
           break;
         }

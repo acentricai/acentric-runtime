@@ -664,6 +664,54 @@ func TestClaudePlanFailedCalls(t *testing.T) {
 			t.Fatalf("expected the call made again once the limit lifted, it was made after %v", waited)
 		}
 	})
+	t.Run("A failure is read by its code", func(t *testing.T) {
+		env := startClaude(t, claudeSetup{})
+		env.fake.Script(t, map[string]any{"fail": "API Error: 400", "error": "billing_error"})
+		actorID := env.actor(t, "claude", "claude-opus-5-5")
+		actor := env.say(t, actorID, "Hi")
+		ended(t, actor, "failed")
+		if !strings.Contains(actor.LastTurn.Reason, "billing_error") || env.fake.ScriptLeft(t) != 0 || len(env.fake.Sessions(t)) != 1 {
+			t.Fatalf("expected a billing error not tried again, got %q", actor.LastTurn.Reason)
+		}
+
+		// Signed out, said with a code and no word of it in the text.
+		env = startClaude(t, claudeSetup{})
+		if err := os.Remove(filepath.Join(env.home(t), "signed-in")); err != nil {
+			t.Fatal(err)
+		}
+		env.fake.Script(t, map[string]any{"fail": "API Error: 401", "error": "authentication_failed"})
+		actorID = env.actor(t, "claude", "claude-opus-5-5")
+		actor = env.say(t, actorID, "Hi")
+		ended(t, actor, "failed")
+		var acc protocol.Account
+		env.rt.GetJSON(t, "/v1/accounts/"+env.account.ID, &acc)
+		if !strings.Contains(actor.LastTurn.Reason, "Claude Code is not signed in") || acc.SignIn == nil || acc.SignIn.SignedOut == "" {
+			t.Fatalf("expected the account signed out by its code, got %q, %+v", actor.LastTurn.Reason, acc.SignIn)
+		}
+
+		env = startClaude(t, claudeSetup{})
+		env.fake.Script(t, map[string]any{"fail": "API Error: 400", "terminal": "prompt_too_long"})
+		actorID = env.actor(t, "claude", "claude-opus-5-5")
+		actor = env.say(t, actorID, "Hi")
+		ended(t, actor, "failed")
+		if env.fake.ScriptLeft(t) != 0 || len(env.fake.Sessions(t)) != 1 {
+			t.Fatalf("expected a prompt too long by its terminal reason not tried again, got %q", actor.LastTurn.Reason)
+		}
+	})
+	t.Run("A used-up plan says which limit, and whether it needs credits", func(t *testing.T) {
+		env := startClaude(t, claudeSetup{})
+		env.fake.Script(t, map[string]any{"fail": "You're out of extra usage", "limited": true, "resetsIn": 3600, "limitType": "seven_day", "errorCode": "credits_required"})
+		actorID := env.actor(t, "claude", "claude-opus-5-5")
+		start := time.Now()
+		actor := env.say(t, actorID, "Hi")
+		ended(t, actor, "failed")
+		if !strings.Contains(actor.LastTurn.Reason, "weekly limit") || !strings.Contains(actor.LastTurn.Reason, "credits") {
+			t.Fatalf("expected the weekly limit and credits named, got %q", actor.LastTurn.Reason)
+		}
+		if waited := time.Since(start); waited > 30*time.Second {
+			t.Fatalf("expected no wait for a limit only credits lift, waited %v", waited)
+		}
+	})
 	t.Run("prompt too long", func(t *testing.T) {
 		env := startClaude(t, claudeSetup{})
 		env.fake.Script(t, map[string]any{"fail": "Prompt is too long"})
