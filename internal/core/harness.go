@@ -673,7 +673,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			endTurn("failed", err.Error())
 			return
 		}
-		threshold, _, _ := compactionNumbers(dep, prov.Spec(), actor.Model.ID)
+		threshold, _, _ := compactionNumbers(dep, prov, actor.Model.ID)
 
 		var genRes GenerateResult
 		staleRetried := false
@@ -696,7 +696,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			if err == nil {
 				break
 			}
-			h.markSignedOut(context.Background(), st.rc, err)
+			h.markSignedOut(context.Background(), prov, st.rc, err)
 			var pErr *ProviderError
 			if !errors.As(err, &pErr) || ctx.Err() != nil {
 				break
@@ -2378,12 +2378,12 @@ type resolvedCredential struct {
 	Sealed []byte
 }
 
-// markSignedOut keeps, on an account signed in with a program that keeps its own sign-in (a
-// local sign-in, as Claude Code's), that a call was refused as signed out: the account says so
-// until it is signed in again. One signed in again meanwhile is left as it is.
-func (h *Harness) markSignedOut(ctx context.Context, rc resolvedCredential, err error) {
+// markSignedOut keeps, on an account of a provider whose sign-in a refused call ends (as Claude
+// Code's), that a call was refused as signed out: the account says so until it is signed in
+// again. One signed in again meanwhile is left as it is.
+func (h *Harness) markSignedOut(ctx context.Context, prov ModelProvider, rc resolvedCredential, err error) {
 	var pErr *ProviderError
-	if rc.CredKind != protocol.CredentialLocalSignIn || rc.AccountID == "" || !errors.As(err, &pErr) || pErr.Kind != protocol.FailureAuth {
+	if !prov.Rules().SignedOutOnAuthFailure || rc.CredKind == protocol.CredentialAPIKey || rc.AccountID == "" || !errors.As(err, &pErr) || pErr.Kind != protocol.FailureAuth {
 		return
 	}
 	rec, gErr := h.store.GetAccount(ctx, rc.AccountID)
@@ -2444,32 +2444,32 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 	case protocol.CredentialAccessToken:
 		var env AccessTokenEnvelope
 		if err := json.Unmarshal(raw, &env); err == nil {
-			// Auto-renew OAuth access token when expired or within 60 seconds of expiry ([PROV-016]).
-			if env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(60*time.Second).UnixMilli() {
-				if prov, ok := h.registry.Get(rec.Provider); ok {
-					if renewer, ok := prov.(CredentialRenewer); ok {
-						renewed, rErr := renewer.RenewAccount(ctx, raw)
-						if rErr != nil {
-							var pErr *ProviderError
-							if errors.As(rErr, &pErr) && pErr.Kind == protocol.FailureAuth {
-								rec.SignInSignedOut = pErr.Message
-								_, _ = h.store.UpdateAccount(ctx, *rec)
-							}
-							return resolvedCredential{}, rErr
-						}
-						if sealed, sErr := h.sealer.Seal(renewed.Payload); sErr == nil {
-							rec.SealedCredential = sealed
-							rec.SignInSignedOut = ""
-							if renewed.Email != nil {
-								rec.SignInEmail = renewed.Email
-							}
+			// An access token is renewed when it has ended, or ends within the time its provider
+			// renews before ([PROV-016]).
+			prov, known := h.registry.Get(rec.Provider)
+			if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(prov.Rules().RenewBefore).UnixMilli() {
+				if renewer, ok := prov.(CredentialRenewer); ok {
+					renewed, rErr := renewer.RenewAccount(ctx, raw)
+					if rErr != nil {
+						var pErr *ProviderError
+						if errors.As(rErr, &pErr) && pErr.Kind == protocol.FailureAuth {
+							rec.SignInSignedOut = pErr.Message
 							_, _ = h.store.UpdateAccount(ctx, *rec)
 						}
-						raw = renewed.Payload
-						var updatedEnv AccessTokenEnvelope
-						if err := json.Unmarshal(raw, &updatedEnv); err == nil {
-							env = updatedEnv
+						return resolvedCredential{}, rErr
+					}
+					if sealed, sErr := h.sealer.Seal(renewed.Payload); sErr == nil {
+						rec.SealedCredential = sealed
+						rec.SignInSignedOut = ""
+						if renewed.Email != nil {
+							rec.SignInEmail = renewed.Email
 						}
+						_, _ = h.store.UpdateAccount(ctx, *rec)
+					}
+					raw = renewed.Payload
+					var updatedEnv AccessTokenEnvelope
+					if err := json.Unmarshal(raw, &updatedEnv); err == nil {
+						env = updatedEnv
 					}
 				}
 			}
@@ -2534,7 +2534,7 @@ func (h *Harness) recordModelUsage(ctx context.Context, actor *ActorRecord, rc r
 		rec.Output = int64(res.Usage.Output)
 		rec.Reasoning = int64(res.Usage.Reasoning)
 		rec.WebSearches = res.Usage.WebSearches
-		rec.Cost, rec.CostSource = EstimateModelCost(actor.Model.ID, res.Usage)
+		rec.Cost, rec.CostSource = EstimateModelCost(res.Usage)
 	}
 	_ = h.usage.RecordUsage(ctx, rec)
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
@@ -162,11 +163,14 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}
 
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
-	if err := core.ValidateSubscriptionConfig(core.SubscriptionConfig{
-		StorageBackend: backend,
-		EnableChatGPT:  *enableChatGPT,
-		EnableClaude:   *enableClaude,
-	}); err != nil {
+	enabledPlans := map[string]provider.Rules{}
+	if *enableChatGPT {
+		enabledPlans["chatgpt"] = chatgpt.ProviderRules()
+	}
+	if *enableClaude {
+		enabledPlans["claude"] = claude.ProviderRules()
+	}
+	if err := core.ValidateProviderStorage(backend, enabledPlans); err != nil {
 		logger.Error("invalid subscription provider configuration", "error", err)
 		os.Exit(1)
 	}

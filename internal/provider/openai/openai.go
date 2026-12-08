@@ -56,11 +56,6 @@ func CatalogModels() []protocol.ProviderModel {
 			Price: longContext(protocol.Prices{Input: 0.1, Output: 0.5, CacheRead: f(0.01), CacheWrite: f(0.125)}, protocol.Prices{Input: 0.2, Output: 0.75, CacheRead: f(0.02), CacheWrite: f(0.25)}),
 		},
 	}
-	binds := map[string]bool{"gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.1-terra": false, "gpt-6-luna": false}
-	for i := range models {
-		b := binds[models[i].ID]
-		models[i].BindsReasoning = &b
-	}
 	return models
 }
 
@@ -108,8 +103,6 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "gpt-6.2-sol",
 		Models:       p.models,
-		// A model that is not known here is a newer one, and the newer ones all bind it.
-		BindsReasoning: true,
 	}
 }
 
@@ -279,10 +272,10 @@ func BuildInput(req core.GenerateRequest, threshold bool) []map[string]any {
 // ReasoningChange is the item that changes the reasoning level from where it is in the input on
 // ([HAR-033]). The request's own level then stays what it was, and what OpenAI keeps of the
 // conversation stays good. A plan's calls refuse it, so ChatGPT has none.
-func (p *Provider) ReasoningChange(_ string, level protocol.Reasoning) map[string]any {
+func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[string]any {
 	return map[string]any{
 		"type":      "configuration_update",
-		"reasoning": map[string]any{"effort": mapReasoningEffort(level)},
+		"reasoning": map[string]any{"effort": rules.Model(model).Level(level)},
 	}
 }
 
@@ -301,7 +294,7 @@ func ReasoningOptions(req core.GenerateRequest) map[string]any {
 		"include":             []string{"reasoning.encrypted_content"},
 		"parallel_tool_calls": true,
 	}
-	if effort := mapReasoningEffort(req.Reasoning); effort != "" {
+	if effort := rules.Model(req.Model).Level(req.Reasoning); effort != "" {
 		opts["reasoning"] = map[string]any{"effort": effort, "summary": "auto", "context": "all_turns"}
 	}
 	if req.SessionID != "" {
@@ -437,23 +430,6 @@ func serviceTierMultiplier(tier string) (float64, bool) {
 		return 0.5, true
 	default:
 		return 0, false
-	}
-}
-
-func mapReasoningEffort(r protocol.Reasoning) string {
-	switch r {
-	case protocol.ReasoningLow:
-		return "low"
-	case protocol.ReasoningMedium:
-		return "medium"
-	case protocol.ReasoningHigh:
-		return "high"
-	case protocol.ReasoningXHigh:
-		return "xhigh"
-	case protocol.ReasoningMax:
-		return "max"
-	default:
-		return ""
 	}
 }
 

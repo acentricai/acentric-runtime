@@ -12,6 +12,8 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
+	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 )
 
 // Provider is a programmable ModelProvider for deterministic conformance tests.
@@ -29,6 +31,7 @@ type Provider struct {
 	scripted    []scriptedStep
 	requests    []core.GenerateRequest
 	onGenerate  func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error)
+	rules       provider.Rules
 }
 
 type scriptedStep struct {
@@ -57,10 +60,10 @@ func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Pro
 			},
 			DefaultModel: id + "-default",
 			Models: []protocol.ProviderModel{
-				{ID: id + "-default", Name: "Fake Default", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image"}},
+				{ID: id + "-default", Name: "Fake Default", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image"}, Price: fakePrices[id]},
 			},
-			BindsReasoning: true,
 		},
+		rules:     fakeRules(true),
 		now:       now,
 		validKeys: map[string]bool{"valid-key": true, "valid-key-2": true},
 	}
@@ -87,8 +90,8 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 			Models: []protocol.ProviderModel{
 				{ID: id + "-plan", Name: "Fake Plan Model", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image", "file"}},
 			},
-			BindsReasoning: true,
 		},
+		rules:       fakeRules(false),
 		now:         now,
 		validCode:   "good-code-123",
 		signInEmail: "plan-user@example.com",
@@ -129,7 +132,59 @@ func (p *Provider) SetCompaction(mode protocol.CompactionMode) {
 func (p *Provider) SetBindsReasoning(binds bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.spec.BindsReasoning = binds
+	p.rules.Other.Reasoning.BoundTo = nil
+	if binds {
+		p.rules.Other.Reasoning.BoundTo = provider.BoundToAll
+	}
+}
+
+// Rules is what the fake is declared to do: its models bind their reasoning to everything
+// unless told otherwise, it takes Anthropic's tool call IDs, and its compaction blocks are read
+// as Anthropic's are.
+func (p *Provider) Rules() provider.Rules {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rules
+}
+
+func fakeRules(chargedPerToken bool) provider.Rules {
+	return provider.Rules{
+		Format:          "fake-v1",
+		CallIDs:         provider.AnyCallID,
+		ChargedPerToken: chargedPerToken,
+		RenewBefore:     time.Minute,
+		Compaction:      provider.CompactionRules{Summary: anthropic.CompactionSummary, KeptAtTurnChange: true},
+		Other: provider.ModelRules{
+			Levels: provider.Each(),
+			Reasoning: provider.ReasoningRules{
+				Kept:       true,
+				BoundTo:    provider.BoundToAll,
+				OnMismatch: provider.MismatchRefused,
+			},
+		},
+	}
+}
+
+// fakePrices are the fakes' models' prices, a million tokens: "fake" and "fake-alt" are priced,
+// the others are not.
+var fakePrices = map[string]*protocol.ModelPrice{
+	"fake":     {Prices: protocol.Prices{Input: 1, Output: 2}},
+	"fake-alt": {Prices: protocol.Prices{Input: 2, Output: 4}},
+}
+
+// priced is a result with its cost, where it has none and its model has a price: its uncached
+// input and its output at the model's prices.
+func (p *Provider) priced(res core.GenerateResult, model string) core.GenerateResult {
+	if res.Usage.Cost != nil {
+		return res
+	}
+	for _, m := range p.spec.Models {
+		if m.ID == model && m.Price != nil {
+			usd := float64(res.Usage.Input)/1_000_000*m.Price.Input + float64(res.Usage.Output)/1_000_000*m.Price.Output
+			res.Usage.Cost = &protocol.Cost{USD: usd, Source: protocol.CostEstimated}
+		}
+	}
+	return res
 }
 
 // Compacted keeps the one "compaction" item of an answer to a compaction request.
@@ -274,20 +329,21 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	}
 	p.mu.Unlock()
 
+	model := req.Model
+	if model == "" {
+		model = p.spec.DefaultModel
+	}
 	if hook != nil {
-		return hook(ctx, req)
+		res, err := hook(ctx, req)
+		return p.priced(res, model), err
 	}
 	if step != nil {
 		if step.err != nil {
 			return core.GenerateResult{}, step.err
 		}
-		return *step.res, nil
+		return p.priced(*step.res, model), nil
 	}
-	model := req.Model
-	if model == "" {
-		model = p.spec.DefaultModel
-	}
-	return core.GenerateResult{
+	return p.priced(core.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: p.spec.ID,
@@ -300,9 +356,8 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		},
 		Usage: protocol.Usage{
 			TotalInput: 10, Input: 10, Output: 5, DurationMs: 1,
-			Cost: nil,
 		},
-	}, nil
+	}, model), nil
 }
 
 func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {

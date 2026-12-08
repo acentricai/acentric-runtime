@@ -15,13 +15,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
-
-// safeCallID is what every provider takes as a tool call ID (Anthropic's rule is the strictest).
-var safeCallID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // messagePage is how many stored messages are read at once.
 const messagePage = 1000
@@ -148,7 +144,7 @@ func compactionOrigin(c CompactionRecord, items []storedItem) string {
 //     block can be read;
 //   - an "all" one from another is opaque, and is passed over for an earlier one, or for the
 //     whole conversation when there is none.
-func selectCompaction(comps []CompactionRecord, provider, account string) (items []storedItem, keepFromSeq int64, adapted bool) {
+func selectCompaction(comps []CompactionRecord, provider, account string, summaryOf func(protocol.AssistantMessage) (string, bool)) (items []storedItem, keepFromSeq int64, adapted bool) {
 	skipped := false
 	for _, c := range comps {
 		items, legacy := decodeReplacement(c.Replacement)
@@ -172,7 +168,7 @@ func selectCompaction(comps []CompactionRecord, provider, account string) (items
 				if json.Unmarshal(item.Data, &am) != nil {
 					continue
 				}
-				if text, ok := compactionBlockText(am); ok {
+				if text, ok := summaryOf(am); ok {
 					return []storedItem{summaryItem(text)}, c.KeepFromSeq, true
 				}
 			}
@@ -193,7 +189,7 @@ func (h *Harness) projectHistory(ctx context.Context, actorID string, target Mod
 	if len(comps) > 0 {
 		view.hasLatest, view.latestAtSeq = true, comps[0].AtSeq
 	}
-	replacement, keepFromSeq, adapted := selectCompaction(comps, target.Spec().ID, account)
+	replacement, keepFromSeq, adapted := selectCompaction(comps, target.Spec().ID, account, h.registry.SummaryOf)
 	stored, err := h.listMessagesAfter(ctx, actorID, keepFromSeq-1)
 	if err != nil {
 		return view, err
@@ -240,7 +236,7 @@ func (p *projector) push(seq int64, item storedItem, msg ConversationMessage) {
 }
 
 func (p *projector) mapCallID(id string) string {
-	if safeCallID.MatchString(id) {
+	if p.target.Rules().TakesCallID(id) {
 		return id
 	}
 	if mapped, ok := p.idMap[id]; ok {
@@ -322,7 +318,7 @@ func (p *projector) add(seq int64, item storedItem) {
 		}
 		p.foreign = true
 		// A foreign compaction block that can be read is sent as a portable summary.
-		if text, ok := compactionBlockText(am); ok {
+		if text, ok := p.h.registry.SummaryOf(am); ok {
 			summary := summaryItem(text)
 			var m struct {
 				Text string `json:"text"`

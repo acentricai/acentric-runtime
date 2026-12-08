@@ -483,8 +483,10 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 	if s.registry == nil {
 		return nil
 	}
+	// A level is changed by a message in the conversation only on a model its provider says
+	// takes one.
 	var changer ReasoningChanger
-	if prov, ok := s.registry.Get(after.Model.Provider); ok {
+	if prov, ok := s.registry.Get(after.Model.Provider); ok && prov.Rules().Model(after.Model.ID).Reasoning.LevelInPlace {
 		changer, _ = prov.(ReasoningChanger)
 	}
 	say := func(level protocol.Reasoning) error {

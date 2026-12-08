@@ -1,0 +1,87 @@
+package anthropic
+
+import (
+	"github.com/acentricai/acentric-runtime/internal/provider"
+)
+
+// The catalog's models, as they read each other's thinking after a switch
+// (specs/providers/anthropic.md, checked with real calls on 2026-12-09).
+const (
+	fable52  = "claude-fable-5-2"
+	opus55   = "claude-opus-5-5"
+	sonnet55 = "claude-sonnet-5-5"
+	haiku55  = "claude-haiku-5-5"
+)
+
+// ModelRules are the catalog's models' rules. Each keeps its thinking from one turn to the next
+// and ties it to the instructions, the tools and every earlier message. Only Fable 5.2 refuses
+// thinking sent after a change; the others may read it as if nothing changed. Opus 5.5 is not
+// said to be bound to its account, but is taken as bound: that is the safe answer.
+func ModelRules(levelInPlace bool) []provider.ModelRules {
+	model := func(id string, mismatch provider.Mismatch, reads ...string) provider.ModelRules {
+		return provider.ModelRules{
+			ID:     id,
+			Levels: provider.Each(),
+			Reasoning: provider.ReasoningRules{
+				Kept:         true,
+				BoundTo:      provider.BoundToAll,
+				OnMismatch:   mismatch,
+				ReadableFrom: reads,
+				LevelInPlace: levelInPlace,
+			},
+		}
+	}
+	return []provider.ModelRules{
+		model(fable52, provider.MismatchRefused, fable52, opus55, sonnet55, haiku55),
+		model(opus55, provider.MismatchStale, opus55, sonnet55, haiku55),
+		model(sonnet55, provider.MismatchStale, sonnet55, haiku55),
+		model(haiku55, provider.MismatchStale, haiku55),
+	}
+}
+
+// OtherModel is the rules of a model that is not in the catalog: a newer one, and the newer
+// ones all bind their thinking.
+func OtherModel(levelInPlace bool) provider.ModelRules {
+	return provider.ModelRules{
+		Levels: provider.Each(),
+		Reasoning: provider.ReasoningRules{
+			Kept:         true,
+			BoundTo:      provider.BoundToAll,
+			OnMismatch:   provider.MismatchStale,
+			LevelInPlace: levelInPlace,
+		},
+	}
+}
+
+// ProviderRules is what Anthropic is declared to do.
+func ProviderRules() provider.Rules {
+	return provider.Rules{
+		Format:          apiFormat,
+		CallIDs:         provider.AnyCallID,
+		ChargedPerToken: true,
+		Compaction: provider.CompactionRules{
+			Summary:          CompactionSummary,
+			KeptAtTurnChange: true,
+		},
+		Models: ModelRules(true),
+		Other:  OtherModel(true),
+	}
+}
+
+// Rules is what Anthropic is declared to do.
+func (p *Provider) Rules() provider.Rules { return rules }
+
+var rules = ProviderRules()
+
+// CompactionSummary is the text of an answer's compaction block: Anthropic's summary, which can
+// be read.
+func CompactionSummary(content []map[string]any) (string, bool) {
+	for _, block := range content {
+		if block["type"] == "compaction" {
+			if text, ok := block["content"].(string); ok {
+				return text, true
+			}
+		}
+	}
+	return "", false
+}

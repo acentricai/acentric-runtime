@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 // stepContext is what one model call of an actor is made with ([HAR-023]).
@@ -15,7 +16,8 @@ type stepContext struct {
 	systemPrompt string
 	tools        []ToolSpec
 	webSearch    bool
-	binds        bool
+	// model is what the actor's model is declared to do.
+	model provider.ModelRules
 	// reasoning is what is stored once the call is answered: the provider, account and prompt
 	// fingerprint it was made with, and the watermark it sent reasoning from.
 	reasoning ReasoningRecord
@@ -39,7 +41,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 		systemPrompt: h.buildSystemPrompt(actor, dep, prov),
 		tools:        h.buildOfferedTools(dep, prov, actor),
 		webSearch:    dep.Definition.WebSearch && spec.Capabilities.WebSearch,
-		binds:        BindsReasoning(spec, actor.Model.ID),
+		model:        prov.Rules().Model(actor.Model.ID),
 	}
 	fingerprint := computePromptFingerprint(st.systemPrompt, st.tools, st.webSearch)
 	state, err := h.loadReasoning(ctx, actor.ID)
@@ -53,11 +55,11 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	from := state.ReasoningFrom
 	if state.Provider != "" && state.Provider != spec.ID {
 		from = nextSeq
-	} else if st.binds {
-		if state.Fingerprint != "" && state.Fingerprint != fingerprint {
+	} else {
+		if st.bindsPrompt() && state.Fingerprint != "" && state.Fingerprint != fingerprint {
 			from = nextSeq
 		}
-		if state.Account != "" && rc.AccountID != "" && state.Account != rc.AccountID {
+		if st.model.Binds(provider.BindsAccount) && state.Account != "" && rc.AccountID != "" && state.Account != rc.AccountID {
 			from = nextSeq
 		}
 	}
@@ -75,6 +77,12 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 		return nil, err
 	}
 	return st, nil
+}
+
+// bindsPrompt says whether the model's reasoning is bound to what a call sends besides its
+// conversation: its instructions, its tools or its web search, which the fingerprint names.
+func (st *stepContext) bindsPrompt() bool {
+	return st.model.Binds(provider.BindsInstructions) || st.model.Binds(provider.BindsTools) || st.model.Binds(provider.BindsWebSearch)
 }
 
 // level is the reasoning level the step's calls are sent with: the one they were sent with
@@ -138,7 +146,7 @@ func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *D
 	if spec.Capabilities.Compaction == protocol.CompactionInside {
 		return nil
 	}
-	threshold, _, _ := compactionNumbers(dep, spec, actor.Model.ID)
+	threshold, _, _ := compactionNumbers(dep, prov, actor.Model.ID)
 	if st.view.size() < threshold {
 		return nil
 	}
@@ -175,7 +183,7 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 	if view.hasLatest && view.latestAtSeq >= view.nextSeq-1 {
 		return nil, nil
 	}
-	_, reserve, window := compactionNumbers(dep, spec, actor.Model.ID)
+	_, reserve, window := compactionNumbers(dep, prov, actor.Model.ID)
 	maxChars := max(1000, (window-reserve)*3)
 
 	// A conversation projected from another provider can be larger than the model's window
@@ -207,7 +215,7 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 	if compactor, ok := prov.(NativeCompactor); ok {
 		switch mode {
 		case protocol.CompactionOlder:
-			plan = planOlder(view.entries, reserve, view.nextSeq, compactor)
+			plan = planOlder(view.entries, reserve, view.nextSeq, compactor, prov.Rules().Compaction.KeptAtTurnChange)
 		case protocol.CompactionAll:
 			plan = planAll(view.entries, reserve, view.nextSeq, compactor)
 		}
@@ -322,7 +330,7 @@ func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov 
 	// ([HAR-033]).
 	st.reasoning.Sent = ""
 	state := st.reasoning
-	if kind == protocol.CompactionSummary && st.binds {
+	if kind == protocol.CompactionSummary && len(st.model.Reasoning.BoundTo) > 0 {
 		next, err := h.nextSeqOf(ctx, actor.ID)
 		if err != nil {
 			return nil, err

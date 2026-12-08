@@ -749,34 +749,19 @@ func aggregateUsage(calls []UsageCallRecord, by, split string, loc *time.Locatio
 	return rep
 }
 
-// EstimateModelCost returns (cost, source) given provider usage. A plan's call has a cost too:
-// what the same call through the API would.
-func EstimateModelCost(model string, u protocol.Usage) (*float64, *string) {
-	if u.Cost != nil {
-		v := u.Cost.USD
-		src := string(u.Cost.Source)
-		if src == "" {
-			src = string(protocol.CostReported)
-		}
-		return &v, &src
-	}
-	// Per-million-token pricing table for common models + deterministic fake models.
-	type price struct{ inPerM, outPerM float64 }
-	table := map[string]price{
-		"claude-sonnet-4-6": {3.0, 15.0},
-		"claude-opus-4-6":   {15.0, 75.0},
-		"gpt-5":             {5.0, 15.0},
-		"gpt-4.1":           {2.0, 8.0},
-		"fake-default":      {1.0, 2.0},
-		"fake-alt-default":  {2.0, 4.0},
-	}
-	p, ok := table[model]
-	if !ok {
+// EstimateModelCost is a call's cost as its provider worked it out from its catalog's prices
+// ([PROV-013]), and where it came from. Nil when the provider could not price it. A plan's
+// call has a cost too: what the same call through the API would.
+func EstimateModelCost(u protocol.Usage) (*float64, *string) {
+	if u.Cost == nil {
 		return nil, nil
 	}
-	cost := (float64(u.Input)/1_000_000.0)*p.inPerM + (float64(u.Output)/1_000_000.0)*p.outPerM
-	src := string(protocol.CostEstimated)
-	return &cost, &src
+	v := u.Cost.USD
+	src := string(u.Cost.Source)
+	if src == "" {
+		src = string(protocol.CostReported)
+	}
+	return &v, &src
 }
 
 // --- DTO conversions ---

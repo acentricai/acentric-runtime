@@ -61,13 +61,8 @@ func CatalogModels() []protocol.ProviderModel {
 			},
 		},
 	}
-	for i := range models {
-		models[i].BindsReasoning = &bindsReasoning
-	}
 	return models
 }
-
-var bindsReasoning = true
 
 // modelPricing is each model's price, from the catalog.
 var modelPricing = pricing.ByModel(CatalogModels())
@@ -126,8 +121,6 @@ func (p *Provider) Spec() protocol.Provider {
 		},
 		DefaultModel: "claude-opus-5-5",
 		Models:       p.models,
-		// A model that is not known here is a newer one, and the newer ones all bind it.
-		BindsReasoning: true,
 	}
 }
 
@@ -297,7 +290,7 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 		// One mark on the last block that can be kept, moved along by each call.
 		"cache_control": ephemeral,
 	}
-	if effort := effortOf(req.Reasoning); effort != "" {
+	if effort := rules.Model(model).Level(req.Reasoning); effort != "" {
 		payload["output_config"] = map[string]any{"effort": effort}
 	}
 	if req.SystemPrompt != "" {
@@ -352,11 +345,11 @@ func setsEffort(messages []map[string]any) bool {
 // on ([HAR-033]): a system message that says nothing, and sets it. The request's own effort
 // then stays what it was, and what Anthropic keeps of the conversation stays good. Every model
 // known here takes it, with thinking on, as it always is.
-func (p *Provider) ReasoningChange(_ string, level protocol.Reasoning) map[string]any {
+func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[string]any {
 	return map[string]any{
 		"role":          "system",
 		"content":       []any{},
-		"output_config": map[string]any{"effort": effortOf(level)},
+		"output_config": map[string]any{"effort": rules.Model(model).Level(level)},
 	}
 }
 
@@ -456,16 +449,6 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	}
 	msg.Content = filtered
 	return msg
-}
-
-// effortOf is the effort a reasoning level is sent as: each level as itself.
-func effortOf(r protocol.Reasoning) string {
-	switch r {
-	case protocol.ReasoningLow, protocol.ReasoningMedium, protocol.ReasoningHigh, protocol.ReasoningXHigh, protocol.ReasoningMax:
-		return string(r)
-	default:
-		return ""
-	}
 }
 
 func resolveBase(custom, fallback string) string {
