@@ -6,6 +6,7 @@ package conformance_test
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -209,6 +210,13 @@ func TestClaudePlanFirstCallInASessionOfItsOwn(t *testing.T) {
 	// What the call took in (10 + 90 + 5) and gave out (7).
 	if am.Tokens != 112 {
 		t.Fatalf("expected the answer's size 112, got %d", am.Tokens)
+	}
+	// Priced as the same call through the API: Sonnet 5.5's $2 a million in, $0.10 read from the
+	// cache, $2.50 written to it for five minutes, and $10 out.
+	var usage protocol.UsageReport
+	env.rt.GetJSON(t, "/v1/usage", &usage)
+	if usage.Totals.Cost == nil || math.Abs(*usage.Totals.Cost-0.0001115) > 1e-12 {
+		t.Fatalf("expected the call priced at $0.0001115, got %v", usage.Totals.Cost)
 	}
 
 	sessions := env.fake.Sessions(t)
@@ -733,7 +741,7 @@ func TestClaudePlanSignIn(t *testing.T) {
 	accounts := filepath.Join(env.dataDir, "claude", "accounts")
 	var p protocol.Provider
 	rt.GetJSON(t, "/v1/providers/claude", &p)
-	if p.Billing != protocol.BillingPlan || p.Auth.Flow != protocol.SignInFlowCode || p.Capabilities.Compaction != protocol.CompactionInside {
+	if p.Billing != protocol.BillingMetered || p.Auth.Flow != protocol.SignInFlowCode || p.Capabilities.Compaction != protocol.CompactionInside {
 		t.Fatalf("unexpected claude spec: %+v", p)
 	}
 	// The account signed in at the start: Claude's own sign-in, in a folder of its own.

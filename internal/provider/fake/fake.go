@@ -76,7 +76,7 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 			ID:      id,
 			Name:    "Fake Plan " + id,
 			Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: flow},
-			Billing: protocol.BillingPlan,
+			Billing: protocol.BillingMetered,
 			Capabilities: protocol.ProviderCapabilities{
 				WebSearch:  true,
 				Images:     true,

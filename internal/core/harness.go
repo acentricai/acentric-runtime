@@ -2534,7 +2534,7 @@ func (h *Harness) recordModelUsage(ctx context.Context, actor *ActorRecord, rc r
 		rec.Output = int64(res.Usage.Output)
 		rec.Reasoning = int64(res.Usage.Reasoning)
 		rec.WebSearches = res.Usage.WebSearches
-		rec.Cost, rec.CostSource = EstimateModelCost(actor.Model.ID, res.Usage, rc.CredKind)
+		rec.Cost, rec.CostSource = EstimateModelCost(actor.Model.ID, res.Usage)
 	}
 	_ = h.usage.RecordUsage(ctx, rec)
 }

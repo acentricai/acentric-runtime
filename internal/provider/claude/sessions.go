@@ -48,6 +48,7 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 )
 
 const (
@@ -114,12 +115,15 @@ type answer struct {
 	uuid       string
 	content    []map[string]any
 	stopReason string
-	usage      *protocol.Usage
+	// usage is the response's usage as Anthropic gives it, and served the model it names.
+	usage  map[string]any
+	served string
 }
 
 // building is the answer being put together from a response's stream.
 type building struct {
 	responseID string
+	served     string
 	content    []map[string]any
 	uuid       string
 	stopReason string
@@ -338,7 +342,12 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 		StopReason: stop,
 	}
 	if ans.usage != nil {
-		res.Usage = *ans.usage
+		// Priced as the same call through the API would be, by the model that served it.
+		served := ans.served
+		if served == "" {
+			served = req.Model
+		}
+		res.Usage = anthropic.Usage(ans.usage, served)
 	}
 	return res, nil
 }
@@ -465,6 +474,7 @@ type sdkEvent struct {
 		Type    string `json:"type"`
 		Message *struct {
 			ID    string         `json:"id"`
+			Model string         `json:"model"`
 			Usage map[string]any `json:"usage"`
 		} `json:"message"`
 		Delta *struct {
@@ -504,6 +514,7 @@ func (sess *session) read(raw json.RawMessage, now time.Time) {
 			b := &building{}
 			if ev.Event.Message != nil {
 				b.responseID = ev.Event.Message.ID
+				b.served = ev.Event.Message.Model
 				b.startUsage = ev.Event.Message.Usage
 			}
 			sess.building = b
@@ -523,7 +534,7 @@ func (sess *session) read(raw json.RawMessage, now time.Time) {
 			if built == nil || built.uuid == "" {
 				return
 			}
-			sess.give(answer{uuid: built.uuid, content: built.content, stopReason: built.stopReason, usage: usageOf(built.startUsage, built.endUsage)})
+			sess.give(answer{uuid: built.uuid, content: built.content, stopReason: built.stopReason, usage: usageOf(built.startUsage, built.endUsage), served: built.served})
 		}
 	case "assistant":
 		if !ofConversation || ev.Message == nil {
@@ -583,29 +594,22 @@ func (sess *session) read(raw json.RawMessage, now time.Time) {
 	}
 }
 
-// usageOf is Anthropic's usage, as the start of a response and its end reported it.
-func usageOf(start, end map[string]any) *protocol.Usage {
+// usageOf is Anthropic's usage, as the start of a response and its end reported it: the end's
+// where both say.
+func usageOf(start, end map[string]any) map[string]any {
 	if start == nil && end == nil {
 		return nil
 	}
-	count := func(key string) int {
-		v, ok := end[key]
-		if !ok || v == nil {
-			v = start[key]
+	raw := map[string]any{}
+	for k, v := range start {
+		raw[k] = v
+	}
+	for k, v := range end {
+		if v != nil {
+			raw[k] = v
 		}
-		n, _ := v.(float64)
-		return int(n)
 	}
-	input := count("input_tokens")
-	cacheRead := count("cache_read_input_tokens")
-	cacheWrite := count("cache_creation_input_tokens")
-	return &protocol.Usage{
-		TotalInput: input + cacheRead + cacheWrite,
-		Input:      input,
-		Output:     count("output_tokens"),
-		CacheRead:  cacheRead,
-		CacheWrite: cacheWrite,
-	}
+	return raw
 }
 
 // keyOf is what a session is started with: when any of it changes, it is started again, and

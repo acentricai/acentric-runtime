@@ -456,7 +456,7 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 	if resp := rt.GetJSON(t, "/v1/providers/chatgpt", &cgProv); resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected chatgpt provider enabled, got %d", resp.StatusCode)
 	}
-	if cgProv.Billing != protocol.BillingPlan || cgProv.Auth.Flow != protocol.SignInFlowCallbackURL {
+	if cgProv.Billing != protocol.BillingMetered || cgProv.Auth.Flow != protocol.SignInFlowCallbackURL {
 		t.Fatalf("unexpected chatgpt spec: %+v", cgProv)
 	}
 
@@ -532,6 +532,12 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 	mu.Unlock()
 	if sHdr != actorID || !sStream || !sStore {
 		t.Fatalf("expected session-id=%s stream=true store=false, got hdr=%q stream=%v storeFalse=%v", actorID, sHdr, sStream, sStore)
+	}
+	// Priced as the same call through the API: Sol's $2 a million in and $10 out.
+	var usage protocol.UsageReport
+	rt.GetJSON(t, "/v1/usage", &usage)
+	if usage.Totals.Cost == nil || math.Abs(*usage.Totals.Cost-0.00045) > 1e-12 {
+		t.Fatalf("expected the plan's call priced at $0.00045, got %v", usage.Totals.Cost)
 	}
 
 	// 4. [PROV-016] Advance clock past token expiry -> Turn 2 auto-renews token seamlessly!

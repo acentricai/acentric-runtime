@@ -23,18 +23,27 @@ const (
 	windowTokens   = 1_048_576
 )
 
-var fireworksPricing = map[string]*pricing.ModelPricing{
-	"accounts/fireworks/models/kimi-k3p1-pro": {
-		Base: pricing.ModelCost{Input: 2, Output: 10, CacheRead: pricing.FloatPtr(0.2)},
+// catalog is the models Fireworks is known to have, at their prices.
+var catalog = []protocol.ProviderModel{
+	{
+		ID: "accounts/fireworks/models/kimi-k3p1-pro", Name: "Kimi K3.1 Pro",
+		ContextWindow: windowTokens, Input: []string{"text", "image"},
+		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 2, Output: 10, CacheRead: pricing.FloatPtr(0.2)}},
 	},
-	"accounts/fireworks/models/deepseek-v4p1-flash-1017": {
-		Base: pricing.ModelCost{Input: 0.3, Output: 1.2, CacheRead: pricing.FloatPtr(0.006)},
+	{
+		ID: "accounts/fireworks/models/deepseek-v4p1-flash-1017", Name: "DeepSeek V4.1 Flash 1017",
+		ContextWindow: windowTokens, Input: []string{"text", "image"},
+		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 0.3, Output: 1.2, CacheRead: pricing.FloatPtr(0.006)}},
 	},
-	"accounts/fireworks/models/glm-5p3-flash": {
-		Base: pricing.ModelCost{Input: 0.15, Output: 0.5, CacheRead: pricing.FloatPtr(0.03)},
+	{
+		ID: "accounts/fireworks/models/glm-5p3-flash", Name: "GLM 5.3 Flash",
+		ContextWindow: windowTokens, Input: []string{"text", "image"},
+		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 0.15, Output: 0.5, CacheRead: pricing.FloatPtr(0.03)}},
 	},
-	"accounts/fireworks/models/glm-5p3": {
-		Base: pricing.ModelCost{Input: 1.4, Output: 4.4, CacheRead: pricing.FloatPtr(0.26)},
+	{
+		ID: "accounts/fireworks/models/glm-5p3", Name: "GLM 5.3",
+		ContextWindow: windowTokens, Input: []string{"text"},
+		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 1.4, Output: 4.4, CacheRead: pricing.FloatPtr(0.26)}},
 	},
 }
 
@@ -53,28 +62,7 @@ func New(httpClient *http.Client) *Provider {
 	}
 	return &Provider{
 		httpClient: httpClient,
-		models: []protocol.ProviderModel{
-			{
-				ID: "accounts/fireworks/models/kimi-k3p1-pro", Name: "Kimi K3.1 Pro",
-				ContextWindow: windowTokens, Input: []string{"text", "image"},
-				InputCostPer1M: 2, OutputCostPer1M: 10,
-			},
-			{
-				ID: "accounts/fireworks/models/deepseek-v4p1-flash-1017", Name: "DeepSeek V4.1 Flash 1017",
-				ContextWindow: windowTokens, Input: []string{"text", "image"},
-				InputCostPer1M: 0.3, OutputCostPer1M: 1.2,
-			},
-			{
-				ID: "accounts/fireworks/models/glm-5p3-flash", Name: "GLM 5.3 Flash",
-				ContextWindow: windowTokens, Input: []string{"text", "image"},
-				InputCostPer1M: 0.15, OutputCostPer1M: 0.5,
-			},
-			{
-				ID: "accounts/fireworks/models/glm-5p3", Name: "GLM 5.3",
-				ContextWindow: windowTokens, Input: []string{"text"},
-				InputCostPer1M: 1.4, OutputCostPer1M: 4.4,
-			},
-		},
+		models:     catalog,
 	}
 }
 
@@ -224,7 +212,7 @@ var profile = responses.Profile{
 	ID:              "fireworks",
 	Label:           "Fireworks",
 	API:             apiFormat,
-	Pricing:         fireworksPricing,
+	Pricing:         pricing.ByModel(catalog),
 	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
 	Classify: func(f responses.Failure, message string) *core.ProviderError {
 		switch {

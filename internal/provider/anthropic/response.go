@@ -112,6 +112,14 @@ func samplings(raw map[string]any) []sampling {
 }
 
 // readUsage is a call's usage: every sampling of it counted, its thinking and its searches.
+// Usage is what a message's usage says, with its cost at the API's prices for the model that
+// served it. Claude's plan reads its answers' usage with it.
+func Usage(raw map[string]any, served string) protocol.Usage {
+	usage := readUsage(raw)
+	usage.Cost = estimate(raw, served, usage.WebSearches)
+	return usage
+}
+
 func readUsage(raw map[string]any) protocol.Usage {
 	usage := counts(raw)
 	if each := samplings(raw); len(each) > 0 {

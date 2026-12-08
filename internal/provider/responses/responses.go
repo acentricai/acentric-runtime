@@ -22,7 +22,7 @@ type Profile struct {
 	// API is the format its answers are stored as.
 	API string
 	// Pricing is each model's prices.
-	Pricing map[string]*pricing.ModelPricing
+	Pricing map[string]*protocol.ModelPrice
 	// PriceMultiplier is what standard prices are multiplied by for how a response was served;
 	// false when that is not known, and there is then no cost.
 	PriceMultiplier func(response map[string]any) (float64, bool)
