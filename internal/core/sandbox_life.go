@@ -837,3 +837,68 @@ func (s *MachineService) removeTemplate(ctx context.Context, prov SandboxProvide
 	}
 	return s.store.DeleteSandboxTemplate(ctx, acc.ID, tpl.ID)
 }
+
+// ListAccountSandboxes is an account's sandboxes, each with how it stands at its provider now
+// ([MACH-011]): `starting` for one the provider has not answered the create of, `gone` for one
+// it no longer has, and `unknown` for each when the provider could not be asked.
+func (s *MachineService) ListAccountSandboxes(ctx context.Context, p protocol.Principal, accountIDOrName string) (protocol.MachineListResponse, error) {
+	if !p.CanEngine(protocol.PermMachinesManage) {
+		return protocol.MachineListResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+	}
+	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
+	if err != nil {
+		return protocol.MachineListResponse{}, err
+	}
+	recs, err := s.store.ListMachines(ctx, "", string(protocol.MachineSandbox), acc.ID)
+	if err != nil {
+		return protocol.MachineListResponse{}, err
+	}
+	var found map[string]protocol.SandboxState
+	if len(recs) > 0 {
+		found = s.sandboxStates(ctx, acc)
+	}
+	items := make([]protocol.Machine, 0, len(recs))
+	for _, r := range recs {
+		m := s.toMachineDTO(r)
+		if m.Sandbox != nil {
+			sb := *m.Sandbox
+			switch {
+			case found == nil:
+				sb.State = protocol.SandboxUnknown
+			case sb.ProviderSandboxID == nil:
+				sb.State = protocol.SandboxStarting
+			default:
+				state, ok := found[*sb.ProviderSandboxID]
+				if !ok {
+					state = protocol.SandboxGone
+				}
+				sb.State = state
+			}
+			m.Sandbox = &sb
+		}
+		items = append(items, m)
+	}
+	return protocol.MachineListResponse{Items: items}, nil
+}
+
+// sandboxStates is how each sandbox of an account stands at its provider, by its ID there: nil
+// when the provider could not be asked.
+func (s *MachineService) sandboxStates(ctx context.Context, acc *SandboxAccountRecord) map[string]protocol.SandboxState {
+	prov, ok := s.sandboxes.Get(acc.Provider)
+	if !ok {
+		return nil
+	}
+	lister, ok := prov.(SandboxLister)
+	if !ok {
+		return nil
+	}
+	found, err := lister.List(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, LabelAccount, acc.ID)
+	if err != nil {
+		return nil
+	}
+	states := make(map[string]protocol.SandboxState, len(found))
+	for _, sb := range found {
+		states[sb.ID] = sb.State
+	}
+	return states
+}

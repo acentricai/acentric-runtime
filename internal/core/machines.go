@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	enrolTokenTTL       = 30 * time.Minute
-	defaultIdleTimeoutS = 1800
-	maxFileChunkBytes   = protocol.BundleFilePartBytes // 8 MiB
+	enrolTokenTTL     = 30 * time.Minute
+	maxFileChunkBytes = protocol.BundleFilePartBytes // 8 MiB
 )
 
 // MachineService manages connected machines, Ed25519 enrollment, direct commands/files,
@@ -71,9 +70,6 @@ func NewMachineService(
 	}
 }
 
-// SetServerURL sets the external URL embedded in sandbox provision payloads.
-func (s *MachineService) SetServerURL(u string) { s.serverURL = strings.TrimRight(u, "/") }
-
 // SetOps attaches audit logging and bundled machine binary downloads for daemon upgrades.
 func (s *MachineService) SetOps(audit AuditRecorder, binaries MachineBinaryProvider) {
 	s.audit = audit
@@ -90,6 +86,10 @@ func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal
 	if !isValidSlug(name) {
 		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: invalid machine name %q", ErrInvalidRequest, req.Name)
 	}
+	agents, err := s.resolveAgents(ctx, req.Agents)
+	if err != nil {
+		return protocol.MachineTokenResponse{}, err
+	}
 	idHex, err := randomHex(13)
 	if err != nil {
 		return protocol.MachineTokenResponse{}, err
@@ -104,6 +104,7 @@ func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal
 		ID:             "mch_" + idHex,
 		Name:           name,
 		Kind:           protocol.MachineConnected,
+		Agents:         agents,
 		EnrolTokenHash: hashToken(rawTok),
 		EnrolExpiresAt: &exp,
 		CreatedAt:      now.UnixMilli(),
@@ -238,19 +239,89 @@ func (s *MachineService) MarkDaemonOffline(ctx context.Context, machineID string
 	_ = s.store.UpdateMachine(ctx, *rec)
 }
 
-func (s *MachineService) ListMachines(ctx context.Context, p protocol.Principal, name, kind, account string) (protocol.MachineListResponse, error) {
+// MachineFilter narrows a list of machines ([MACH-002]).
+type MachineFilter struct {
+	Name, Kind, Account string
+	// Agents and Actors keep only the machines the actors of these agents that are not archived,
+	// or these actors, work on: of either, when both are given. By ID or name for an agent, by ID
+	// for an actor.
+	Agents, Actors []string
+}
+
+// machineListMax is the most agents or actors a list of machines is narrowed by.
+const machineListMax = 100
+
+func (s *MachineService) ListMachines(ctx context.Context, p protocol.Principal, f MachineFilter) (protocol.MachineListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermMachinesRun) {
 		return protocol.MachineListResponse{}, fmt.Errorf("%w: requires machines:manage or machines:run permission", ErrForbidden)
 	}
-	recs, err := s.store.ListMachines(ctx, name, kind, account)
+	if len(f.Agents) > machineListMax || len(f.Actors) > machineListMax {
+		return protocol.MachineListResponse{}, fmt.Errorf("%w: at most %d agents and %d actors", ErrInvalidRequest, machineListMax, machineListMax)
+	}
+	recs, err := s.store.ListMachines(ctx, f.Name, f.Kind, f.Account)
 	if err != nil {
 		return protocol.MachineListResponse{}, err
+	}
+	if len(f.Agents) > 0 || len(f.Actors) > 0 {
+		agentIDs := make([]string, 0, len(f.Agents))
+		for _, a := range f.Agents {
+			agent, err := s.store.GetAgent(ctx, a)
+			if errors.Is(err, ErrNotFound) {
+				return protocol.MachineListResponse{}, fmt.Errorf("%w: there is no agent %s", ErrNotFound, a)
+			}
+			if err != nil {
+				return protocol.MachineListResponse{}, err
+			}
+			agentIDs = append(agentIDs, agent.ID)
+		}
+		used, err := s.store.MachinesOfActors(ctx, agentIDs, f.Actors)
+		if err != nil {
+			return protocol.MachineListResponse{}, err
+		}
+		keep := make(map[string]bool, len(used))
+		for _, id := range used {
+			keep[id] = true
+		}
+		kept := recs[:0]
+		for _, r := range recs {
+			if keep[r.ID] {
+				kept = append(kept, r)
+			}
+		}
+		recs = kept
 	}
 	items := make([]protocol.Machine, 0, len(recs))
 	for _, r := range recs {
 		items = append(items, s.toMachineDTO(r))
 	}
 	return protocol.MachineListResponse{Items: items}, nil
+}
+
+// resolveAgents is the agents a machine is said to be for, by ID: none when nothing is said.
+// Each is an agent there is, by ID or name, once.
+func (s *MachineService) resolveAgents(ctx context.Context, given *protocol.MachineAgents) (protocol.MachineAgents, error) {
+	if given == nil {
+		return protocol.MachineAgents{IDs: []string{}}, nil
+	}
+	if given.All {
+		return *protocol.AllAgents(), nil
+	}
+	ids := make([]string, 0, len(given.IDs))
+	seen := make(map[string]bool, len(given.IDs))
+	for _, a := range given.IDs {
+		agent, err := s.store.GetAgent(ctx, strings.TrimSpace(a))
+		if errors.Is(err, ErrNotFound) {
+			return protocol.MachineAgents{}, fmt.Errorf("%w: there is no agent %s", ErrInvalidRequest, a)
+		}
+		if err != nil {
+			return protocol.MachineAgents{}, err
+		}
+		if !seen[agent.ID] {
+			seen[agent.ID] = true
+			ids = append(ids, agent.ID)
+		}
+	}
+	return protocol.MachineAgents{IDs: ids}, nil
 }
 
 func (s *MachineService) GetMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error) {
@@ -281,12 +352,20 @@ func (s *MachineService) UpdateMachine(ctx context.Context, p protocol.Principal
 		}
 		rec.Name = n
 	}
+	if req.Agents != nil {
+		// Actors that are on it stay.
+		agents, err := s.resolveAgents(ctx, req.Agents)
+		if err != nil {
+			return protocol.Machine{}, err
+		}
+		rec.Agents = agents
+	}
 	if req.IdleTimeoutSeconds != nil {
 		if rec.Kind != protocol.MachineSandbox || rec.Sandbox == nil {
 			return protocol.Machine{}, fmt.Errorf("%w: idleTimeoutSeconds applies only to sandboxes", ErrInvalidRequest)
 		}
-		if *req.IdleTimeoutSeconds <= 0 {
-			return protocol.Machine{}, fmt.Errorf("%w: idleTimeoutSeconds must be positive", ErrInvalidRequest)
+		if err := checkIdle(*req.IdleTimeoutSeconds); err != nil {
+			return protocol.Machine{}, err
 		}
 		rec.Sandbox.IdleTimeoutSeconds = *req.IdleTimeoutSeconds
 	}
@@ -1134,9 +1213,45 @@ func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.
 	return toSandboxTemplateDTO(*tpl), nil
 }
 
-func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxRequest) (protocol.Machine, error) {
+// checkIdle says what is wrong with a sandbox's idle time, if anything.
+func checkIdle(seconds int) error {
+	if seconds < protocol.SandboxIdleMin || seconds > protocol.SandboxIdleMax {
+		return fmt.Errorf("%w: idleTimeoutSeconds is a whole number from %d to %d", ErrInvalidRequest, protocol.SandboxIdleMin, protocol.SandboxIdleMax)
+	}
+	return nil
+}
+
+// CreateSandbox makes a sandbox, as a machine, and answers once its daemon has connected or
+// after the wait. origin is where the request came to: what the daemon connects to, when the
+// server was not told where it is reached.
+func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxRequest, origin string) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
 		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+	}
+	idleTimeout := req.IdleTimeoutSeconds
+	if idleTimeout == 0 {
+		idleTimeout = protocol.SandboxIdleDefault
+	}
+	if err := checkIdle(idleTimeout); err != nil {
+		return protocol.Machine{}, err
+	}
+	wait := protocol.SandboxWaitDefault
+	if req.Wait != nil {
+		wait = *req.Wait
+	}
+	if wait < 0 || wait > protocol.SandboxWaitMax {
+		return protocol.Machine{}, fmt.Errorf("%w: wait is from 0 to %d seconds", ErrInvalidRequest, protocol.SandboxWaitMax)
+	}
+	server := s.serverURL
+	if server == "" {
+		server = strings.TrimRight(origin, "/")
+	}
+	if server == "" {
+		return protocol.Machine{}, fmt.Errorf("%w: this server does not know where a sandbox reaches it: start it with --public-url", ErrUnavailable)
+	}
+	agents, err := s.resolveAgents(ctx, req.Agents)
+	if err != nil {
+		return protocol.Machine{}, err
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, req.Account)
 	if err != nil {
@@ -1157,7 +1272,8 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 	machineID := "mch_" + idHex
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		name = "sb-" + idHex[:10]
+		suffix, _ := randomHex(4)
+		name = "sandbox-" + suffix
 	} else if !isValidSlug(name) {
 		return protocol.Machine{}, fmt.Errorf("%w: invalid sandbox name %q", ErrInvalidRequest, req.Name)
 	}
@@ -1190,11 +1306,6 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		provTplID = *base.ProviderTemplateID
 	}
 
-	idleTimeout := req.IdleTimeoutSeconds
-	if idleTimeout <= 0 {
-		idleTimeout = defaultIdleTimeoutS
-	}
-
 	rawTok, _ := randomHex(24)
 	now := s.now()
 	exp := now.Add(enrolTokenTTL).UnixMilli()
@@ -1202,6 +1313,7 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		ID:             machineID,
 		Name:           name,
 		Kind:           protocol.MachineSandbox,
+		Agents:         agents,
 		EnrolTokenHash: hashToken(rawTok),
 		EnrolExpiresAt: &exp,
 		Sandbox: &protocol.SandboxDetails{
@@ -1234,7 +1346,7 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 			LabelAccount: acc.ID,
 		},
 		Provision: SandboxProvisionPayload{
-			ServerURL: s.serverURL,
+			ServerURL: server,
 			MachineID: machineID,
 			Token:     rawTok,
 		},
@@ -1268,8 +1380,8 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 	}
 	s.setDeadline(machineID, asked.Add(time.Duration(idleTimeout)*time.Second))
 
-	if req.Wait > 0 && s.transport != nil {
-		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(min(req.Wait, 120))*time.Second)
+	if wait > 0 && s.transport != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(wait)*time.Second)
 		defer cancel()
 		_ = s.transport.WaitOnline(waitCtx, machineID, time.Time{})
 	}
@@ -1482,6 +1594,7 @@ func (s *MachineService) toMachineDTO(r MachineRecord) protocol.Machine {
 		ID:         r.ID,
 		Name:       r.Name,
 		Kind:       r.Kind,
+		Agents:     r.Agents,
 		Enrolled:   r.Enrolled,
 		Online:     online,
 		OS:         r.OS,

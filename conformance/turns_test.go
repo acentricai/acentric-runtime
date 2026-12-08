@@ -432,7 +432,7 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 		}, "", nil)
 	}
 	var box protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "box"}, "", &box)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "box", Agents: protocol.AllAgents()}, "", &box)
 	newParent := func() string {
 		var created protocol.CreateActorResponse
 		resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/parent/actors", protocol.CreateActorRequest{

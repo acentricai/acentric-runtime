@@ -19,6 +19,7 @@ type FakeProvider struct {
 	startCalls  int
 	stopCalls   int
 	deleteCalls int
+	listFails   bool
 	onProvision func(params core.SandboxCreateParams)
 	onStart     func(providerSandboxID string)
 	onStop      func(providerSandboxID string)
@@ -136,10 +137,28 @@ func (f *FakeProvider) Delete(_ context.Context, _ protocol.Secret, _ map[string
 	return nil
 }
 
+// Lose is the provider no longer having a machine's sandbox, as when it is deleted at the provider.
+func (f *FakeProvider) Lose(machineID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.sandboxes, "psb_"+machineID)
+	delete(f.labels, "psb_"+machineID)
+}
+
+// FailLists is whether asking which sandboxes it has fails, as when the provider can't be reached.
+func (f *FakeProvider) FailLists(fail bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listFails = fail
+}
+
 // List is the sandboxes it has with a label.
 func (f *FakeProvider) List(_ context.Context, _ protocol.Secret, _ map[string]string, label, value string) ([]core.ProviderSandbox, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listFails {
+		return nil, errors.New("the fake provider can't be reached")
+	}
 	var found []core.ProviderSandbox
 	for id, st := range f.sandboxes {
 		if f.labels[id][label] == value {

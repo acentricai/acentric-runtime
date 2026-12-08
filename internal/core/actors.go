@@ -137,7 +137,7 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 		if mid == "" || (!strings.HasPrefix(cwd, "/") && !strings.HasPrefix(cwd, "~")) {
 			return protocol.CreateActorResponse{}, fmt.Errorf("%w: machine.id and absolute/home machine.cwd are required", ErrInvalidRequest)
 		}
-		if mid, err = s.resolveMachine(ctx, mid); err != nil {
+		if mid, err = s.resolveMachine(ctx, mid, agent.ID); err != nil {
 			return protocol.CreateActorResponse{}, err
 		}
 		machineID = &mid
@@ -1184,13 +1184,18 @@ func (s *ActorService) checkWebSearch(ctx context.Context, def protocol.AgentDef
 }
 
 // resolveMachine is the ID of the machine named by its ID or its name ([ACT-015]).
-func (s *ActorService) resolveMachine(ctx context.Context, idOrName string) (string, error) {
+// resolveMachine is the machine an actor of the agent is created on, by ID or name: whoever
+// creates it, the machine says for which agents it is ([MACH-021]).
+func (s *ActorService) resolveMachine(ctx context.Context, idOrName, agentID string) (string, error) {
 	m, err := s.store.GetMachine(ctx, idOrName)
 	if errors.Is(err, ErrNotFound) {
 		return "", fmt.Errorf("%w: there is no machine %s", ErrNotFound, idOrName)
 	}
 	if err != nil {
 		return "", err
+	}
+	if !m.Agents.Allows(agentID) {
+		return "", fmt.Errorf("%w: the machine %s is not for the agent %s: whoever keeps the machines says which agents work on it", ErrInvalidRequest, m.Name, agentID)
 	}
 	return m.ID, nil
 }

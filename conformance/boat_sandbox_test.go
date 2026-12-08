@@ -495,12 +495,14 @@ func TestBoatSandboxProviderCatalogSizingAndStateMapping(t *testing.T) {
 
 	// 4. Reject unsupported (vcpu, memoryGB) and unknown preset BEFORE calling Boat!
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:  protocol.AllAgents(),
 		Account: acc.ID, Name: "bad-size", Size: protocol.SandboxSizeSpec{VCPU: 3, MemoryGB: 6},
 	}, "", nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported Boat vCPU/memory pair, got %d", resp.StatusCode)
 	}
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:  protocol.AllAgents(),
 		Account: acc.ID, Name: "bad-preset", Size: protocol.SandboxSizeSpec{Preset: "mega"},
 	}, "", nil)
 	if resp.StatusCode != http.StatusBadRequest {
@@ -588,6 +590,7 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 	// 3. Provision a Boat sandbox from the custom template!
 	var m protocol.Machine
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:             protocol.AllAgents(),
 		Account:            acc.ID,
 		Name:               "ml-box",
 		Template:           customTpl.ID,

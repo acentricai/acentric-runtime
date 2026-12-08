@@ -223,6 +223,12 @@ func (r *Runtime) FakeSandboxStats() (starts, stops, deletes int) {
 	return r.fakeSandbox.Stats()
 }
 
+// LoseFakeSandbox is the fake-cloud provider no longer having a machine's sandbox.
+func (r *Runtime) LoseFakeSandbox(machineID string) { r.fakeSandbox.Lose(machineID) }
+
+// FailFakeSandboxLists is whether asking the fake-cloud provider which sandboxes it has fails.
+func (r *Runtime) FailFakeSandboxLists(fail bool) { r.fakeSandbox.FailLists(fail) }
+
 // EnableAutoSandboxDaemons hooks the fake-cloud provider so newly created sandboxes automatically boot
 // a real loopback acentric-machine daemon, stop releases it on Stop(), and Start() restarts it from
 // its persisted Ed25519 identity directory (simulating real cloud sandbox sleep/wake!).

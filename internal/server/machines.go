@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -67,6 +69,15 @@ func (s *Server) handleCreateSandboxAccount(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleGetSandboxAccount(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.GetSandboxAccount(r.Context(), p, r.PathValue("account"))
+	if err != nil {
+		writeCoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListAccountSandboxes(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
+	res, err := s.deps.Machines.ListAccountSandboxes(r.Context(), p, r.PathValue("account"))
 	if err != nil {
 		writeCoreError(w, err)
 		return
@@ -143,7 +154,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request, p p
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	res, err := s.deps.Machines.CreateSandbox(r.Context(), p, req)
+	res, err := s.deps.Machines.CreateSandbox(r.Context(), p, req, s.serverOf(r))
 	if err != nil {
 		writeCoreError(w, err)
 		return
@@ -168,7 +179,13 @@ func (s *Server) handleCreateMachine(w http.ResponseWriter, r *http.Request, p p
 
 func (s *Server) handleListMachines(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	q := r.URL.Query()
-	res, err := s.deps.Machines.ListMachines(r.Context(), p, q.Get("name"), q.Get("kind"), q.Get("account"))
+	res, err := s.deps.Machines.ListMachines(r.Context(), p, core.MachineFilter{
+		Name:    q.Get("name"),
+		Kind:    q.Get("kind"),
+		Account: q.Get("account"),
+		Agents:  idList(q.Get("agent")),
+		Actors:  idList(q.Get("actor")),
+	})
 	if err != nil {
 		writeCoreError(w, err)
 		return
@@ -361,4 +378,15 @@ func (s *Server) handleWriteMachineFile(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// idList is a list given as one value, separated by commas: none when it is empty.
+func idList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }

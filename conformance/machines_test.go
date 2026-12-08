@@ -70,7 +70,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 
 	// Run-only key cannot create a machine (403 forbidden).
 	var errEnv protocol.ErrorEnvelope
-	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "denied-box"}, runKeyRes.Token, &errEnv)
+	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "denied-box", Agents: protocol.AllAgents()}, runKeyRes.Token, &errEnv)
 	if resp.StatusCode != http.StatusForbidden || errEnv.Error.Code != protocol.ErrForbidden {
 		t.Fatalf("expected 403 forbidden for run-only create machine, got %d %+v", resp.StatusCode, errEnv)
 	}
@@ -82,7 +82,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 
 	// [MACH-001] Create connected machine via manage-only key.
 	var created protocol.MachineTokenResponse
-	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "dev-box"}, manageKeyRes.Token, &created)
+	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "dev-box", Agents: protocol.AllAgents()}, manageKeyRes.Token, &created)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 create machine, got %d", resp.StatusCode)
 	}
@@ -91,7 +91,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 	}
 
 	// Duplicate name returns 409 name_taken.
-	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "dev-box"}, manageKeyRes.Token, &errEnv)
+	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "dev-box", Agents: protocol.AllAgents()}, manageKeyRes.Token, &errEnv)
 	if resp.StatusCode != http.StatusConflict || errEnv.Error.Code != protocol.ErrNameTaken {
 		t.Fatalf("expected 409 name_taken, got %d %+v", resp.StatusCode, errEnv)
 	}
@@ -330,7 +330,7 @@ func TestMachineActorBashShowToolsCLIAndIsolateFileBridge(t *testing.T) {
 
 	// Create and connect a real acentric-machine daemon.
 	var created protocol.MachineTokenResponse
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "worker-box"}, "", &created)
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "worker-box", Agents: protocol.AllAgents()}, "", &created)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create machine: %d", resp.StatusCode)
 	}
@@ -563,7 +563,7 @@ func TestScheduledBashChecksQuietWakeAndFailureCeiling(t *testing.T) {
 	}, "", &acc)
 
 	var created protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "sched-box"}, "", &created)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "sched-box", Agents: protocol.AllAgents()}, "", &created)
 	rt.StartLoopbackDaemon(t, created.Machine.ID, created.Token)
 
 	agentCode := "// sched-bash-agent"
@@ -742,12 +742,13 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 	// [MACH-011] Provision a sandbox using the custom template and wait for its daemon to come online.
 	var sbMachine protocol.Machine
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+		Agents:             protocol.AllAgents(),
 		Account:            "acme-cloud",
 		Name:               "sb-alpha",
 		Template:           "python-ml",
 		Size:               protocol.SandboxSizeSpec{Preset: "small"},
 		IdleTimeoutSeconds: 600,
-		Wait:               10,
+		Wait:               seconds(10),
 	}, "", &sbMachine)
 	if resp.StatusCode != http.StatusCreated || sbMachine.Kind != protocol.MachineSandbox || !sbMachine.Online || sbMachine.Sandbox == nil || sbMachine.Sandbox.State != protocol.SandboxRunning {
 		t.Fatalf("expected online running sandbox, got %d %+v", resp.StatusCode, sbMachine)
@@ -855,7 +856,8 @@ func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
 
 	var sb protocol.Machine
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Account: "early-cloud", Name: "sb-early", Size: protocol.SandboxSizeSpec{Preset: "small"}, Wait: 10,
+		Agents:  protocol.AllAgents(),
+		Account: "early-cloud", Name: "sb-early", Size: protocol.SandboxSizeSpec{Preset: "small"}, Wait: seconds(10),
 	}, "", &sb)
 	if resp.StatusCode != http.StatusCreated || !sb.Enrolled || !sb.Online || sb.Sandbox == nil || sb.Sandbox.State != protocol.SandboxRunning {
 		t.Fatalf("expected an enrolled, online, running sandbox, got %d %+v", resp.StatusCode, sb)
@@ -877,3 +879,6 @@ func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
 		t.Fatalf("expected the provider to be asked to stop it once, got %d", stops)
 	}
 }
+
+// seconds is a number of seconds to give where a request takes it as optional.
+func seconds(n int) *int { return &n }

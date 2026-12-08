@@ -251,7 +251,7 @@ func TestLiveEngineStatsAndAuditLog(t *testing.T) {
 
 	// Connect one online machine.
 	var mach protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "stats-box"}, "", &mach)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "stats-box", Agents: protocol.AllAgents()}, "", &mach)
 	rt.StartLoopbackDaemon(t, mach.Machine.ID, mach.Token)
 
 	// Advance clock by 5s and check GET /v1/stats. The daemon is connected before the server
@@ -492,9 +492,9 @@ func TestServerUpdatesMachineUpgradesAndTemplateRebuild(t *testing.T) {
 
 	// [SRV-023] Single & bulk machine daemon upgrades over WS with SHA-256 verification.
 	var m1, m2, mOff protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "old-box-1"}, "", &m1)
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "old-box-2"}, "", &m2)
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "offline-box"}, "", &mOff)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "old-box-1", Agents: protocol.AllAgents()}, "", &m1)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "old-box-2", Agents: protocol.AllAgents()}, "", &m2)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "offline-box", Agents: protocol.AllAgents()}, "", &mOff)
 
 	rt.StartOutdatedLoopbackDaemon(t, m1.Machine.ID, m1.Token, "0.0.1-old")
 	rt.StartOutdatedLoopbackDaemon(t, m2.Machine.ID, m2.Token, "0.0.1-old")

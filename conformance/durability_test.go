@@ -301,7 +301,7 @@ func TestDetachedAsyncBashAndCodeTasks(t *testing.T) {
 
 	// Create and connect a loopback machine daemon for bash execution.
 	var createdMachine protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "async-box"}, "", &createdMachine)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "async-box", Agents: protocol.AllAgents()}, "", &createdMachine)
 	rt.StartLoopbackDaemon(t, createdMachine.Machine.ID, createdMachine.Token)
 
 	def := protocol.AgentDefinition{
@@ -553,7 +553,7 @@ func TestMultimodalContentPartsAndProviderPayloads(t *testing.T) {
 
 	// Connect loopback daemon for `show` image verification via bash.
 	var createdMachine protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "mm-box"}, "", &createdMachine)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "mm-box", Agents: protocol.AllAgents()}, "", &createdMachine)
 	rt.StartLoopbackDaemon(t, createdMachine.Machine.ID, createdMachine.Token)
 
 	pngB64 := base64.StdEncoding.EncodeToString(minimalValidPNG)

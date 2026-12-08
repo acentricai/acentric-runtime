@@ -23,7 +23,7 @@ import (
 func enrolledMachine(t *testing.T, rt *harness.Runtime, name string) (string, string) {
 	t.Helper()
 	var created protocol.MachineTokenResponse
-	if resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: name}, "", &created); resp.StatusCode != http.StatusCreated {
+	if resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: name, Agents: protocol.AllAgents()}, "", &created); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create machine %s: %d", name, resp.StatusCode)
 	}
 	return created.Machine.ID, created.Token
@@ -516,14 +516,14 @@ func TestMachinesAddPrintsHowToInstall(t *testing.T) {
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 	var key protocol.CreateKeyResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/keys", protocol.CreateKeyRequest{Name: "cli", Scope: protocol.KeyScope{Kind: protocol.ScopeEngine}}, "", &key)
-	out, errOut, code := harness.RunCLI(t, map[string]string{"ACENTRIC_SERVER": rt.BaseURL, "ACENTRIC_TOKEN": key.Token}, "", "machines", "add", "laptop")
+	out, errOut, code := harness.RunCLI(t, map[string]string{"ACENTRIC_SERVER": rt.BaseURL, "ACENTRIC_TOKEN": key.Token}, "", "machines", "add", "laptop", "--all-agents")
 	if code != 0 {
 		t.Fatalf("machines add: %d %s", code, errOut)
 	}
 	var m protocol.Machine
 	rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/machines/laptop", nil, "", &m)
 	for _, want := range []string{
-		"Created machine laptop (" + m.ID + ").",
+		"Added the machine laptop (" + m.ID + "), for every agent.",
 		"curl -fsSL " + rt.BaseURL + "/install.sh | sh",
 		"acentric-machine enrol --server " + rt.BaseURL + " --id " + m.ID + " --token ",
 		"acentric-machine connect",

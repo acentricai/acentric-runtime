@@ -486,7 +486,7 @@ func parseFlags(args []string) *parsedFlags {
 	}
 	boolOnly := map[string]bool{
 		"force": true, "default": true, "dry-run": true, "no-activate": true,
-		"all": true, "follow": true, "refresh": true, "quiet": true, "running": true,
+		"all": true, "all-agents": true, "follow": true, "refresh": true, "quiet": true, "running": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

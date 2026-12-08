@@ -27,15 +27,19 @@ func (s *Store) CreateMachine(ctx context.Context, m core.MachineRecord) error {
 	}
 	enrolled := boolInt(m.Enrolled)
 	online := boolInt(m.Online)
-	_, err := s.db.ExecContext(ctx,
+	agents, err := json.Marshal(m.Agents)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO machines (
 			id, name, kind, enrolled, public_key, enrol_token_hash, enrol_expires_at,
 			online, os, arch, home, hostname, version, sandbox_account_id, sandbox_json,
-			created_at, enrolled_at, last_seen_at, last_activity_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			created_at, enrolled_at, last_seen_at, last_activity_at, agents_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.Name, string(m.Kind), enrolled, m.PublicKey, m.EnrolTokenHash, m.EnrolExpiresAt,
 		online, m.OS, m.Arch, m.Home, m.Hostname, m.Version, sandboxAccountID, sandboxJSON,
-		m.CreatedAt, m.EnrolledAt, m.LastSeenAt, m.LastActivityAt,
+		m.CreatedAt, m.EnrolledAt, m.LastSeenAt, m.LastActivityAt, string(agents),
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -104,16 +108,21 @@ func (s *Store) UpdateMachine(ctx context.Context, m core.MachineRecord) error {
 		str := string(b)
 		sandboxJSON = &str
 	}
+	agents, err := json.Marshal(m.Agents)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE machines
 		 SET name = ?, enrolled = ?, public_key = ?, enrol_token_hash = ?, enrol_expires_at = ?,
 		     online = ?, os = ?, arch = ?, home = ?, hostname = ?, version = ?,
-		     sandbox_account_id = ?, sandbox_json = ?, enrolled_at = ?, last_seen_at = ?, last_activity_at = ?
+		     sandbox_account_id = ?, sandbox_json = ?, enrolled_at = ?, last_seen_at = ?, last_activity_at = ?,
+		     agents_json = ?
 		 WHERE id = ?`,
 		m.Name, boolInt(m.Enrolled), m.PublicKey, m.EnrolTokenHash, m.EnrolExpiresAt,
 		boolInt(m.Online), m.OS, m.Arch, m.Home, m.Hostname, m.Version,
 		sandboxAccountID, sandboxJSON, m.EnrolledAt, m.LastSeenAt, m.LastActivityAt,
-		m.ID,
+		string(agents), m.ID,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -126,6 +135,45 @@ func (s *Store) UpdateMachine(ctx context.Context, m core.MachineRecord) error {
 		return core.ErrNotFound
 	}
 	return nil
+}
+
+// MachinesOfActors are the machines the actors of the agents that are not archived, or the
+// actors, work on.
+func (s *Store) MachinesOfActors(ctx context.Context, agentIDs, actorIDs []string) ([]string, error) {
+	if len(agentIDs) == 0 && len(actorIDs) == 0 {
+		return nil, nil
+	}
+	marks := func(n int) string {
+		if n == 0 {
+			return "NULL"
+		}
+		return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
+	}
+	args := make([]any, 0, len(agentIDs)+len(actorIDs))
+	for _, id := range agentIDs {
+		args = append(args, id)
+	}
+	for _, id := range actorIDs {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT machine_id FROM actors
+		 WHERE machine_id IS NOT NULL
+		   AND ((agent_id IN (`+marks(len(agentIDs))+`) AND status != 'archived')
+		     OR id IN (`+marks(len(actorIDs))+`))`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) DeleteMachine(ctx context.Context, id string) error {
@@ -418,7 +466,7 @@ func (s *Store) DeleteSandboxTemplate(ctx context.Context, accountID, id string)
 const selectMachineCols = `SELECT
 	id, name, kind, enrolled, public_key, enrol_token_hash, enrol_expires_at,
 	online, os, arch, home, hostname, version, sandbox_json,
-	created_at, enrolled_at, last_seen_at, last_activity_at
+	created_at, enrolled_at, last_seen_at, last_activity_at, agents_json
 FROM machines`
 
 func scanMachine(row rowScanner) (*core.MachineRecord, error) {
@@ -436,17 +484,21 @@ func scanMachine(row rowScanner) (*core.MachineRecord, error) {
 		sandboxJSON sql.NullString
 		enrolledAt  sql.NullInt64
 		lastSeenAt  sql.NullInt64
+		agentsJSON  string
 	)
 	err := row.Scan(
 		&rec.ID, &rec.Name, &kind, &enrolled, &rec.PublicKey, &rec.EnrolTokenHash, &enrolExp,
 		&online, &osStr, &archStr, &homeStr, &hostStr, &verStr, &sandboxJSON,
-		&rec.CreatedAt, &enrolledAt, &lastSeenAt, &rec.LastActivityAt,
+		&rec.CreatedAt, &enrolledAt, &lastSeenAt, &rec.LastActivityAt, &agentsJSON,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(agentsJSON), &rec.Agents); err != nil {
+		return nil, fmt.Errorf("the agents of machine %s: %w", rec.ID, err)
 	}
 	rec.Kind = protocol.MachineKind(kind)
 	rec.Enrolled = enrolled == 1

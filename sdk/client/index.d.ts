@@ -133,6 +133,7 @@ export interface AcentricClient {
     get(account: string, opts?: RequestOptions): Promise<Record<string, unknown>>;
     update(account: string, body: Record<string, unknown>, opts?: RequestOptions): Promise<Record<string, unknown>>;
     delete(account: string, opts?: RequestOptions): Promise<void>;
+    sandboxes(account: string, opts?: RequestOptions): Promise<{ items: Record<string, unknown>[] }>;
     templates: {
       list(account: string, opts?: RequestOptions): Promise<{ items: Record<string, unknown>[] }>;
       create(account: string, body: Record<string, unknown>, opts?: RequestOptions): Promise<Record<string, unknown>>;
@@ -145,7 +146,7 @@ export interface AcentricClient {
     create(body: Record<string, unknown>, opts?: RequestOptions): Promise<Record<string, unknown>>;
   };
   machines: {
-    create(body: { name: string }, opts?: RequestOptions): Promise<{ machine: Record<string, unknown>; token: string; expiresAt: number }>;
+    create(body: { name: string; agents?: '*' | string[] }, opts?: RequestOptions): Promise<{ machine: Record<string, unknown>; token: string; expiresAt: number }>;
     list(query?: Record<string, unknown>, opts?: RequestOptions): Promise<{ items: Record<string, unknown>[] }>;
     get(machine: string, opts?: RequestOptions): Promise<Record<string, unknown>>;
     update(machine: string, body: Record<string, unknown>, opts?: RequestOptions): Promise<Record<string, unknown>>;

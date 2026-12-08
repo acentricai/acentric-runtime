@@ -182,7 +182,7 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 		t.Fatalf("expected 404 not_found for a machine that is not there, got %d %+v", resp.StatusCode, env)
 	}
 	var box protocol.MachineTokenResponse
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "box"}, "", &box)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "box", Agents: protocol.AllAgents()}, "", &box)
 
 	// Invalid configuration -> 400 invalid_configuration
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/support/actors", protocol.CreateActorRequest{
