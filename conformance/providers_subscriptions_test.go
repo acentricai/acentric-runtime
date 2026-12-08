@@ -135,6 +135,45 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 	if oaiRes.Usage.Cost == nil || math.Abs(oaiRes.Usage.Cost.USD-0.495) > 1e-9 {
 		t.Fatalf("expected openai long-context flex + search cost=$0.495, got %+v", oaiRes.Usage.Cost)
 	}
+
+	t.Run("An answer is priced by the tier that served it", func(t *testing.T) {
+		var answer string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(answer))
+		}))
+		defer srv.Close()
+		// gpt-6.2-sol: in=2, out=10 -> 1,000 in and 100 out is $0.003 at the standard price.
+		const standard = (1000*2.0 + 100*10.0) / 1e6
+		before := time.Date(2027, 2, 28, 12, 0, 0, 0, time.UTC).Unix()
+		after := time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC).Unix()
+		for _, c := range []struct {
+			tier    string
+			created int64
+			cost    float64 // -1 is none
+		}{
+			{"default", before, standard},
+			{"priority", before, 2 * standard},
+			{"fast", before, 2 * standard},
+			{"ultrafast", before, 3 * standard},
+			{"ultrafast", after, 6 * standard},
+			{"scale", before, -1},
+		} {
+			answer = fmt.Sprintf(`{"object":"response","status":"completed","model":"gpt-6.2-sol","service_tier":%q,"created_at":%d,
+				"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],
+				"usage":{"input_tokens":1000,"output_tokens":100}}`, c.tier, c.created)
+			res, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+				Provider: "openai", APIKey: "sk-oai", BaseURL: srv.URL, Model: "gpt-6.2-sol",
+				Messages: []harness.TurnMessage{{Role: "user", Text: "tier"}},
+			})
+			if pe != nil {
+				t.Fatalf("%s: %+v", c.tier, pe)
+			}
+			if c.cost < 0 && res.Usage.Cost != nil || c.cost >= 0 && (res.Usage.Cost == nil || math.Abs(res.Usage.Cost.USD-c.cost) > 1e-12) {
+				t.Fatalf("%s at %d: expected cost %v, got %+v", c.tier, c.created, c.cost, res.Usage.Cost)
+			}
+		}
+	})
 }
 
 func TestFireworksProviderContract(t *testing.T) {

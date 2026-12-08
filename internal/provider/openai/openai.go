@@ -185,7 +185,11 @@ var Profile = responses.Profile{
 	Pricing: modelPricing,
 	PriceMultiplier: func(response map[string]any) (float64, bool) {
 		tier, _ := response["service_tier"].(string)
-		return serviceTierMultiplier(tier)
+		served := time.Now()
+		if at, ok := response["created_at"].(float64); ok && at > 0 {
+			served = time.Unix(int64(at), 0)
+		}
+		return serviceTierMultiplier(tier, served)
 	},
 	SearchPrice:    webSearchPrice,
 	HasSearchPrice: true,
@@ -420,14 +424,27 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	return msg
 }
 
+// ultrafastDoubles is when ultrafast goes from three times the standard price to six:
+// 2027-03-01, Pacific time.
+var ultrafastDoubles = time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC)
+
 // serviceTierMultiplier is what standard prices are multiplied by for the tier that served a
-// response. Another tier has no price here.
-func serviceTierMultiplier(tier string) (float64, bool) {
+// response, at the time it was served. A call asked for as priority comes back as "fast".
+// Another tier has no price here: a background answer says "default", and not which of its
+// two discounts it had.
+func serviceTierMultiplier(tier string, served time.Time) (float64, bool) {
 	switch tier {
 	case "", "default":
 		return 1.0, true
 	case "flex":
 		return 0.5, true
+	case "priority", "fast":
+		return 2.0, true
+	case "ultrafast":
+		if served.Before(ultrafastDoubles) {
+			return 3.0, true
+		}
+		return 6.0, true
 	default:
 		return 0, false
 	}

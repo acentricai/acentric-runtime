@@ -52,6 +52,23 @@ changes the tools.
 A compaction call ends its input with a `compaction_trigger` item. The item that comes back
 stands for everything before it.
 
+### An answer is priced by the tier that served it
+
+The engine asks for no tier, but an organisation can have one set for it. The answer's
+`service_tier` multiplies the standard price:
+
+| `service_tier`        | Price                                          |
+| --------------------- | ---------------------------------------------- |
+| `default`, or none    | 1×                                             |
+| `flex`                | 0.5×                                           |
+| `priority`, `fast`    | 2×                                             |
+| `ultrafast`           | 3×, and 6× for an answer from 2027-03-01, Pacific time |
+| any other             | no cost                                        |
+
+A call asked for as `priority` comes back as `fast`. Only Astra and Sol take `ultrafast`, and only
+Terra and Luna take `flex`. A background answer says `default`, not which of its two discounts
+(0.7× and 0.6×) it had, so it is priced as `default`. The engine never asks for one.
+
 ## Failures
 
 | OpenAI says                                         | The engine's failure | Tried again |
@@ -70,9 +87,6 @@ OpenAI never refuses reasoning: it drops what is no good without a word. So ther
 - **Tools change in place on OpenAI.** The docs add tools with an `additional_tools` item, so the
   prefix stays the same. We send the whole list each call, so a change drops the reasoning on the
   6.2 models.
-- **Some tiers are not priced.** Priority (about 2×), ultrafast (3×, then 6× from 2027-03-01) and
-  background (0.7× and 0.6×) answers have no cost. Flex is priced at 0.5×, but the 6.2 models do
-  not offer it.
 - **A missing code.** `api_key_spend_limit_exceeded` is not one of the limits we know.
 
 ## Checked with real calls
@@ -92,3 +106,12 @@ On 2026-12-09, reading `input_transformations`:
 - A `compaction_trigger` call returns only the compaction item, with no `configuration_update`.
   After a compaction, the engine sends calls with the actor's own level again, so nothing is
   lost.
+
+On 2026-12-09, asking each tier for a short answer:
+
+- `priority` is taken by all four, and comes back as `fast`.
+- `ultrafast` is taken by Astra and Sol, and comes back as `ultrafast`. Luna refuses it.
+- `flex` is taken by Luna, and refused by Sol: "Use background=true with
+  background_options.completion_window instead."
+- A background call comes back `queued`, with `service_tier: "default"` and no window.
+- The tiers Luna names are `auto`, `default`, `fast`, `flex` and `priority`.
