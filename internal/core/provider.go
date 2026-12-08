@@ -135,6 +135,8 @@ const (
 	StopToolUse   StopReason = "tool_use"
 	StopPauseTurn StopReason = "pause_turn"
 	StopRefusal   StopReason = "refusal"
+	// StopContentFilter is an answer the provider cut off for what it said.
+	StopContentFilter StopReason = "content_filter"
 )
 
 // GenerateResult returns the provider-native AssistantMessage plus normalized usage/cost.

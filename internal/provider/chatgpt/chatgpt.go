@@ -3,8 +3,6 @@
 package chatgpt
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -17,16 +15,15 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/provider/responses"
 )
 
 const (
@@ -82,7 +79,10 @@ type Options struct {
 
 // Provider implements core.ModelProvider, core.SignInReauthProvider, and core.CredentialRenewer for ChatGPT plans.
 type Provider struct {
+	// httpClient signs in and out; callClient makes the calls of the model, whose limits are
+	// httpcall's.
 	httpClient *http.Client
+	callClient *http.Client
 	issuer     string
 	apiBaseURL string
 	hostID     string
@@ -101,7 +101,10 @@ var (
 
 // New constructs a ChatGPT plan provider.
 func New(opts Options) *Provider {
-	client := opts.HTTPClient
+	client, callClient := opts.HTTPClient, opts.HTTPClient
+	if callClient == nil {
+		callClient = httpcall.Client()
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Minute}
 	}
@@ -123,6 +126,7 @@ func New(opts Options) *Provider {
 	}
 	return &Provider{
 		httpClient: client,
+		callClient: callClient,
 		issuer:     issuer,
 		apiBaseURL: apiBase,
 		hostID:     hostID,
@@ -459,103 +463,69 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		payload["tools"] = tools
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return core.GenerateResult{}, err
-	}
-
 	apiBase := p.apiBaseURL
 	if req.BaseURL != "" {
 		apiBase = strings.TrimRight(req.BaseURL, "/")
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, apiBase+"/v1/responses", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return core.GenerateResult{}, err
+	headers := map[string]string{
+		"Accept":        "text/event-stream",
+		"Authorization": "Bearer " + req.Credential.Expose(),
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("Authorization", "Bearer "+req.Credential.Expose())
+	// Without it, a plan keeps nothing of a conversation for its next call, whatever its
+	// prompt_cache_key.
 	if req.SessionID != "" {
-		httpReq.Header.Set("session-id", req.SessionID)
+		headers["session-id"] = req.SessionID
 	}
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		return core.GenerateResult{}, classifyPlanError(resp.StatusCode, resp.Header, string(errBody))
-	}
-
-	rawResponse, err := readResponsesStreamOrJSON(resp.Header.Get("Content-Type"), resp.Body)
+	answer, err := httpcall.Post(ctx, p.callClient, httpcall.Request{
+		Label:    profile.Label,
+		URL:      apiBase + "/v1/responses",
+		Headers:  headers,
+		Body:     payload,
+		Streamed: true,
+	})
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-
-	var parsed struct {
-		Model             string `json:"model"`
-		Status            string `json:"status"`
-		IncompleteDetails *struct {
-			Reason string `json:"reason"`
-		} `json:"incomplete_details"`
-		Output []map[string]any `json:"output"`
-		Usage  struct {
-			InputTokens        int `json:"input_tokens"`
-			OutputTokens       int `json:"output_tokens"`
-			InputTokensDetails struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-			OutputTokensDetails struct {
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
+	if !answer.OK() {
+		return core.GenerateResult{}, responses.HTTPFailure(profile, answer)
 	}
-	if err := json.Unmarshal(rawResponse, &parsed); err != nil {
-		return core.GenerateResult{}, fmt.Errorf("decode chatgpt response: %w", err)
-	}
-	if parsed.Model != "" {
-		model = parsed.Model
-	}
-
-	webSearches := 0
-	for _, item := range parsed.Output {
-		if typ, _ := item["type"].(string); typ == "web_search_call" {
-			webSearches++
+	// It answers as a stream of events; a server that answers as JSON is read as JSON.
+	body := answer.JSON()
+	if strings.Contains(strings.ToLower(answer.Header.Get("Content-Type")), "text/event-stream") {
+		assembled, err := responses.Assemble(profile, answer.Text)
+		if err != nil {
+			return core.GenerateResult{}, err
 		}
+		body = assembled
 	}
-	uncachedIn := parsed.Usage.InputTokens - parsed.Usage.InputTokensDetails.CachedTokens
-	if uncachedIn < 0 {
-		uncachedIn = 0
+	result, err := responses.ReadAnswer(profile, model, body)
+	if err != nil {
+		return core.GenerateResult{}, err
 	}
-	usage := protocol.Usage{
-		TotalInput:  parsed.Usage.InputTokens,
-		Input:       uncachedIn,
-		CacheRead:   parsed.Usage.InputTokensDetails.CachedTokens,
-		Output:      parsed.Usage.OutputTokens,
-		Reasoning:   parsed.Usage.OutputTokensDetails.ReasoningTokens,
-		WebSearches: webSearches,
-		DurationMs:  p.now().Sub(start).Milliseconds(),
-	}
-	usage.Cost = pricing.Estimate(usage, openai.CatalogPricing()[model], pricing.Options{
-		Multiplier:      1,
-		WebSearchUSD:    webSearchPrice,
-		HasWebSearchFee: true,
-	})
+	result.Usage.DurationMs = p.now().Sub(start).Milliseconds()
+	return result, nil
+}
 
-	return core.GenerateResult{
-		Message: protocol.AssistantMessage{
-			Role:     "assistant",
-			Provider: "chatgpt",
-			API:      apiFormat,
-			Model:    model,
-			Content:  parsed.Output,
-		},
-		Usage:      usage,
-		StopReason: openai.StopReasonOf(parsed.Status, parsed.IncompleteDetails != nil && parsed.IncompleteDetails.Reason == "max_output_tokens", parsed.Output),
-	}, nil
+// profile is how ChatGPT's responses are read: as OpenAI's, at OpenAI's standard prices, with
+// the plan's own failures.
+var profile = responses.Profile{
+	ID:              "chatgpt",
+	Label:           "ChatGPT",
+	API:             apiFormat,
+	Pricing:         openai.CatalogPricing(),
+	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
+	SearchPrice:     webSearchPrice,
+	HasSearchPrice:  true,
+	Classify: func(f responses.Failure, message string) *core.ProviderError {
+		code := f.Code
+		if code == "" {
+			code = f.Type
+		}
+		if failure := classifyPlanCode(code, f.Message); failure != nil {
+			return failure
+		}
+		return openai.TooLong(f, message)
+	},
 }
 
 func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {
@@ -764,175 +734,7 @@ func parseSession(raw []byte) (*chatGPTSession, error) {
 	return &sess, nil
 }
 
-func readResponsesStreamOrJSON(contentType string, body io.Reader) ([]byte, error) {
-	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") {
-		b, err := io.ReadAll(body)
-		if err != nil {
-			return nil, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-		}
-		return b, nil
-	}
-
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	var dataLines []string
-	var completedResp json.RawMessage
-	// The last event carries the response but not always its output: each finished item comes
-	// in its own response.output_item.done, so the output is those, in output_index order.
-	type doneItem struct {
-		index int
-		item  json.RawMessage
-	}
-	var items []doneItem
-
-	flushEvent := func() error {
-		if len(dataLines) == 0 {
-			return nil
-		}
-		joined := strings.TrimSpace(strings.Join(dataLines, "\n"))
-		dataLines = nil
-		if joined == "" || joined == "[DONE]" {
-			return nil
-		}
-		var evt struct {
-			Type        string          `json:"type"`
-			Response    json.RawMessage `json:"response"`
-			Item        json.RawMessage `json:"item"`
-			OutputIndex *int            `json:"output_index"`
-			Error       struct {
-				Code    string `json:"code"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(joined), &evt); err != nil {
-			return nil
-		}
-		switch evt.Type {
-		case "response.output_item.done":
-			if len(evt.Item) > 0 {
-				index := len(items)
-				if evt.OutputIndex != nil {
-					index = *evt.OutputIndex
-				}
-				items = append(items, doneItem{index: index, item: evt.Item})
-			}
-		case "response.completed", "response.done", "response.incomplete":
-			if len(evt.Response) > 0 {
-				completedResp = evt.Response
-			}
-		case "response.failed":
-			return classifyPlanErrorBody(http.StatusBadRequest, evt.Response)
-		case "error":
-			code := evt.Error.Code
-			if code == "" {
-				code = evt.Error.Type
-			}
-			return classifyPlanCode(code, evt.Error.Message, http.StatusBadRequest)
-		}
-		return nil
-	}
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if err := flushEvent(); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
-	}
-	if err := flushEvent(); err != nil {
-		return nil, err
-	}
-	if len(completedResp) == 0 {
-		return nil, &core.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT stream ended without a completed response", Retryable: true}
-	}
-	if len(items) == 0 {
-		return completedResp, nil
-	}
-	var response map[string]json.RawMessage
-	if err := json.Unmarshal(completedResp, &response); err != nil {
-		return completedResp, nil
-	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].index < items[j].index })
-	output := make([]json.RawMessage, len(items))
-	for i, it := range items {
-		output[i] = it.item
-	}
-	response["output"], _ = json.Marshal(output)
-	return json.Marshal(response)
-}
-
-func classifyPlanError(status int, headers http.Header, body string) error {
-	var parsed struct {
-		Error struct {
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal([]byte(body), &parsed)
-	code := parsed.Error.Code
-	if code == "" {
-		code = parsed.Error.Type
-	}
-	msg := parsed.Error.Message
-	if msg == "" {
-		msg = strings.TrimSpace(body)
-	}
-	if err := classifyPlanCode(code, msg, status); err != nil {
-		return err
-	}
-
-	retryAfterMs := int64(0)
-	if secs, err := strconv.ParseInt(strings.TrimSpace(headers.Get("Retry-After")), 10, 64); err == nil && secs > 0 {
-		retryAfterMs = secs * 1000
-	}
-	lower := strings.ToLower(msg)
-	if status == http.StatusBadRequest && (strings.Contains(lower, "exceeds the context window") || strings.Contains(lower, "maximum context length")) {
-		return &core.ProviderError{Kind: protocol.FailureContextLength, Message: msg}
-	}
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return &core.ProviderError{Kind: protocol.FailureAuth, Message: msg}
-	case http.StatusTooManyRequests:
-		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: msg, Retryable: true, RetryAfterMs: retryAfterMs}
-	case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
-		return &core.ProviderError{Kind: protocol.FailureOverloaded, Message: msg, Retryable: true, RetryAfterMs: retryAfterMs}
-	case http.StatusBadRequest:
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: msg}
-	default:
-		return &core.ProviderError{Kind: protocol.FailureOther, Message: msg, Retryable: status >= 500}
-	}
-}
-
-func classifyPlanErrorBody(status int, respRaw json.RawMessage) error {
-	var parsed struct {
-		Error struct {
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(respRaw, &parsed)
-	code := parsed.Error.Code
-	if code == "" {
-		code = parsed.Error.Type
-	}
-	if err := classifyPlanCode(code, parsed.Error.Message, status); err != nil {
-		return err
-	}
-	return &core.ProviderError{Kind: protocol.FailureOther, Message: parsed.Error.Message}
-}
-
-func classifyPlanCode(code, message string, status int) error {
+func classifyPlanCode(code, message string) *core.ProviderError {
 	switch code {
 	case "subscription_sharing_usage_limit_exceeded":
 		return &core.ProviderError{
@@ -951,7 +753,6 @@ func classifyPlanCode(code, message string, status int) error {
 	case "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context":
 		return &core.ProviderError{Kind: protocol.FailureAuth, Message: nonEmpty(message, code)}
 	default:
-		_ = status
 		return nil
 	}
 }

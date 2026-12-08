@@ -327,16 +327,16 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 		if req["thinking"] == nil {
 			t.Errorf("expected thinking config on anthropic request")
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
+		harness.WriteAnthropicStream(t, w, `{
 			"model": "claude-sonnet-5-5",
 			"content": [
 				{"type": "thinking", "thinking": "Let me inspect the order."},
 				{"type": "text", "text": "Checking order #42."},
 				{"type": "tool_use", "id": "tu_1", "name": "get_order", "input": {"id": 42}}
 			],
+			"stop_reason": "tool_use",
 			"usage": {"input_tokens": 100, "cache_read_input_tokens": 50, "output_tokens": 40}
-		}`))
+		}`)
 	}))
 	defer anthServer.Close()
 
@@ -413,6 +413,7 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
+			"object": "response", "status": "completed",
 			"model": "gpt-6.2-sol",
 			"output": [
 				{"type": "reasoning", "summary": [{"type": "summary_text", "text": "Reasoning on oai."}]},
