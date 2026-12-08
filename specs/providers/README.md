@@ -7,4 +7,11 @@ through the accounts the owner adds.
 - [API](api.md)
 - [Types](types.md)
 - [Behaviour](behaviour.md)
-- Calling providers
+- [Properties](properties.md)
+- [Reasoning](reasoning.md)
+- [Compaction](compaction.md)
+- [Anthropic](anthropic.md)
+- [OpenAI](openai.md)
+- [ChatGPT](chatgpt.md)
+- [Fireworks](fireworks.md)
+- [Claude](claude.md)
