@@ -917,7 +917,7 @@ func addUsageToTotals(t *protocol.UsageTotals, c UsageCallRecord) {
 	}
 	t.TotalInput += c.TotalInput
 	t.Input += c.Input
-	t.CachedInput += c.CachedInput
+	t.CacheRead += c.CacheRead
 	t.CacheWrite += c.CacheWrite
 	t.Output += c.Output
 	t.Reasoning += c.Reasoning
@@ -1038,7 +1038,7 @@ func toUsageCallDTO(r UsageCallRecord) protocol.UsageCall {
 		Failure:     r.Failure,
 		TotalInput:  r.TotalInput,
 		Input:       r.Input,
-		CachedInput: r.CachedInput,
+		CacheRead: r.CacheRead,
 		CacheWrite:  r.CacheWrite,
 		Output:      r.Output,
 		Reasoning:   r.Reasoning,

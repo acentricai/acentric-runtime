@@ -2479,7 +2479,7 @@ func (h *Harness) recordModelUsage(ctx context.Context, actor *ActorRecord, rc r
 	} else {
 		rec.TotalInput = int64(res.Usage.TotalInput)
 		rec.Input = int64(res.Usage.Input)
-		rec.CachedInput = int64(res.Usage.CacheRead)
+		rec.CacheRead = int64(res.Usage.CacheRead)
 		rec.CacheWrite = int64(res.Usage.CacheWrite)
 		rec.Output = int64(res.Usage.Output)
 		rec.Reasoning = int64(res.Usage.Reasoning)

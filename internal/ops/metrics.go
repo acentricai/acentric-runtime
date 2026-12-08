@@ -159,7 +159,7 @@ func (m *Metrics) ObserveModelCall(rec core.UsageCallRecord) {
 	for _, t := range []struct {
 		name string
 		n    int64
-	}{{"input", rec.Input}, {"output", rec.Output}, {"cache_read", rec.CachedInput}, {"cache_write", rec.CacheWrite}} {
+	}{{"input", rec.Input}, {"output", rec.Output}, {"cache_read", rec.CacheRead}, {"cache_write", rec.CacheWrite}} {
 		m.inc(m.modelTokens, float64(t.n), rec.Provider, rec.Model, t.name)
 	}
 	if rec.Cost != nil {
