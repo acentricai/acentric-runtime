@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,28 +38,37 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Printf("acentric-server %s (%s)\n", protocol.Version, protocol.Channel)
+		return
+	}
+	s, err := readSettings(os.Getenv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "The server was not started: %v\n", err)
+		os.Exit(2)
+	}
+	logger := newLogger(s.LogFormat, s.LogLevel, os.Stdout, os.Stderr)
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "restore":
-			runRestoreSubcommand(logger, os.Args[2:])
+			runRestoreSubcommand(logger, s, os.Args[2:])
 			return
 		case "reseal":
-			runResealSubcommand(logger, os.Args[2:])
+			runResealSubcommand(logger, s, os.Args[2:])
 			return
 		case "serve":
-			runServe(logger, os.Args[2:])
+			runServe(logger, s, os.Args[2:])
 			return
 		}
 	}
-	runServe(logger, os.Args[1:])
+	runServe(logger, s, os.Args[1:])
 }
 
-func runRestoreSubcommand(logger *slog.Logger, args []string) {
+func runRestoreSubcommand(logger *slog.Logger, s settings, args []string) {
 	fs := flag.NewFlagSet("restore", flag.ExitOnError)
 	archive := fs.String("archive", "", "Path to backup .tar.gz archive")
-	dataDir := fs.String("data-dir", ".acentric", "Target data directory to restore into")
+	dataDir := fs.String("data-dir", s.Data, "Target data directory to restore into")
 	shaHex := fs.String("sha256", "", "Optional expected SHA-256 hex digest of archive")
 	force := fs.Bool("force", false, "Allow restoring into a non-empty target directory")
 	_ = fs.Parse(args)
@@ -85,15 +91,19 @@ func runRestoreSubcommand(logger *slog.Logger, args []string) {
 	)
 }
 
-func runResealSubcommand(logger *slog.Logger, args []string) {
+// runResealSubcommand seals every sealed value again with ACENTRIC_SECRET_KEY, with no server
+// running on the data: after it, the keys in ACENTRIC_SECRET_KEYS_OLD seal nothing, and may go.
+func runResealSubcommand(logger *slog.Logger, s settings, args []string) {
 	fs := flag.NewFlagSet("reseal", flag.ExitOnError)
-	dataDir := fs.String("data-dir", ".acentric", "Directory containing acentric.db and master.key")
-	storageBackend := fs.String("storage-backend", os.Getenv("ACENTRIC_STORAGE_BACKEND"), "Storage backend (sqlite or postgres)")
-	databaseURL := fs.String("database-url", os.Getenv("ACENTRIC_DATABASE_URL"), "PostgreSQL connection URL when using postgres backend")
-	newKeyHex := fs.String("new-key", "", "Optional 64-char hex 32-byte master key (generated randomly if omitted)")
-	oldKeysCSV := fs.String("old-keys", os.Getenv("ACENTRIC_OLD_MASTER_KEYS"), "Optional comma-separated legacy master keys (hex)")
+	dataDir := fs.String("data-dir", s.Data, "Directory containing acentric.db")
+	storageBackend := fs.String("storage-backend", s.StorageBackend, "Storage backend (sqlite or postgres)")
+	databaseURL := fs.String("database-url", s.DatabaseURL, "PostgreSQL connection URL when using postgres backend")
 	_ = fs.Parse(args)
 
+	if s.SecretKey == nil {
+		logger.Error("ACENTRIC_SECRET_KEY is what values are sealed with again, and is not given")
+		os.Exit(1)
+	}
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
 	var store core.Store
 	if backend == core.StoragePostgres {
@@ -127,58 +137,46 @@ func runResealSubcommand(logger *slog.Logger, args []string) {
 		store = sqStore
 	}
 
-	targetKey := strings.TrimSpace(*newKeyHex)
-	if targetKey == "" {
-		raw := make([]byte, 32)
-		if _, err := rand.Read(raw); err != nil {
-			logger.Error("generate new master key", "error", err)
-			os.Exit(1)
-		}
-		targetKey = hex.EncodeToString(raw)
-	}
-
-	var oldKeys []string
-	if strings.TrimSpace(*oldKeysCSV) != "" {
-		oldKeys = strings.Split(*oldKeysCSV, ",")
-	}
-	count, err := ops.ResealMasterKey(context.Background(), store, filepath.Join(*dataDir, "master.key"), targetKey, oldKeys...)
+	count, err := ops.Reseal(context.Background(), store, s.SecretKey.Key, oldKeyBytes(s)...)
 	if err != nil {
 		logger.Error("reseal failed", "error", err)
 		os.Exit(1)
 	}
-	logger.Info("master key rotated and values resealed", "resealed_rows", count, "backend", backend, "data_dir", *dataDir)
+	logger.Info(fmt.Sprintf("sealed %d values again with the key %s", count, s.SecretKey.ID))
 }
 
-func runServe(logger *slog.Logger, args []string) {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	addr := fs.String("addr", ":8080", "HTTP listen address")
-	metricsAddr := fs.String("metrics-addr", os.Getenv("ACENTRIC_METRICS_ADDR"), "Optional internal Prometheus /metrics listen address (e.g. 127.0.0.1:9090)")
-	dataDir := fs.String("data-dir", ".acentric", "Directory for SQLite database and master key")
-	publicURL := fs.String("public-url", "", "Where people and machines reach this server: without it, where each request came to")
-	downloadsDir := fs.String("downloads-dir", "", "Optional directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
-	releaseFeedURL := fs.String("release-feed", "", "Optional JSON release feed URL for /v1/updates")
-	updaterDir := fs.String("updater-dir", os.Getenv("ACENTRIC_UPDATER_DIR"), "Optional shared updater sidecar directory")
-	oldMasterKeysCSV := fs.String("old-master-keys", os.Getenv("ACENTRIC_OLD_MASTER_KEYS"), "Optional comma-separated legacy 32-byte hex master keys for decrypt fallback")
-	retainArchived := fs.Duration("retain-archived", parseEnvDuration("ACENTRIC_RETAIN_ARCHIVED"), "Retention TTL for archived actors (0 disables)")
-	retainAudit := fs.Duration("retain-audit", parseEnvDuration("ACENTRIC_RETAIN_AUDIT"), "Retention TTL for audit events (0 disables)")
-	retainUsage := fs.Duration("retain-usage", parseEnvDuration("ACENTRIC_RETAIN_USAGE"), "Retention TTL for usage records (0 disables)")
-	storageBackend := fs.String("storage-backend", os.Getenv("ACENTRIC_STORAGE_BACKEND"), "Storage backend mode (sqlite or postgres; subscription providers require sqlite)")
-	databaseURL := fs.String("database-url", os.Getenv("ACENTRIC_DATABASE_URL"), "PostgreSQL connection URL (enables postgres backend when postgres:// or postgresql://)")
-	enableChatGPT := fs.Bool("enable-chatgpt", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CHATGPT")), "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
-	enableClaude := fs.Bool("enable-claude", core.ParseFeatureToggle(os.Getenv("ACENTRIC_CLAUDE")), "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
-	claudeSDKDir := fs.String("claude-sdk-dir", os.Getenv("ACENTRIC_CLAUDE_SDK"), "Optional pre-installed @anthropic-ai/claude-agent-sdk directory")
-	claudeIdle := fs.String("claude-idle", os.Getenv("ACENTRIC_CLAUDE_IDLE"), "With Claude: how long a conversation's Claude Code is kept with nothing to do before it is stopped, such as 90s (default 2m)")
-	claudeSessions := fs.String("claude-sessions", os.Getenv("ACENTRIC_CLAUDE_SESSIONS"), "With Claude: how many conversations' Claude Code are kept at once (default one for each 600 MB of memory, 2 at least)")
-	boatURL := fs.String("boat-url", os.Getenv("ACENTRIC_BOAT_URL"), "Optional Boat API base URL override (defaults to https://boat.dev/api/v1)")
-	databaseWait := fs.Duration("database-wait", parseEnvDurationOr("ACENTRIC_DATABASE_WAIT", 30*time.Second), "With postgres: how long a server waits for another server to let the database go before it gives up")
-	workerdBin := fs.String("workerd-bin", os.Getenv("ACENTRIC_WORKERD_BIN"), "The workerd program agents' code runs in (default: workerd on PATH)")
-	maxTurnsRaw := fs.String("max-turns", os.Getenv("ACENTRIC_MAX_TURNS"), "How many actors are in a turn at once, from 1 to 10000 (default 1000); the rest wait their turn, in order")
-	_ = fs.Parse(args)
+func oldKeyBytes(s settings) [][]byte {
+	out := make([][]byte, 0, len(s.OldKeys))
+	for _, k := range s.OldKeys {
+		out = append(out, k.Key)
+	}
+	return out
+}
 
-	maxTurns, err := wholeNumber("ACENTRIC_MAX_TURNS", *maxTurnsRaw, 1000, 1, 10000)
-	if err != nil {
-		logger.Error("invalid settings", "error", err)
-		os.Exit(1)
+func runServe(logger *slog.Logger, s settings, args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	addr := fs.String("addr", s.addr(), "HTTP listen address (ACENTRIC_HOST and ACENTRIC_PORT)")
+	defaultMetrics := s.MetricsAddr
+	if s.MetricsPort != nil {
+		defaultMetrics = netJoin(s.Host, *s.MetricsPort)
+	}
+	metricsAddr := fs.String("metrics-addr", defaultMetrics, "Internal Prometheus /metrics listen address (ACENTRIC_METRICS_PORT or ACENTRIC_METRICS_ADDR)")
+	dataDir := fs.String("data-dir", s.Data, "Directory for the SQLite database and blobs (ACENTRIC_DATA)")
+	publicURL := fs.String("public-url", s.PublicURL, "Where people and machines reach this server: without it, where each request came to")
+	downloadsDir := fs.String("downloads-dir", s.Downloads, "Directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
+	releaseFeedURL := fs.String("release-feed", "", "A JSON release feed URL for /v1/updates in place of GitHub's releases")
+	updaterDir := fs.String("updater-dir", s.UpdaterDir, "Shared updater sidecar directory")
+	storageBackend := fs.String("storage-backend", s.StorageBackend, "Storage backend mode (sqlite or postgres; subscription providers require sqlite)")
+	databaseURL := fs.String("database-url", s.DatabaseURL, "PostgreSQL connection URL (enables postgres backend when postgres:// or postgresql://)")
+	enableChatGPT := fs.Bool("enable-chatgpt", s.ChatGPT, "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
+	enableClaude := fs.Bool("enable-claude", s.Claude != nil, "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
+	databaseWait := fs.Duration("database-wait", s.DatabaseWait, "With postgres: how long a server waits for another server to let the database go before it gives up")
+	workerdBin := fs.String("workerd-bin", s.WorkerdBin, "The workerd program agents' code runs in (default: workerd on PATH)")
+	maxTurns := fs.Int("max-turns", s.MaxTurns, "How many actors are in a turn at once, from 1 to 10000 (ACENTRIC_MAX_TURNS, default 1000); the rest wait their turn, in order")
+	_ = fs.Parse(args)
+	if *maxTurns < 1 || *maxTurns > 10000 {
+		fmt.Fprintf(os.Stderr, "The server was not started: --max-turns is a whole number from 1 to 10000, and is %d\n", *maxTurns)
+		os.Exit(2)
 	}
 
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
@@ -208,7 +206,7 @@ func runServe(logger *slog.Logger, args []string) {
 		defer dataLock.Release()
 	}
 	// One server for a database, as for a data directory ([SRV-034]); taken before anything is
-	// written, so that a second server makes no master key of its own.
+	// written, so that a second server makes no key of its own.
 	var dbLock *postgres.ServerLock
 	if backend == core.StoragePostgres {
 		var err error
@@ -220,20 +218,13 @@ func runServe(logger *slog.Logger, args []string) {
 		defer dbLock.Release()
 	}
 
-	masterKey, err := loadOrCreateMasterKey(filepath.Join(*dataDir, "master.key"))
+	sealer, err := sealerOf(s, *dataDir)
 	if err != nil {
-		logger.Error("load master key", "error", err)
+		logger.Error("The server was not started: " + err.Error())
 		os.Exit(1)
 	}
-	oldKeys, err := parseHexKeys(*oldMasterKeysCSV)
-	if err != nil {
-		logger.Error("parse old master keys", "error", err)
-		os.Exit(1)
-	}
-	sealer, err := core.NewMultiKeySealer(masterKey, oldKeys...)
-	if err != nil {
-		logger.Error("initialize sealer", "error", err)
-		os.Exit(1)
+	if s.SecretKey == nil {
+		logger.Warn("ACENTRIC_SECRET_KEY is not set: agents can be given no secrets")
 	}
 
 	var (
@@ -265,9 +256,10 @@ func runServe(logger *slog.Logger, args []string) {
 		logger.Error("initialize auth service", "error", err)
 		os.Exit(1)
 	}
+	authSvc.SetAdminKey(s.AdminKey)
 
 	providers := []core.ModelProvider{
-		anthropic.New(nil),
+		anthropic.New(nil).WithBaseURL(s.AnthropicURL),
 		openai.New(nil),
 		fireworks.New(nil),
 	}
@@ -275,38 +267,16 @@ func runServe(logger *slog.Logger, args []string) {
 		providers = append(providers, chatgpt.New(chatgpt.Options{}))
 		logger.Info("subscription provider enabled", "provider", "chatgpt")
 	}
-	if !*enableClaude {
-		for name, value := range map[string]string{"ACENTRIC_CLAUDE_IDLE": *claudeIdle, "ACENTRIC_CLAUDE_SESSIONS": *claudeSessions, "ACENTRIC_CLAUDE_SDK": *claudeSDKDir} {
-			if strings.TrimSpace(value) != "" {
-				logger.Error(name + " is for a server that has ACENTRIC_CLAUDE=on")
-				os.Exit(1)
-			}
-		}
-	}
 	if *enableClaude {
-		var idle time.Duration
-		if v := strings.TrimSpace(*claudeIdle); v != "" {
-			d, err := time.ParseDuration(v)
-			if err != nil || d <= 0 {
-				logger.Error("ACENTRIC_CLAUDE_IDLE is a length of time, such as 90s or 2m", "value", v)
-				os.Exit(1)
-			}
-			idle = d
-		}
-		var maxSessions int
-		if v := strings.TrimSpace(*claudeSessions); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 1 || n > 1000 {
-				logger.Error("ACENTRIC_CLAUDE_SESSIONS is a whole number from 1 to 1000", "value", v)
-				os.Exit(1)
-			}
-			maxSessions = n
+		cs := s.Claude
+		if cs == nil {
+			cs = &claudeSettings{Idle: 2 * time.Minute}
 		}
 		claudeProv, err := claude.Bootstrap(context.Background(), claude.BootstrapOptions{
 			DataDir:        *dataDir,
-			SDKDirOverride: *claudeSDKDir,
-			IdleAfter:      idle,
-			MaxSessions:    maxSessions,
+			SDKDirOverride: cs.SDK,
+			IdleAfter:      cs.Idle,
+			MaxSessions:    cs.MaxSessions,
 			Report:         func(line string) { logger.Warn(line, "from", "claude") },
 		})
 		if err != nil {
@@ -331,7 +301,8 @@ func runServe(logger *slog.Logger, args []string) {
 		logger.Error("workerd is needed to run agents' code", "error", err)
 		os.Exit(1)
 	}
-	execSvc, err := workerd.New(workerd.Options{Binary: workerdPath})
+	network := workerd.NetworkPolicy{AllowAny: s.NetworkAny, AllowCIDRs: s.NetworkAllow}
+	execSvc, err := workerd.New(workerd.Options{Binary: workerdPath, Network: network})
 	if err != nil {
 		logger.Error("initialize workerd executor", "error", err)
 		os.Exit(1)
@@ -343,12 +314,12 @@ func runServe(logger *slog.Logger, args []string) {
 	settingsSvc := core.NewSettingsService(store, sealer, os.Getenv, nil)
 	harnessSvc := core.NewHarness(
 		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
-		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: true}), search.NewClient(nil),
-		nil, core.HarnessOptions{MaxConcurrentTurns: maxTurns},
+		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: !s.NetworkAny, Allow: s.NetworkAllow}), search.NewClient(nil),
+		nil, core.HarnessOptions{MaxConcurrentTurns: *maxTurns},
 	)
 	machineHub := machine.NewHub()
 	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
-		BaseURL: *boatURL,
+		BaseURL: s.BoatURL,
 	}))
 	// The public address when it was given: without it, a sandbox's daemon and the install script
 	// are given the address each request came to.
@@ -364,7 +335,7 @@ func runServe(logger *slog.Logger, args []string) {
 	opsSvc := core.NewOpsService(
 		store, sealer, machineHub,
 		ops.NewBackupExecutor(snapshooter, filepath.Join(*dataDir, "blobs")),
-		&ops.HTTPReleaseFeed{URL: *releaseFeedURL},
+		releaseFeed(*releaseFeedURL, s.UpdateCheck),
 		binProv,
 		nil,
 	)
@@ -391,6 +362,21 @@ func runServe(logger *slog.Logger, args []string) {
 
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
+	}
+	// Nothing could call a server with no key and no admin key: its first key is written to a
+	// file of the data's, for its user alone, and never to the log.
+	if first, err := authSvc.FirstKey(context.Background()); err != nil {
+		logger.Error("make the first key", "error", err)
+		os.Exit(1)
+	} else if first != "" {
+		file := filepath.Join(*dataDir, firstKeyFile)
+		if err := os.WriteFile(file, []byte(first+"\n"), 0o600); err != nil {
+			logger.Error("write the first key", "error", err)
+			os.Exit(1)
+		}
+		_ = os.Chmod(file, 0o600)
+		logger.Info("key: the first key, which may do everything, is in " + file)
+		logger.Info("Copy it somewhere safe, and remove the file: it is not written again.")
 	}
 
 	srv := &http.Server{
@@ -460,9 +446,9 @@ func runServe(logger *slog.Logger, args []string) {
 	}
 
 	retentionPolicy := core.RetentionPolicy{
-		ArchivedActorTTL: *retainArchived,
-		AuditTTL:         *retainAudit,
-		UsageTTL:         *retainUsage,
+		ArchivedActorTTL: s.RetainArchived,
+		AuditTTL:         s.RetainAudit,
+		UsageTTL:         s.RetainUsage,
 	}
 
 	go func() {
@@ -500,7 +486,7 @@ func runServe(logger *slog.Logger, args []string) {
 		registry.Close()
 	}()
 
-	logger.Info("acentric-server starting", "addr", *addr, "data_dir", *dataDir, "version", protocol.Version, "channel", protocol.Channel)
+	logger.Info(fmt.Sprintf("acentric-server %s listening on http://%s", protocol.Version, *addr), "channel", protocol.Channel, "data", *dataDir)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
@@ -532,44 +518,32 @@ func resolveWorkerd(named string) (string, error) {
 	return named, nil
 }
 
-func loadOrCreateMasterKey(path string) ([]byte, error) {
-	if raw, err := os.ReadFile(path); err == nil {
-		key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
-		if err != nil {
-			return nil, err
-		}
-		return key, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
+// firstKeyFile is where in the data a server that had no key writes the first one it made.
+const firstKeyFile = "first-admin-key"
 
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
+// sealerOf is what values are sealed with: the server's key and the keys before it, or nothing
+// for a server started without one ([SRV-037]).
+func sealerOf(s settings, dataDir string) (core.Sealer, error) {
+	if s.SecretKey == nil {
+		// A key beside the database is in every copy of it: it is given to the server instead.
+		if _, err := os.Stat(filepath.Join(dataDir, "master.key")); err == nil {
+			return nil, fmt.Errorf("%s has master.key, which this version no longer reads beside the database: give it as ACENTRIC_SECRET_KEY_FILE=%s, or move it out of the data and give it from there", dataDir, filepath.Join(dataDir, "master.key"))
+		}
+		return core.NoKeySealer{}, nil
 	}
-	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
-		return nil, err
-	}
-	return key, nil
+	return core.NewMultiKeySealer(s.SecretKey.Key, oldKeyBytes(s)...)
 }
 
-func parseHexKeys(csv string) ([][]byte, error) {
-	if strings.TrimSpace(csv) == "" {
-		return nil, nil
+// releaseFeed is where the server reads its releases: a feed given, GitHub's releases, or none.
+func releaseFeed(feedURL string, check bool) core.ReleaseFeed {
+	switch {
+	case strings.TrimSpace(feedURL) != "":
+		return &ops.HTTPReleaseFeed{URL: feedURL}
+	case check:
+		return &ops.GitHubReleaseFeed{}
+	default:
+		return nil
 	}
-	var out [][]byte
-	for _, part := range strings.Split(csv, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		raw, err := hex.DecodeString(part)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, raw)
-	}
-	return out, nil
 }
 
 func resolveStorageBackend(explicit, databaseURL string) core.StorageBackend {
@@ -581,42 +555,4 @@ func resolveStorageBackend(explicit, databaseURL string) core.StorageBackend {
 		return core.StoragePostgres
 	}
 	return core.StorageSQLite
-}
-
-func parseEnvDuration(name string) time.Duration {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return 0
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d < 0 {
-		return 0
-	}
-	return d
-}
-
-// parseEnvDurationOr is the length of time an environment variable gives, or def when it gives none.
-// wholeNumber is a setting that is a whole number from least to most, or otherwise when unset.
-func wholeNumber(name, raw string, otherwise, least, most int) (int, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return otherwise, nil
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < least || n > most {
-		return 0, fmt.Errorf("%s is a whole number from %d to %d, and is %s", name, least, most, raw)
-	}
-	return n, nil
-}
-
-func parseEnvDurationOr(name string, def time.Duration) time.Duration {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return def
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d < 0 {
-		return def
-	}
-	return d
 }

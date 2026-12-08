@@ -14,7 +14,7 @@ declare const supportAgent: Agent<
   { readonly ticket: Input<typeof ticketSchema, { shop: string }, null, 'SHOP_KEY'> }
 >;
 
-const client = createClient({ baseUrl: 'http://127.0.0.1:8080', token: 'ac_test' });
+const client = createClient({ baseUrl: 'http://127.0.0.1:4000', token: 'ac_test' });
 const support = client.agent<typeof supportAgent>('support');
 
 export async function _typeCheck() {

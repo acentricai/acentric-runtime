@@ -231,12 +231,16 @@ type UpdaterStatus struct {
 
 // UpdatesResponse is returned by GET /v1/updates, POST /v1/updates/request, and DELETE /v1/updates/request.
 type UpdatesResponse struct {
-	Version   string               `json:"version"`
-	Channel   string               `json:"channel"`
-	CheckedAt *int64               `json:"checkedAt"`
-	Releases  []ReleaseInfo        `json:"releases"`
-	Request   *UpdateRequestRecord `json:"request"`
-	Updater   *UpdaterStatus       `json:"updater,omitempty"`
+	Version   string `json:"version"`
+	Channel   string `json:"channel"`
+	CheckedAt *int64 `json:"checkedAt"`
+	// Check is whether the releases are read: "off" (ACENTRIC_UPDATE_CHECK=off), "ok", or
+	// "failed" with Error, when they could not be read the last time they were asked for.
+	Check    string               `json:"check"`
+	Error    *string              `json:"error"`
+	Releases []ReleaseInfo        `json:"releases"`
+	Request  *UpdateRequestRecord `json:"request"`
+	Updater  *UpdaterStatus       `json:"updater,omitempty"`
 }
 
 // RequestUpdateBody is the body of POST /v1/updates/request.

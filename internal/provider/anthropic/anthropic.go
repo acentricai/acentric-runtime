@@ -103,6 +103,25 @@ var modelPricing = map[string]*pricing.ModelPricing{
 type Provider struct {
 	httpClient *http.Client
 	models     []protocol.ProviderModel
+	// base is where Anthropic's API is for accounts that do not say: its own, without a server's
+	// ACENTRIC_ANTHROPIC_API_URL.
+	base string
+}
+
+// WithBaseURL is the provider with Anthropic's API at base, for accounts that do not say where it
+// is: "" keeps Anthropic's own.
+func (p *Provider) WithBaseURL(base string) *Provider {
+	if base != "" {
+		p.base = strings.TrimRight(base, "/")
+	}
+	return p
+}
+
+func (p *Provider) defaultBase() string {
+	if p.base != "" {
+		return p.base
+	}
+	return defaultBaseURL
 }
 
 var _ core.ModelProvider = (*Provider)(nil)
@@ -138,7 +157,7 @@ func (p *Provider) Spec() protocol.Provider {
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
-	return httpcall.Check(ctx, p.httpClient, label, resolveBase(baseURL, defaultBaseURL)+"/v1/models?limit=1", map[string]string{
+	return httpcall.Check(ctx, p.httpClient, label, resolveBase(baseURL, p.defaultBase())+"/v1/models?limit=1", map[string]string{
 		"x-api-key":         apiKey.Expose(),
 		"anthropic-version": anthropicVersion,
 	})
@@ -176,7 +195,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	// not cut off by a limit on how long a call that sends nothing meanwhile may take.
 	answer, err := httpcall.Post(ctx, p.httpClient, httpcall.Request{
 		Label:    label,
-		URL:      resolveBase(req.BaseURL, defaultBaseURL) + "/v1/messages",
+		URL:      resolveBase(req.BaseURL, p.defaultBase()) + "/v1/messages",
 		Headers:  headers,
 		Body:     payload,
 		Streamed: true,

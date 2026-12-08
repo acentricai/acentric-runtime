@@ -15,6 +15,8 @@ spec:
       labels:
         app.kubernetes.io/name: acentric-server
     spec:
+      # No ACENTRIC_* variables of Services in the namespace in the server's environment.
+      enableServiceLinks: false
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
@@ -22,15 +24,23 @@ spec:
       containers:
         - name: acentric-server
           image: ghcr.io/acentricai/acentric-runtime:latest
-          args:
-            - serve
-            - --addr=:8080
-            - --metrics-addr=:9090
-            - --data-dir=/var/lib/acentric
-            - --downloads-dir=/usr/local/share/acentric/downloads
+          args: ["serve"]
+          env:
+            # Where it listens: every address of the pod, on the port the Service reaches.
+            - name: ACENTRIC_HOST
+              value: "0.0.0.0"
+            - name: ACENTRIC_PORT
+              value: "4000"
+            - name: ACENTRIC_METRICS_PORT
+              value: "9090"
+            # The keys, from files of a Secret, not the environment.
+            - name: ACENTRIC_SECRET_KEY_FILE
+              value: /run/secrets/acentric/secret-key
+            - name: ACENTRIC_ADMIN_KEY_FILE
+              value: /run/secrets/acentric/admin-key
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: 4000
             - name: metrics
               containerPort: 9090
           readinessProbe:
@@ -48,6 +58,16 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/acentric
+            - name: keys
+              mountPath: /run/secrets/acentric
+              readOnly: true
+      volumes:
+        # secret-key (what secrets are sealed with) and admin-key (an API key that may do
+        # everything): kubectl -n acentric create secret generic acentric-keys
+        #   --from-file=secret-key --from-file=admin-key
+        - name: keys
+          secret:
+            secretName: acentric-keys
   volumeClaimTemplates:
     - metadata:
         name: data

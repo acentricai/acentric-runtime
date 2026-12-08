@@ -25,6 +25,8 @@ spec:
         prometheus.io/port: "9090"
         prometheus.io/path: "/metrics"
     spec:
+      # No ACENTRIC_* variables of Services in the namespace in the server's environment.
+      enableServiceLinks: false
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
@@ -32,14 +34,22 @@ spec:
       containers:
         - name: acentric-server
           image: ghcr.io/acentricai/acentric-runtime:latest
-          args:
-            - serve
-            - --addr=:8080
-            - --metrics-addr=:9090
-            - --storage-backend=postgres
-            - --data-dir=/var/lib/acentric
-            - --downloads-dir=/usr/local/share/acentric/downloads
+          args: ["serve"]
           env:
+            # Where it listens: every address of the pod, on the port the Service reaches.
+            - name: ACENTRIC_HOST
+              value: "0.0.0.0"
+            - name: ACENTRIC_PORT
+              value: "4000"
+            - name: ACENTRIC_METRICS_PORT
+              value: "9090"
+            # The keys, from files of a Secret, not the environment.
+            - name: ACENTRIC_SECRET_KEY_FILE
+              value: /run/secrets/acentric/secret-key
+            - name: ACENTRIC_ADMIN_KEY_FILE
+              value: /run/secrets/acentric/admin-key
+            - name: ACENTRIC_STORAGE_BACKEND
+              value: postgres
             - name: ACENTRIC_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -47,7 +57,7 @@ spec:
                   key: database-url
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: 4000
             - name: metrics
               containerPort: 9090
           readinessProbe:
@@ -69,16 +79,15 @@ spec:
             limits:
               memory: 1Gi
           volumeMounts:
-            - name: master-key
-              mountPath: /var/lib/acentric/master.key
-              subPath: master.key
+            - name: keys
+              mountPath: /run/secrets/acentric
               readOnly: true
             - name: blobs
               mountPath: /var/lib/acentric/blobs
       volumes:
-        - name: master-key
+        - name: keys
           secret:
-            secretName: acentric-master-key
+            secretName: acentric-keys
         - name: blobs
           persistentVolumeClaim:
             claimName: acentric-blobs

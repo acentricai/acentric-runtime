@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
@@ -20,6 +21,9 @@ import (
 type Options struct {
 	HTTPClient           *http.Client
 	BlockPrivateNetworks bool
+	// Allow are private addresses and ranges reached although private ones are blocked
+	// (ACENTRIC_AGENT_NETWORK_ALLOW).
+	Allow []string
 }
 
 // Client implements core.MCPClient over HTTP JSON-RPC 2.0.
@@ -40,6 +44,7 @@ func NewClientWithOptions(opts Options) *Client {
 	if hc == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		if opts.BlockPrivateNetworks {
+			allowed := allowedPrefixes(opts.Allow)
 			dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 				host, port, err := net.SplitHostPort(addr)
@@ -51,7 +56,7 @@ func NewClientWithOptions(opts Options) *Client {
 					return nil, err
 				}
 				for _, ip := range ips {
-					if isPrivateOrRestrictedIP(ip) {
+					if isPrivateOrRestrictedIP(ip) && !inAny(ip, allowed) {
 						return nil, fmt.Errorf("egress blocked: %s resolves to restricted address %s", host, ip.String())
 					}
 				}
@@ -65,6 +70,30 @@ func NewClientWithOptions(opts Options) *Client {
 		hc = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
 	return &Client{httpClient: hc}
+}
+
+// allowedPrefixes are the addresses and ranges given, as ranges; what is not one is left out.
+func allowedPrefixes(given []string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, each := range given {
+		each = strings.TrimSpace(each)
+		if p, err := netip.ParsePrefix(each); err == nil {
+			out = append(out, p.Masked())
+		} else if a, err := netip.ParseAddr(each); err == nil {
+			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		}
+	}
+	return out
+}
+
+func inAny(ip netip.Addr, prefixes []netip.Prefix) bool {
+	ip = ip.Unmap()
+	for _, p := range prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPrivateOrRestrictedIP(ip netip.Addr) bool {

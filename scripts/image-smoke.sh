@@ -22,7 +22,7 @@ echo "==> workerd in $image"
 docker run --rm --entrypoint workerd "$image" --version || fail "the image has no workerd that runs"
 
 echo "==> starting $image"
-docker run -d --name "$name" -p "127.0.0.1:${port}:8080" "$image" >/dev/null
+docker run -d --name "$name" -p "127.0.0.1:${port}:4000" "$image" >/dev/null
 base="http://127.0.0.1:${port}"
 for _ in $(seq 1 60); do
   curl -fsS "$base/v1/health" >/dev/null 2>&1 && break

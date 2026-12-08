@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -340,10 +339,6 @@ func TestServerPostgresFlagsAndSubscriptionGuard(t *testing.T) {
 	dataDir := t.TempDir()
 	key1 := bytes.Repeat([]byte{0x61}, 32)
 	key2 := bytes.Repeat([]byte{0x72}, 32)
-	if err := os.WriteFile(filepath.Join(dataDir, "master.key"), []byte(hex.EncodeToString(key1)+"\n"), 0o600); err != nil {
-		t.Fatalf("write master.key: %v", err)
-	}
-
 	rt := harness.StartWithOptions(t, harness.RuntimeOptions{
 		PostgresDSN: dsn,
 		MasterKey:   key1,
@@ -358,17 +353,10 @@ func TestServerPostgresFlagsAndSubscriptionGuard(t *testing.T) {
 		"--storage-backend=postgres",
 		"--database-url="+dsn,
 		"--data-dir="+dataDir,
-		"--new-key="+hex.EncodeToString(key2),
 	)
+	resealCmd.Env = append(filterEnv(os.Environ(), "ACENTRIC_DATABASE_URL"), "ACENTRIC_SECRET_KEY="+hex.EncodeToString(key2), "ACENTRIC_SECRET_KEYS_OLD="+hex.EncodeToString(key1))
 	if out, err := resealCmd.CombinedOutput(); err != nil {
 		t.Fatalf("acentric-server reseal on postgres failed: %v\n%s", err, string(out))
-	}
-	rawKey, err := os.ReadFile(filepath.Join(dataDir, "master.key"))
-	if err != nil {
-		t.Fatalf("read rotated master.key: %v", err)
-	}
-	if strings.TrimSpace(string(rawKey)) != hex.EncodeToString(key2) {
-		t.Fatalf("expected master.key rotated to key2, got %q", strings.TrimSpace(string(rawKey)))
 	}
 
 	// Restart runtime on same Postgres DB using ONLY key2 to verify secrets decrypted cleanly.
@@ -401,13 +389,13 @@ func TestDeploymentTemplatesAndPackaging(t *testing.T) {
 		"../deploy/compose/updater.sh":                     {"$dir/request", "updating", "image=ghcr.io/acentricai/acentric-runtime"},
 		"../deploy/compose/.env.example":                   {"ACENTRIC_PUBLIC_URL", "POSTGRES_PASSWORD"},
 		"../deploy/systemd/acentric-server.service":        {"ACENTRIC_UPDATER_DIR", "EnvironmentFile"},
-		"../deploy/systemd/acentric.env.example":           {"ACENTRIC_METRICS_ADDR", "ACENTRIC_STORAGE_BACKEND"},
-		"../deploy/systemd/Caddyfile":                      {"reverse_proxy 127.0.0.1:8080"},
+		"../deploy/systemd/acentric.env.example":           {"ACENTRIC_METRICS_PORT", "ACENTRIC_STORAGE_BACKEND", "ACENTRIC_SECRET_KEYS_OLD"},
+		"../deploy/systemd/Caddyfile":                      {"reverse_proxy 127.0.0.1:4000"},
 		"../deploy/kubernetes/base/namespace.yaml":         {"kind: Namespace"},
 		"../deploy/kubernetes/base/service.yaml":           {"kind: Service"},
 		"../deploy/kubernetes/base/statefulset.yaml":       {"kind: StatefulSet", "/v1/health", "ghcr.io/acentricai/acentric-runtime:"},
 		"../deploy/kubernetes/base/kustomization.yaml":     {"statefulset.yaml"},
-		"../deploy/kubernetes/postgres/deployment.yaml":    {"--storage-backend=postgres", "ACENTRIC_DATABASE_URL", "replicas: 1", "type: Recreate", "ghcr.io/acentricai/acentric-runtime:"},
+		"../deploy/kubernetes/postgres/deployment.yaml":    {"ACENTRIC_STORAGE_BACKEND", "ACENTRIC_DATABASE_URL", "replicas: 1", "type: Recreate", "ghcr.io/acentricai/acentric-runtime:"},
 		"../.github/workflows/release.yml":                 {"docker/build-push-action", "linux/amd64,linux/arm64", "ghcr.io/acentricai/acentric-runtime", "packages: write"},
 		"../deploy/kubernetes/postgres/kustomization.yaml": {"deployment.yaml"},
 		"../deploy/kubernetes/ingress/ingress.yaml":        {"kind: Ingress", "proxy-buffering"},
