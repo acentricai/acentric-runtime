@@ -195,6 +195,9 @@ type CacheRules struct {
 	Retentions []CacheRetention
 	// Marked says a call says where what it caches ends; otherwise the provider decides.
 	Marked bool
+	// Chosen says a call can ask for any of Retentions, by its name, with
+	// GenerateRequest.CacheRetention; otherwise every call has the first.
+	Chosen bool
 }
 
 // CacheRetention is one length of time a provider keeps what it caches, and what writing to

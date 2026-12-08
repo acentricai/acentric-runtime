@@ -39,7 +39,7 @@ Anthropic's prices for the model that answered.
 ## Cache
 
 As [Anthropic](anthropic.md#cache), with nothing charged by the token. Claude Code marks what it
-caches, and for how long, itself.
+caches, and for how long, itself, so a call that names a retention is `invalid_request`.
 
 ## Failures
 

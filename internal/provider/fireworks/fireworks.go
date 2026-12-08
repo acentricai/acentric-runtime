@@ -100,6 +100,9 @@ func (p *Provider) AbandonSignIn(_ context.Context, _ string) error { return nil
 func (p *Provider) EndAccount(_ context.Context, _ []byte) error    { return nil }
 
 func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+	if req.CacheRetention != "" {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Fireworks cannot be asked how long to keep its cache"}
+	}
 	start := time.Now()
 	model := req.Model
 	if model == "" {

@@ -86,7 +86,10 @@ type GenerateRequest struct {
 	// AllowedTools, when not nil, names the only tools the model may call, of Tools and those
 	// added in the conversation: none when it is empty. Web search stays as WebSearch says.
 	AllowedTools []string
-	MaxTokens    int
+	// CacheRetention names how long the provider is to keep what the call caches, of its
+	// Rules().Cache.Retentions, where Cache.Chosen; empty is the first.
+	CacheRetention string
+	MaxTokens      int
 	// Compact asks a provider whose Capabilities.Compaction is "older" or "all" to compact the
 	// messages it is sent instead of answering them. Its answer is read with
 	// NativeCompactor.Compacted. The rest of the request is the actor's own step, the same

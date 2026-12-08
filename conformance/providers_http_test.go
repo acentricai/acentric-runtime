@@ -221,6 +221,64 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", res.Usage)
 	}
 
+	t.Run("A call can ask for its cache to be kept 12 hours", func(t *testing.T) {
+		// gpt-6.2-sol: input 2, read 0.1, output 10 a million; a write is 1.25x the input at 30m
+		// and 2.5x at 12h.
+		for _, c := range []struct {
+			retention, ttl string
+			cost           float64
+		}{
+			{"12h", "ttl_12h_tokens", (500*2 + 200*0.1 + 300*5 + 100*10.0) / 1e6},
+			{"30m", "ttl_30m_tokens", (500*2 + 200*0.1 + 300*2.5 + 100*10.0) / 1e6},
+		} {
+			answer(200, responseJSON(`"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}],
+				"usage":{"input_tokens":1000,"output_tokens":100,"input_tokens_details":{"cached_tokens":200,"cache_write_tokens":300,
+					"cache_write_tokens_details":{"`+c.ttl+`":300}}}`))
+			res, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+				Provider: "openai", APIKey: "k", BaseURL: api.server.URL, Model: "gpt-6.2-sol", Messages: hi, SessionID: "sess-1",
+				CacheRetention: c.retention,
+			})
+			if pe != nil {
+				t.Fatalf("%s: %+v", c.retention, pe)
+			}
+			sent, _ := api.last()
+			if opts, _ := sent["prompt_cache_options"].(map[string]any); opts["ttl"] != c.retention {
+				t.Fatalf("expected prompt_cache_options.ttl %s, got %v", c.retention, sent["prompt_cache_options"])
+			}
+			if res.Usage.Cost == nil || math.Abs(res.Usage.Cost.USD-c.cost) > 1e-12 {
+				t.Fatalf("%s: expected cost %v, got %+v", c.retention, c.cost, res.Usage.Cost)
+			}
+		}
+		if _, pe := call("openai", "gpt-6.2-sol"); pe != nil {
+			t.Fatal(pe)
+		}
+		if sent, _ := api.last(); sent["prompt_cache_options"] != nil {
+			t.Fatalf("expected no prompt_cache_options when none is asked for, got %v", sent["prompt_cache_options"])
+		}
+		_, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+			Provider: "openai", APIKey: "k", BaseURL: api.server.URL, Model: "gpt-6.2-sol", Messages: hi, CacheRetention: "1h",
+		})
+		if pe == nil || pe.Kind != protocol.FailureInvalidRequest {
+			t.Fatalf("expected a retention OpenAI does not keep to be invalid_request, got %+v", pe)
+		}
+	})
+
+	t.Run("A call cannot ask how long its cache is kept", func(t *testing.T) {
+		sent := func() int { api.mu.Lock(); defer api.mu.Unlock(); return len(api.bodies) }
+		before := sent()
+		for _, p := range []struct{ provider, model string }{{"chatgpt", "gpt-6.2-sol"}, {"fireworks", "accounts/fireworks/models/kimi-k3p1-pro"}} {
+			_, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+				Provider: p.provider, APIKey: "k", BaseURL: api.server.URL, Model: p.model, Messages: hi, CacheRetention: "12h",
+			})
+			if pe == nil || pe.Kind != protocol.FailureInvalidRequest {
+				t.Fatalf("%s: expected a retention to be invalid_request, got %+v", p.provider, pe)
+			}
+		}
+		if sent() != before {
+			t.Fatalf("expected nothing sent, got %d calls", sent()-before)
+		}
+	})
+
 	// Why it stopped.
 	for _, c := range []struct{ body, want string }{
 		{`"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]`, "content_filter"},
@@ -481,6 +539,48 @@ data: {"type":"message_stop"}
 		}
 	}
 
+	t.Run("A call can ask for its cache to be kept an hour", func(t *testing.T) {
+		// claude-sonnet-5-5: input 2, output 10 a million; a write is 1.25x the input at 5m and 2x at 1h.
+		for _, c := range []struct {
+			retention, field string
+			ttl              any
+			cost             float64
+		}{
+			{"1h", "ephemeral_1h_input_tokens", "1h", (1000*2 + 300*4 + 100*10.0) / 1e6},
+			{"5m", "ephemeral_5m_input_tokens", nil, (1000*2 + 300*2.5 + 100*10.0) / 1e6},
+			{"", "ephemeral_5m_input_tokens", nil, (1000*2 + 300*2.5 + 100*10.0) / 1e6},
+		} {
+			message(`{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1000,"output_tokens":100,
+				"cache_creation_input_tokens":300,"cache_creation":{"` + c.field + `":300}}}`)
+			res, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+				Provider: "anthropic", APIKey: "k", BaseURL: api.server.URL, Model: "claude-sonnet-5-5", Messages: hi,
+				SystemPrompt: "Be brief.", CacheRetention: c.retention,
+			})
+			if pe != nil {
+				t.Fatalf("%q: %+v", c.retention, pe)
+			}
+			sent, _ := api.last()
+			marks := cacheMarks(sent)
+			if len(marks) == 0 {
+				t.Fatalf("%q: expected the call to mark its cache, sent %v", c.retention, sent)
+			}
+			for _, m := range marks {
+				if m["type"] != "ephemeral" || m["ttl"] != c.ttl {
+					t.Fatalf("%q: expected every mark ephemeral with ttl %v, got %v", c.retention, c.ttl, m)
+				}
+			}
+			if res.Usage.Cost == nil || math.Abs(res.Usage.Cost.USD-c.cost) > 1e-12 {
+				t.Fatalf("%q: expected cost %v, got %+v", c.retention, c.cost, res.Usage.Cost)
+			}
+		}
+		_, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+			Provider: "anthropic", APIKey: "k", BaseURL: api.server.URL, Model: "claude-sonnet-5-5", Messages: hi, CacheRetention: "12h",
+		})
+		if pe == nil || pe.Kind != protocol.FailureInvalidRequest {
+			t.Fatalf("expected a retention Anthropic does not keep to be invalid_request, got %+v", pe)
+		}
+	})
+
 	// Failures.
 	for _, c := range []struct {
 		status    int
@@ -540,4 +640,24 @@ data: {"type":"message_stop"}
 	if pe == nil || pe.Kind != protocol.FailureInvalidRequest {
 		t.Fatalf("expected plain text that is not UTF-8 to be refused, got %+v", pe)
 	}
+}
+
+// cacheMarks is every cache_control in a request body.
+func cacheMarks(v any) []map[string]any {
+	var marks []map[string]any
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			if m, ok := x.(map[string]any); ok && k == "cache_control" {
+				marks = append(marks, m)
+				continue
+			}
+			marks = append(marks, cacheMarks(x)...)
+		}
+	case []any:
+		for _, x := range v {
+			marks = append(marks, cacheMarks(x)...)
+		}
+	}
+	return marks
 }

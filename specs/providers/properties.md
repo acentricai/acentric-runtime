@@ -71,6 +71,7 @@ keptAtTurnChange   boolean                                 The part kept after i
 ```shape CacheRules
 retentions  CacheRetention[]  How long it can be asked to keep what it caches, the one a call has when it asks for none first
 marked      boolean           A call says where what it caches ends; otherwise the provider decides
+chosen      boolean           A call can ask for any of the retentions, by its name
 ```
 
 ```shape CacheRetention
@@ -81,5 +82,6 @@ write   number   What a token written to the cache costs, as a multiple of the m
 
 A token read from the cache costs the model's `cacheRead` price, whatever the retention. A
 retention's `write` is what the catalog's `cacheWrite` is for the first, and `cacheWrite1h` for
-Anthropic's `1h`. The engine asks for the first retention of every provider. The others are
-declared for when it asks for one.
+Anthropic's `1h` and OpenAI's `12h`. Where the retentions are `chosen`, a call names the one it
+wants, and a name the provider does not keep is an `invalid_request` failure; a call that names
+none has the first. The engine names none yet, so every call has the first.

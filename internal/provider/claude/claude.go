@@ -128,6 +128,9 @@ func (p *Provider) VerifyAPIKey(context.Context, protocol.Secret, string) error 
 
 // Generate is one call of the model, on the conversation's session.
 func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+	if req.CacheRetention != "" {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Claude Code cannot be asked how long to keep its cache"}
+	}
 	start := p.now()
 	home, err := parseLocalHome([]byte(req.Credential.Expose()))
 	if err != nil {

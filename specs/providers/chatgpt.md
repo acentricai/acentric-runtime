@@ -37,7 +37,12 @@ signs the account out.
 
 ## Cache
 
-As [OpenAI](openai.md#cache), with nothing charged by the token. The engine asks for no time.
+As [OpenAI](openai.md#cache), with nothing charged by the token.
+
+### A call cannot ask how long its cache is kept
+
+ChatGPT is not sent `prompt_cache_options`. A call that names a retention is `invalid_request`,
+and nothing is sent.
 
 ## Failures
 

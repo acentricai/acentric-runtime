@@ -148,6 +148,13 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if len(tools) > 0 {
 		payload["tools"] = tools
 	}
+	switch req.CacheRetention {
+	case "":
+	case "30m", "12h":
+		payload["prompt_cache_options"] = map[string]any{"ttl": req.CacheRetention}
+	default:
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "OpenAI keeps a cache for 30m or 12h, not " + req.CacheRetention}
+	}
 	if req.AllowedTools != nil {
 		payload["tool_choice"] = allowedTools(req.AllowedTools, req.WebSearch)
 	}
@@ -188,7 +195,9 @@ var Profile = responses.Profile{
 	},
 	SearchPrice:    webSearchPrice,
 	HasSearchPrice: true,
-	Classify:       TooLong,
+	// A token written to be kept 12 hours.
+	LongWriteOfInput: Cache.Retentions[1].Write,
+	Classify:         TooLong,
 }
 
 var tooLongMessage = regexp.MustCompile(`(?i)exceeds the context window|maximum context length`)

@@ -103,6 +103,7 @@ func CompactionSummary(content []map[string]any) (string, bool) {
 // minutes, or an hour when the mark says ttl "1h". Each read keeps the entry for its time again.
 var Cache = provider.CacheRules{
 	Marked: true,
+	Chosen: true,
 	Retentions: []provider.CacheRetention{
 		{Name: "5m", TTL: 5 * time.Minute, Write: 1.25},
 		{Name: "1h", TTL: time.Hour, Write: 2},

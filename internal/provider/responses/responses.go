@@ -26,6 +26,9 @@ type Profile struct {
 	// PriceMultiplier is what standard prices are multiplied by for how a response was served;
 	// false when that is not known, and there is then no cost.
 	PriceMultiplier func(response map[string]any) (float64, bool)
+	// LongWriteOfInput is what a token written to the cache at the longer retention costs, as a
+	// multiple of the input price; zero when there is none, and such a write has then no cost.
+	LongWriteOfInput float64
 	// SearchPrice is what one search of the provider's own web search costs, in dollars, when
 	// HasSearchPrice.
 	SearchPrice    float64
@@ -63,6 +66,13 @@ func ReadUsage(raw map[string]any) protocol.Usage {
 		Output:     httpcall.Tokens(raw["output_tokens"]),
 		Reasoning:  httpcall.Tokens(httpcall.Object(raw["output_tokens_details"])["reasoning_tokens"]),
 	}
+}
+
+// LongWrites is how many of the tokens written to the cache were written to be kept 12 hours,
+// as usage splits them by retention.
+func LongWrites(raw map[string]any) int {
+	details := httpcall.Object(httpcall.Object(raw["input_tokens_details"])["cache_write_tokens_details"])
+	return httpcall.Tokens(details["ttl_12h_tokens"])
 }
 
 // refused says the output holds a refusal.
@@ -162,9 +172,11 @@ func ReadAnswer(p Profile, model string, body any) (core.GenerateResult, error) 
 		}
 		if mult, ok := p.PriceMultiplier(response); ok {
 			result.Usage.Cost = pricing.Estimate(result.Usage, prices, pricing.Options{
-				Multiplier:      mult,
-				WebSearchUSD:    p.SearchPrice,
-				HasWebSearchFee: p.HasSearchPrice,
+				Multiplier:       mult,
+				CacheWrite1h:     LongWrites(raw),
+				LongWriteOfInput: p.LongWriteOfInput,
+				WebSearchUSD:     p.SearchPrice,
+				HasWebSearchFee:  p.HasSearchPrice,
 			})
 		}
 	}

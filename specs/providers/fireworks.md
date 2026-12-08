@@ -57,6 +57,12 @@ more than input; a token read from it costs the model's `cacheRead`.
 | --------- | ------------ | ----------------------------- | ----- |
 | (one)     | nothing      | several minutes to some hours | 1×    |
 
+Usage says how many tokens were read from the cache, in `cached_tokens`, and nothing of writes.
+
+### A call cannot ask how long its cache is kept
+
+A call that names a retention is `invalid_request`, and nothing is sent.
+
 ## Failures
 
 | Fireworks says                                        | The engine's failure | Tried again |
@@ -81,3 +87,5 @@ On 2026-12-09:
 - A file is dropped without a word by every model.
 - The window is 1,048,576 tokens.
 - `store: false` is taken.
+- A call that starts as the one before reads it from the cache: usage says so in
+  `cached_tokens`, and says nothing of writes.

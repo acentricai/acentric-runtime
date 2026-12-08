@@ -94,9 +94,16 @@ tokens or more. `prompt_cache_options.ttl` asks for how long.
 | `gpt-6.1-terra` | 1     | 1.25       | 2.5        | 0.05  |
 | `gpt-6-luna`    | 0.1   | 0.125      | 0.25       | 0.01  |
 
-US dollars a million tokens, doubled for a call above 272,000 tokens. The engine asks for no
-time, so its writes are at `30m`. Usage says how many tokens were written at each, in
-`input_tokens_details.cache_write_tokens_details` (`ttl_30m_tokens`, `ttl_12h_tokens`).
+US dollars a million tokens, doubled for a call above 272,000 tokens. A call that asks for no
+time has its writes at `30m`. Usage says how many tokens were written at each, in
+`input_tokens_details.cache_write_tokens_details` (`ttl_30m_tokens`, `ttl_12h_tokens`), and each
+is priced at its own.
+
+### A call can ask for its cache to be kept 12 hours
+
+A call that asks for `30m` or `12h` sends `prompt_cache_options: {ttl}` with it. One that asks
+for none sends no `prompt_cache_options`. Any other retention is `invalid_request`, and nothing
+is sent.
 
 ## Failures
 
@@ -147,3 +154,9 @@ On 2026-12-09, changing a conversation's tools:
 - On Sol, an `additional_tools` item keeps the reasoning, and the tool it gives can be called.
   The same tool added to the call's list drops the reasoning (`prefix_mismatch`).
   `tool_choice: allowed_tools` keeps it too, and the model does not call a tool left out.
+
+On 2026-12-09, asking for each retention:
+
+- `prompt_cache_options: {ttl: "12h"}` and `{ttl: "30m"}` are taken. Usage puts the write in
+  `ttl_12h_tokens` or `ttl_30m_tokens`, and the engine's price for a 12h write is 2.5× the
+  input.

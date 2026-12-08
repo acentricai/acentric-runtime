@@ -16,8 +16,9 @@ func ProviderRules() provider.Rules {
 		CallIDs:     provider.AnyCallID,
 		NeedsSQLite: true,
 		RenewBefore: time.Minute,
-		// OpenAI's, at no cost by the token.
-		Cache:  openai.Cache,
+		// OpenAI's, at no cost by the token. A plan's calls are not known to take
+		// prompt_cache_options, so none asks for a retention.
+		Cache:  provider.CacheRules{Retentions: openai.Cache.Retentions},
 		Models: openai.ModelRules(false),
 		Other:  openai.OtherModel(false),
 	}

@@ -215,8 +215,18 @@ const (
 	effortBeta = "mid-conversation-output-config-2026-07-01"
 )
 
-// ephemeral marks what Anthropic keeps of what it has read, to read again at a lower price.
-var ephemeral = map[string]any{"type": "ephemeral"}
+// cacheMark marks what Anthropic is to keep of what it has read, to read again at a lower
+// price, for the retention the call asks for: five minutes unless it asks for an hour.
+func cacheMark(retention string) (map[string]any, error) {
+	switch retention {
+	case "", "5m":
+		return map[string]any{"type": "ephemeral"}, nil
+	case "1h":
+		return map[string]any{"type": "ephemeral", "ttl": "1h"}, nil
+	default:
+		return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Anthropic keeps a cache for 5m or 1h, not " + retention}
+	}
+}
 
 // buildBody is the Messages API request for a step, and the betas it has to name.
 //
@@ -224,6 +234,10 @@ var ephemeral = map[string]any{"type": "ephemeral"}
 // model wrote it: the API drops, unbilled, a block the model cannot read, and a model that can
 // read it reasons on from it. Which answers lose their reasoning is the engine's to decide.
 func buildBody(req core.GenerateRequest, model string, models []protocol.ProviderModel) (map[string]any, []string, error) {
+	ephemeral, err := cacheMark(req.CacheRetention)
+	if err != nil {
+		return nil, nil, err
+	}
 	messages := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		switch m.Role {
