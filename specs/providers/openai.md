@@ -73,21 +73,24 @@ OpenAI never refuses reasoning: it drops what is no good without a word. So ther
 - **Tools change in place on OpenAI.** The docs add tools with an `additional_tools` item, so the
   prefix stays the same. We send the whole list each call, so a change drops the reasoning on the
   6.2 models.
-- **What the compaction call returns is cut down.** The docs say that its output can hold items
-  kept from the conversation, and a fresh `configuration_update`, all to be sent back in order.
-  We keep only the compaction item. A level changed in place before a compaction may be lost.
 - **Some tiers are not priced.** Priority (about 2×), ultrafast (3×, then 6× from 2027-03-01) and
   background (0.7× and 0.6×) answers have no cost. Flex is priced at 0.5×, but the 6.2 models do
   not offer it.
 - **A missing code.** `api_key_spend_limit_exceeded` is not one of the limits we know.
 
-## To check with a real call
+## Checked with real calls
 
-- Whether Terra and Luna drop reasoning after a change to the prefix. The docs say only the 6.2
-  models do.
-- Which models read the reasoning of which. The docs say only that a switch to another family, or
-  to a less able model, drops it.
-- Whether every model takes `reasoning.context: "all_turns"`. The docs name only GPT-5.6 and
-  GPT-6.1 Sol.
-- Whether `reasoning.summary` fails for an organisation that is not verified.
-- The default level of Astra and Sol, which do not take `none`.
+On 2026-12-09, reading `input_transformations`:
+
+- Astra and Sol drop reasoning after a change to the developer message, and after a tool is
+  added (`prefix_mismatch`). Terra and Luna keep it after both.
+- After a switch, Astra reads Astra's, Sol's and Luna's reasoning; Sol reads Sol's and Luna's;
+  Terra reads Terra's and Luna's; Luna reads only its own (`model_mismatch` for the rest).
+- Astra and Sol take `low` to `max`. Terra and Luna take `none` too. All four refuse `minimal`,
+  and default to `medium` and `all_turns`. All four take `all_turns` and `current_turn`.
+- A call of 915,000 tokens is taken, and one of 930,000 is `context_length_exceeded`: "Your
+  input exceeds the context window of this model".
+- `configuration_update` and `additional_tools` items are taken.
+- A `compaction_trigger` call returns only the compaction item, with no `configuration_update`.
+  After a compaction, the engine sends calls with the actor's own level again, so nothing is
+  lost.

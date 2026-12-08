@@ -10,7 +10,7 @@ reads what to do from those rules.
 | --------- | ----------------- | --------------------------------- | ----------------------------------------- | ------------------ |
 | `older`   | Anthropic         | the provider, asked in a call     | one signed block, with the newer turns kept after it | kept |
 | `all`     | OpenAI, ChatGPT   | the provider, asked in a call     | one sealed item, with the user's newest messages kept before it | kept |
-| `inside`  | Claude plan       | Claude Code, on its own           | Claude Code's own summary                 | Claude Code's to keep |
+| `inside`  | Claude plan       | Claude Code, on its own           | Claude Code's own summary                 | dropped            |
 | `summary` | Fireworks         | the actor's model, as plain text  | a summary in a user message               | dropped, on a bound model |
 
 | Provider  | Summary readable | Kept part starts at a turn change |
