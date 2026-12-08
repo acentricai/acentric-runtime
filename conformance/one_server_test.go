@@ -62,8 +62,15 @@ func freeAddr(t *testing.T) string {
 func runServer(t *testing.T, env []string, args ...string) *serverProcess {
 	t.Helper()
 	addr := freeAddr(t)
-	p := &serverProcess{url: "http://" + addr, data: t.TempDir(), exited: make(chan struct{})}
-	p.cmd = exec.Command(harness.ServerBinaryPath(t), append([]string{"serve", "--addr=" + addr, "--data-dir=" + p.data}, args...)...)
+	data := t.TempDir()
+	return runServerAt(t, "http://"+addr, data, env, append([]string{"serve", "--addr=" + addr, "--data-dir=" + data}, args...)...)
+}
+
+// runServerAt runs acentric-server with args alone, reached at url, keeping its data in data.
+func runServerAt(t *testing.T, url, data string, env []string, args ...string) *serverProcess {
+	t.Helper()
+	p := &serverProcess{url: url, data: data, exited: make(chan struct{})}
+	p.cmd = exec.Command(harness.ServerBinaryPath(t), args...)
 	p.cmd.Env = append(filterEnv(filterEnv(os.Environ(), "ACENTRIC_DATABASE_URL"), "ACENTRIC_WORKERD_BIN"), env...)
 	p.cmd.Stdout = p
 	p.cmd.Stderr = p
@@ -173,6 +180,7 @@ func TestOnlyOneServerRunsAgainstAPostgresDatabase(t *testing.T) {
 
 	// Reseal waits for no one: the server holds the database.
 	reseal := exec.Command(harness.ServerBinaryPath(t), "reseal", "--storage-backend=postgres", "--database-url="+dsn, "--data-dir="+t.TempDir())
+	reseal.Env = append(os.Environ(), "ACENTRIC_SECRET_KEY="+strings.Repeat("ab", 32))
 	out, err := reseal.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "another acentric-server is running against this database") {
 		t.Fatalf("expected reseal to be refused while a server runs, got %v:\n%s", err, out)
@@ -189,8 +197,8 @@ func TestOnlyOneServerRunsAgainstAPostgresDatabase(t *testing.T) {
 		t.Fatalf("the second server ended (%v) instead of waiting:\n%s", second.err, second.printed())
 	default:
 	}
-	if _, err := os.Stat(filepath.Join(second.data, "master.key")); err == nil {
-		t.Fatalf("the second server made a master key while it waited")
+	if _, err := os.Stat(filepath.Join(second.data, "first-admin-key")); err == nil {
+		t.Fatalf("the second server made a key while it waited")
 	}
 
 	// Once the first stops, the second runs.
@@ -270,4 +278,7 @@ func TestServerMaxTurnsSetting(t *testing.T) {
 	}
 	runServer(t, []string{"ACENTRIC_MAX_TURNS=2"}, "--workerd-bin="+workerd).healthy(t, 30*time.Second)
 	runServer(t, nil, "--workerd-bin="+workerd, "--max-turns=10000").healthy(t, 30*time.Second)
+	if out := runServer(t, nil, "--workerd-bin="+workerd, "--max-turns=0").ended(t, 30*time.Second); !strings.Contains(out, "--max-turns is a whole number from 1 to 10000, and is 0") {
+		t.Fatalf("expected --max-turns=0 to be refused, got:\n%s", out)
+	}
 }

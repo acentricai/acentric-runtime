@@ -7,22 +7,23 @@ services:
     restart: unless-stopped
     environment:
       ACENTRIC_STORAGE_BACKEND: sqlite
+      ACENTRIC_PUBLIC_URL: "${ACENTRIC_PUBLIC_URL:-}"
+      # The keys, from files, not the environment, which `docker inspect` shows.
+      ACENTRIC_SECRET_KEY_FILE: /run/secrets/secret-key
+      ACENTRIC_ADMIN_KEY_FILE: /run/secrets/admin-key
+      ACENTRIC_LOG_FORMAT: "${ACENTRIC_LOG_FORMAT:-text}"
       ACENTRIC_METRICS_ADDR: "127.0.0.1:9090"
       ACENTRIC_UPDATER_DIR: "/updates"
       ACENTRIC_CHATGPT: "${ACENTRIC_CHATGPT:-off}"
       ACENTRIC_CLAUDE: "${ACENTRIC_CLAUDE:-off}"
-      ACENTRIC_RETAIN_ARCHIVED: "${ACENTRIC_RETAIN_ARCHIVED:-720h}"
-      ACENTRIC_RETAIN_AUDIT: "${ACENTRIC_RETAIN_AUDIT:-2160h}"
-      ACENTRIC_RETAIN_USAGE: "${ACENTRIC_RETAIN_USAGE:-2160h}"
+      ACENTRIC_RETAIN_ARCHIVED: "${ACENTRIC_RETAIN_ARCHIVED:-30d}"
+      ACENTRIC_RETAIN_AUDIT: "${ACENTRIC_RETAIN_AUDIT:-90d}"
+      ACENTRIC_RETAIN_USAGE: "${ACENTRIC_RETAIN_USAGE:-90d}"
+    secrets: [secret-key, admin-key]
     volumes:
       - acentric_data:/var/lib/acentric
       - acentric_updates:/updates
-    command:
-      - serve
-      - --addr=:8080
-      - --data-dir=/var/lib/acentric
-      - --downloads-dir=/usr/local/share/acentric/downloads
-      - --public-url=${ACENTRIC_PUBLIC_URL:-}
+    expose: ["4000"]
 
   caddy:
     image: caddy:2-alpine
@@ -49,6 +50,18 @@ services:
       - .:/recipe
       - acentric_updates:/updates
     entrypoint: ["/bin/sh", "/recipe/updater.sh"]
+
+# Files of the folder secrets/, made once:
+#   install -d -m 700 secrets
+#   openssl rand -hex 32 > secrets/secret-key && openssl rand -hex 24 > secrets/admin-key
+secrets:
+  # What secrets and the keys of model accounts are sealed with. Keep a copy somewhere other than
+  # this machine: without it, what was sealed with it does not open again.
+  secret-key:
+    file: ./secrets/secret-key
+  # An API key that may do everything, which other keys are made with.
+  admin-key:
+    file: ./secrets/admin-key
 
 volumes:
   acentric_data:

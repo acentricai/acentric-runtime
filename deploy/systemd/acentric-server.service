@@ -8,13 +8,17 @@ Type=simple
 User=acentric
 Group=acentric
 StateDirectory=acentric
-Environment=ACENTRIC_METRICS_ADDR=127.0.0.1:9090
+Environment=ACENTRIC_DATA=/var/lib/acentric
+Environment=ACENTRIC_DOWNLOADS=/usr/local/share/acentric/downloads
+Environment=ACENTRIC_METRICS_PORT=9090
 Environment=ACENTRIC_UPDATER_DIR=/var/lib/acentric/updater
+# The keys, from files only root and the service read (systemd's credentials).
+LoadCredential=secret-key:/etc/acentric/secret-key
+LoadCredential=admin-key:/etc/acentric/admin-key
+Environment=ACENTRIC_SECRET_KEY_FILE=%d/secret-key
+Environment=ACENTRIC_ADMIN_KEY_FILE=%d/admin-key
 EnvironmentFile=-/etc/acentric/server.env
-ExecStart=/usr/local/bin/acentric-server serve \
-  --addr=:8080 \
-  --data-dir=/var/lib/acentric \
-  --downloads-dir=/usr/local/share/acentric/downloads
+ExecStart=/usr/local/bin/acentric-server serve
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=20

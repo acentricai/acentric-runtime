@@ -55,10 +55,16 @@ RUN useradd -m -u 10001 acentric && mkdir -p /var/lib/acentric && chown acentric
 COPY --from=workerd /workerd/workerd /usr/local/bin/workerd
 COPY --from=builder /out/acentric-server /usr/local/bin/acentric-server
 COPY --from=builder /out/downloads /usr/local/share/acentric/downloads
+# Where it listens and what it keeps, as its settings name them ([SRV-037]): every address of the
+# container, since what is in front reaches it there.
+ENV ACENTRIC_HOST=0.0.0.0 \
+    ACENTRIC_PORT=4000 \
+    ACENTRIC_DATA=/var/lib/acentric \
+    ACENTRIC_DOWNLOADS=/usr/local/share/acentric/downloads
 USER acentric
 VOLUME ["/var/lib/acentric"]
-EXPOSE 8080 9090
+EXPOSE 4000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/v1/health || exit 1
+  CMD curl -fsS "http://127.0.0.1:${ACENTRIC_PORT}/v1/health" || exit 1
 ENTRYPOINT ["/usr/local/bin/acentric-server"]
-CMD ["serve", "--addr=:8080", "--data-dir=/var/lib/acentric", "--downloads-dir=/usr/local/share/acentric/downloads"]
+CMD ["serve"]

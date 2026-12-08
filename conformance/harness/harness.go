@@ -190,10 +190,12 @@ type ClaudeOptions struct {
 
 // RuntimeOptions customizes an isolated conformance Runtime instance.
 type RuntimeOptions struct {
-	DBPath             string
-	PostgresDSN        string
-	BlobDir            string
-	MasterKey          []byte
+	DBPath      string
+	PostgresDSN string
+	BlobDir     string
+	MasterKey   []byte
+	// NoSecretKey is a runtime started without a key for secrets: it keeps none ([SRV-037]).
+	NoSecretKey        bool
 	OldMasterKeys      [][]byte
 	MaxConcurrentTurns int
 	DefaultTaskWait    time.Duration
@@ -266,9 +268,13 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	if len(masterKey) == 0 {
 		masterKey = bytes.Repeat([]byte{0x11}, 32)
 	}
-	sealer, err := core.NewMultiKeySealer(masterKey, opts.OldMasterKeys...)
-	if err != nil {
-		t.Fatalf("init sealer: %v", err)
+	var sealer core.Sealer = core.NoKeySealer{}
+	if !opts.NoSecretKey {
+		multi, err := core.NewMultiKeySealer(masterKey, opts.OldMasterKeys...)
+		if err != nil {
+			t.Fatalf("init sealer: %v", err)
+		}
+		sealer = multi
 	}
 
 	rt := &Runtime{

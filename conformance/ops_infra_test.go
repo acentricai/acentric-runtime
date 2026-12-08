@@ -521,10 +521,6 @@ func TestServerCLISubcommandsAndDeployManifests(t *testing.T) {
 	srcDir := t.TempDir()
 	key1 := bytes.Repeat([]byte{0x55}, 32)
 	key2 := bytes.Repeat([]byte{0x77}, 32)
-	if err := os.WriteFile(filepath.Join(srcDir, "master.key"), []byte(hex.EncodeToString(key1)+"\n"), 0o600); err != nil {
-		t.Fatalf("write master.key: %v", err)
-	}
-
 	rt := harness.StartWithOptions(t, harness.RuntimeOptions{
 		DBPath:    filepath.Join(srcDir, "acentric.db"),
 		BlobDir:   filepath.Join(srcDir, "blobs"),
@@ -549,18 +545,25 @@ func TestServerCLISubcommandsAndDeployManifests(t *testing.T) {
 		t.Fatalf("acentric-server restore failed: %v\n%s", err, string(out))
 	}
 
-	// Copy master.key into restoredDir and rotate it via `acentric-server reseal`!
-	if err := os.WriteFile(filepath.Join(restoredDir, "master.key"), []byte(hex.EncodeToString(key1)+"\n"), 0o600); err != nil {
-		t.Fatalf("write restored master.key: %v", err)
+	// [SRV-027] `acentric-server reseal` seals everything again with ACENTRIC_SECRET_KEY, opening
+	// what the old key sealed with ACENTRIC_SECRET_KEYS_OLD; without the old key it changes nothing.
+	cmd = exec.Command(serverBin, "reseal", "--data-dir", restoredDir)
+	cmd.Env = append(os.Environ(), "ACENTRIC_SECRET_KEY="+hex.EncodeToString(key2))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("expected reseal to fail without the old key:\n%s", out)
 	}
-	cmd = exec.Command(serverBin, "reseal", "--data-dir", restoredDir, "--new-key", hex.EncodeToString(key2))
+	cmd = exec.Command(serverBin, "reseal", "--data-dir", restoredDir)
+	cmd.Env = append(os.Environ(), "ACENTRIC_SECRET_KEY="+hex.EncodeToString(key2), "ACENTRIC_SECRET_KEYS_OLD="+hex.EncodeToString(key1))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("acentric-server reseal failed: %v\n%s", err, string(out))
 	}
-
-	gotKeyRaw, err := os.ReadFile(filepath.Join(restoredDir, "master.key"))
-	if err != nil || strings.TrimSpace(string(gotKeyRaw)) != hex.EncodeToString(key2) {
-		t.Fatalf("expected master.key updated to key2 after reseal, got %q (err=%v)", string(gotKeyRaw), err)
+	cmd = exec.Command(serverBin, "reseal", "--data-dir", restoredDir)
+	cmd.Env = append(os.Environ(), "ACENTRIC_SECRET_KEY="+hex.EncodeToString(key2))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("expected the old key to seal nothing after reseal: %v\n%s", err, string(out))
+	}
+	if _, err := os.Stat(filepath.Join(restoredDir, "master.key")); err == nil {
+		t.Fatalf("reseal wrote a key beside the database")
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -38,17 +39,20 @@ type RetentionResult struct {
 
 // OpsService implements Usage & Stats, Immutable Audit Logging, Backups, Retention, and Self-Updates.
 type OpsService struct {
-	store        Store
-	sealer       Sealer
-	transport    MachineTransport
-	backups      BackupExecutor
-	releases     ReleaseFeed
-	binaries     MachineBinaryProvider
-	updater      UpdaterBridge
-	deleteActor  func(ctx context.Context, actorID string) error
-	onModelUsage func(rec UsageCallRecord)
-	startedAt    time.Time
-	now          func() time.Time
+	store     Store
+	sealer    Sealer
+	transport MachineTransport
+	backups   BackupExecutor
+	releases  ReleaseFeed
+	// releasesFailed is why the releases were last not read: "" when they were.
+	releasesMu     sync.Mutex
+	releasesFailed string
+	binaries       MachineBinaryProvider
+	updater        UpdaterBridge
+	deleteActor    func(ctx context.Context, actorID string) error
+	onModelUsage   func(rec UsageCallRecord)
+	startedAt      time.Time
+	now            func() time.Time
 }
 
 // SetUpdater attaches an external updater sidecar folder bridge ([SRV-029]).
@@ -644,19 +648,39 @@ func (s *OpsService) GetUpdates(ctx context.Context, p protocol.Principal, refre
 		state = &UpdateStateRecord{Releases: []protocol.ReleaseInfo{}}
 	}
 
-	if (refresh || state.CheckedAt == nil) && s.releases != nil {
+	// Asked again every few hours while someone looks, and now when asked to, but not more than
+	// once a minute. What was read before stays when they cannot be read now.
+	nowMs := s.now().UnixMilli()
+	stale := state.CheckedAt == nil || nowMs-*state.CheckedAt >= releasesFreshMs
+	again := refresh && (state.CheckedAt == nil || nowMs-*state.CheckedAt >= releasesAgainMs)
+	if (stale || again) && s.releases != nil {
 		rels, err := s.releases.Fetch(ctx, protocol.Channel)
+		s.releasesMu.Lock()
 		if err != nil {
-			return protocol.UpdatesResponse{}, fmt.Errorf("%w: release feed error: %v", ErrProviderFailed, err)
+			s.releasesFailed = err.Error()
+		} else {
+			s.releasesFailed = ""
+			state.Releases = rels
 		}
-		nowMs := s.now().UnixMilli()
+		s.releasesMu.Unlock()
 		state.CheckedAt = &nowMs
-		state.Releases = rels
 		if err := s.store.PutUpdateState(ctx, *state); err != nil {
 			return protocol.UpdatesResponse{}, err
 		}
 	}
 	res := toUpdatesDTO(*state)
+	s.releasesMu.Lock()
+	switch {
+	case s.releases == nil:
+		res.Check = "off"
+	case s.releasesFailed != "":
+		res.Check = "failed"
+		failed := s.releasesFailed
+		res.Error = &failed
+	default:
+		res.Check = "ok"
+	}
+	s.releasesMu.Unlock()
 	if s.updater != nil {
 		res.Updater = s.updater.Status()
 	}
@@ -1067,6 +1091,13 @@ func toBackupDTO(r BackupRecord) protocol.Backup {
 		FinishedAt:  r.FinishedAt,
 	}
 }
+
+const (
+	// releasesFreshMs is how long the releases read are taken as so.
+	releasesFreshMs = 6 * 60 * 60 * 1000
+	// releasesAgainMs is how soon after reading them they are read again when asked to.
+	releasesAgainMs = 60 * 1000
+)
 
 func toUpdatesDTO(r UpdateStateRecord) protocol.UpdatesResponse {
 	rels := r.Releases

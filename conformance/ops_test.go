@@ -451,6 +451,12 @@ func TestServerUpdatesMachineUpgradesAndTemplateRebuild(t *testing.T) {
 	rt.SetReleases([]protocol.ReleaseInfo{
 		{Version: "0.4.0-nightly", Channel: protocol.Channel, Notes: "Fresh release", PublishedAt: rt.Now().UnixMilli()},
 	})
+	// Asked again when asked to, but not more than once a minute.
+	rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/updates?refresh=true", nil, "", &upd)
+	if rt.ReleaseFeedFetchCount() != 1 || len(upd.Releases) != 2 || upd.Check != "ok" {
+		t.Fatalf("expected no re-fetch within a minute, got %d %+v", rt.ReleaseFeedFetchCount(), upd)
+	}
+	rt.Advance(time.Minute)
 	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/updates?refresh=true", nil, "", &upd)
 	if resp.StatusCode != http.StatusOK || len(upd.Releases) != 1 || upd.Releases[0].Version != "0.4.0-nightly" || rt.ReleaseFeedFetchCount() != 2 {
 		t.Fatalf("GET /v1/updates?refresh=true: %d %+v fetches=%d", resp.StatusCode, upd, rt.ReleaseFeedFetchCount())

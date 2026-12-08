@@ -37,6 +37,43 @@ type AuthService struct {
 
 	mu             sync.Mutex
 	setupTokenHash string
+	// adminKeyHash is the hash of the key the server was started with: "" for none ([SRV-037]).
+	adminKeyHash string
+}
+
+// AdminKeyID is the ID of the key a server is started with, ACENTRIC_ADMIN_KEY ([SRV-037]).
+const AdminKeyID = "key_00000000000000000000000000"
+
+// SetAdminKey is the key the server was started with, which may do everything.
+func (a *AuthService) SetAdminKey(token string) {
+	if token == "" {
+		a.adminKeyHash = ""
+		return
+	}
+	a.adminKeyHash = hashToken(token)
+}
+
+// FirstKey makes the first key of a server that nothing can call yet: one started with no
+// admin key, which has none. It is the key, to be shown once, or "" when there is a way in.
+func (a *AuthService) FirstKey(ctx context.Context) (string, error) {
+	if a.adminKeyHash != "" {
+		return "", nil
+	}
+	keys, _, err := a.store.ListAPIKeys(ctx, 1, "")
+	if err != nil {
+		return "", err
+	}
+	if len(keys) > 0 {
+		return "", nil
+	}
+	made, err := a.CreateAPIKey(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, protocol.CreateKeyRequest{
+		Name:  "The first key, made when the server first started",
+		Scope: protocol.KeyScope{Kind: protocol.ScopeEngine},
+	})
+	if err != nil {
+		return "", err
+	}
+	return made.Token, nil
 }
 
 // SetAudit attaches an immutable audit recorder for key mutations.
@@ -178,6 +215,11 @@ func (a *AuthService) AuthenticateSession(ctx context.Context, rawToken string) 
 func (a *AuthService) AuthenticateBearer(ctx context.Context, rawToken string) (protocol.Principal, error) {
 	if rawToken == "" {
 		return protocol.Principal{}, ErrUnauthorized
+	}
+	if a.adminKeyHash != "" && constantTimeEqual(hashToken(rawToken), a.adminKeyHash) {
+		scope := protocol.KeyScope{Kind: protocol.ScopeEngine}
+		perms, _ := protocol.ResolvePermissions(protocol.ScopeEngine, nil)
+		return protocol.Principal{Kind: protocol.PrincipalKey, ID: AdminKeyID, Name: "admin", Scope: &scope, Permissions: perms}, nil
 	}
 	rec, err := a.store.GetAPIKeyByTokenHash(ctx, hashToken(rawToken))
 	if err != nil {

@@ -4,7 +4,7 @@
 }
 
 {$ACENTRIC_PUBLIC_URL::80} {
-	reverse_proxy server:8080 {
+	reverse_proxy server:4000 {
 		# Stream SSE frames immediately and keep machine daemon WebSockets open.
 		flush_interval -1
 		# Buffer briefly during rolling restarts so in-flight callers do not see 502s.

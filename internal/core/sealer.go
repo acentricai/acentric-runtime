@@ -108,3 +108,13 @@ func (m *MultiKeySealer) Open(ciphertext []byte) ([]byte, error) {
 	}
 	return nil, errors.New("ciphertext authentication failed")
 }
+
+// NoKeySealer is what a server started without ACENTRIC_SECRET_KEY seals with: nothing. It keeps
+// no secret, and refuses each as unavailable ([SRV-012]).
+type NoKeySealer struct{}
+
+// ErrNoSecretKey is what a server started without a key for secrets answers each secret with.
+var ErrNoSecretKey = fmt.Errorf("%w: the server was started without a key for secrets (ACENTRIC_SECRET_KEY), so it keeps none", ErrUnavailable)
+
+func (NoKeySealer) Seal([]byte) ([]byte, error) { return nil, ErrNoSecretKey }
+func (NoKeySealer) Open([]byte) ([]byte, error) { return nil, ErrNoSecretKey }
