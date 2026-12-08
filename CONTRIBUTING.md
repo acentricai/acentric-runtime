@@ -6,8 +6,9 @@ You need Go, at the version `go.mod` names. Some tests need more, and say so or 
 
 - **workerd**, which agents' code runs in: on `PATH`, or named by `ACENTRIC_WORKERD_BIN`, at the
   version the image has (`WORKERD_VERSION` in the `Dockerfile`, from npm's
-  `@cloudflare/workerd-<system>`). Without it, the tests that run agents' code use a stand-in;
-  `ACENTRIC_REQUIRE_WORKERD=1` makes them fail instead.
+  `@cloudflare/workerd-<system>`; `scripts/install-workerd.sh <dir>` installs it on Linux, as CI
+  does). Without it, the tests that run agents' code use a stand-in; `ACENTRIC_REQUIRE_WORKERD=1`,
+  which CI sets, makes them fail instead.
 - **Postgres** (`initdb` and `postgres` on `PATH`, or a database at `ACENTRIC_TEST_POSTGRES_URL`),
   for the suite on Postgres: `ACENTRIC_TEST_STORE=postgres go test ./conformance/...`.
 - **Docker**, for the image and the deploy recipes' tests; **kind** and `kubectl` for the

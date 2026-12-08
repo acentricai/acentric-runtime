@@ -29,7 +29,7 @@ func deployMachineAgent(t *testing.T, rt *harness.Runtime, name string, subagent
 	rt.RegisterScriptedBundle(code, machineAgentDef(subagents...), nil, nil, nil)
 	var dep protocol.DeployResponse
 	if resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: code,
+		Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: code,
 	}, "", &dep); resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		t.Fatalf("deploy %s: %d", name, resp.StatusCode)
 	}

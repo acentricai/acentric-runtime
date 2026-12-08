@@ -61,7 +61,7 @@ func TestBootRecoveryAcrossRestartAndDataDirLock(t *testing.T) {
 	}, "", nil)
 	rt1.RegisterScriptedBundle("// dur-v1", def, nil, nil, nil)
 	rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "dur", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// dur-v1",
+		Agent: "dur", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// dur-v1",
 	}, "", nil)
 
 	// Pause auto-wake so we simulate exact pre-crash durable states in SQLite.
@@ -215,7 +215,7 @@ func TestConcurrencyLimitAndGracefulShutdownDrain(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// conc-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "conc", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// conc-v1",
+		Agent: "conc", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// conc-v1",
 	}, "", nil)
 
 	peak := rt.SetConcurrencyProbe("fake", 80*time.Millisecond)
@@ -312,7 +312,7 @@ func TestDetachedAsyncBashAndCodeTasks(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// async-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "asyncer", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// async-v1",
+		Agent: "asyncer", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// async-v1",
 	}, "", nil)
 
 	var created protocol.CreateActorResponse
@@ -469,7 +469,7 @@ func TestAutoAndReactiveCompaction(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// cmp-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "compactor", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// cmp-v1",
+		Agent: "compactor", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// cmp-v1",
 	}, "", nil)
 
 	var created protocol.CreateActorResponse
@@ -584,7 +584,7 @@ func TestMultimodalContentPartsAndProviderPayloads(t *testing.T) {
 	}, nil, nil)
 
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "mm", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// mm-v1",
+		Agent: "mm", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// mm-v1",
 	}, "", nil)
 
 	var created protocol.CreateActorResponse
@@ -714,7 +714,7 @@ func TestReasoningBindingPromptFingerprint(t *testing.T) {
 	rt.RegisterScriptedBundle("// fp-v2", defV2, nil, nil, nil)
 
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "fp", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// fp-v1",
+		Agent: "fp", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// fp-v1",
 	}, "", nil)
 
 	var created protocol.CreateActorResponse
@@ -758,7 +758,7 @@ func TestReasoningBindingPromptFingerprint(t *testing.T) {
 	// Deploy v2 with changed instructions -> unpinned actor auto-upgrades on Turn 3 -> fingerprint changes!
 	// Turn 3 MUST strip reasoning blocks from Turn 1 & Turn 2 via WithoutReasoning().
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "fp", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// fp-v2",
+		Agent: "fp", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// fp-v2",
 	}, "", nil)
 	rt.EnqueueFakeReply("fake", "Answer 3 on v2.")
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{
@@ -822,7 +822,7 @@ func TestMCPEgressSSRFGuard(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// ssrf-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "ssrf", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// ssrf-v1",
+		Agent: "ssrf", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// ssrf-v1",
 	}, "", nil)
 
 	var created protocol.CreateActorResponse

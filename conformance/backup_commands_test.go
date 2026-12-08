@@ -326,3 +326,11 @@ func TestServerRefusesADatabaseOfANewerVersion(t *testing.T) {
 		t.Fatalf("a server on a newer Postgres database:\n%s", said)
 	}
 }
+
+// [SRV-030] A database the server makes gives back what is removed from it as it goes, without
+// `compact` first.
+func TestANewDatabaseGivesBackWhatIsRemoved(t *testing.T) {
+	if mode := harness.SQLiteAutoVacuum(t, filepath.Join(t.TempDir(), "acentric.db")); mode != 2 {
+		t.Fatalf("a new database's auto_vacuum is %d, not incremental (2)", mode)
+	}
+}

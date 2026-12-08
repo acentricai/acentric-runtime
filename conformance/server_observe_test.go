@@ -155,7 +155,7 @@ func TestLogAndMetricsTellWhatTheServerDid(t *testing.T) {
 		return protocol.CallOutcome{OK: true, Value: b}
 	}, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "obs", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// observed",
+		Agent: "obs", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// observed",
 	}, "", nil)
 	var made protocol.CreateActorResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/obs/actors", protocol.CreateActorRequest{
@@ -279,7 +279,7 @@ func TestEventStreamsSayTheyAreThere(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// quiet", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "quiet", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// quiet",
+		Agent: "quiet", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// quiet",
 	}, "", nil)
 	var made protocol.CreateActorResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/quiet/actors", protocol.CreateActorRequest{

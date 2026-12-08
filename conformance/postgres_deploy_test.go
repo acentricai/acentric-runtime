@@ -115,7 +115,7 @@ func TestPostgresStoreFullRuntimeParity(t *testing.T) {
 	}, nil, nil)
 
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "pg-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// pg-agent",
+		Agent: "pg-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// pg-agent",
 	}, "", nil)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/deployments on postgres failed: %d", resp.StatusCode)

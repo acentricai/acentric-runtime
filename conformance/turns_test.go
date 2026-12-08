@@ -24,7 +24,7 @@ func turnsAgent(t *testing.T, rt *harness.Runtime, name string, tools []protocol
 	}
 	rt.RegisterScriptedBundle("// "+name, def, onTool, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// " + name,
+		Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// " + name,
 	}, "", nil)
 	var created protocol.CreateActorResponse
 	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/"+name+"/actors", protocol.CreateActorRequest{
@@ -428,7 +428,7 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 	})
 	for _, name := range []string{"parent", "worker", "builder", "strict"} {
 		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-			Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// " + name,
+			Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// " + name,
 		}, "", nil)
 	}
 	var box protocol.MachineTokenResponse
@@ -569,7 +569,7 @@ func TestWebSearchAgentNeedsASearch(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// searcher", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "searcher", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// searcher",
+		Agent: "searcher", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// searcher",
 	}, "", nil)
 	create := func() (*http.Response, protocol.ErrorEnvelope) {
 		var env protocol.ErrorEnvelope

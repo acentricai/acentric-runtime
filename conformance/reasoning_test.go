@@ -146,7 +146,7 @@ func anthropicActor(t *testing.T, rt *harness.Runtime, stub *anthropicStub, agen
 	code := "// " + agent
 	rt.RegisterScriptedBundle(code, def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: agent, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: code,
+		Agent: agent, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: code,
 	}, "", nil)
 	var created protocol.CreateActorResponse
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/"+agent+"/actors", protocol.CreateActorRequest{
@@ -457,7 +457,7 @@ func fakeActor(t *testing.T, rt *harness.Runtime, agent, instructions string, th
 	code := "// " + agent + " " + instructions
 	rt.RegisterScriptedBundle(code, def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: agent, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: code,
+		Agent: agent, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: code,
 	}, "", nil)
 	var created protocol.CreateActorResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/"+agent+"/actors", protocol.CreateActorRequest{

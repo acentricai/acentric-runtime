@@ -41,7 +41,7 @@ func TestDataRetentionSweeper(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// ret-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "ret", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// ret-v1",
+		Agent: "ret", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// ret-v1",
 	}, "", nil)
 
 	var aOld, aActive protocol.CreateActorResponse
@@ -139,7 +139,7 @@ func TestMultiKeySealerAndAtomicReseal(t *testing.T) {
 	}
 	rt1.RegisterScriptedBundle("// rs-v1", def, nil, nil, nil)
 	rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "rs", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// rs-v1",
+		Agent: "rs", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// rs-v1",
 	}, "", nil)
 	rt1.DoJSON(t, rt1.Client, http.MethodPut, "/v1/agents/rs/secrets/AGENT_SEC", protocol.SetSecretRequest{Value: "agent-secret-val"}, "", nil)
 
@@ -212,7 +212,7 @@ func TestPrometheusMetricsOnIsolatedListener(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// met-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "met", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// met-v1",
+		Agent: "met", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// met-v1",
 	}, "", nil)
 	var actorRes protocol.CreateActorResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/met/actors", protocol.CreateActorRequest{

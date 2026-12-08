@@ -468,7 +468,7 @@ func TestUsageSaysCacheRead(t *testing.T) {
 		Inputs:       []protocol.AgentInputDef{{Type: "msg", Schema: map[string]any{"type": "object"}}},
 	}
 	rt.RegisterScriptedBundle("// cached", def, nil, nil, nil)
-	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{Agent: "cached", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// cached"}, "", nil)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{Agent: "cached", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// cached"}, "", nil)
 	var made protocol.CreateActorResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/cached/actors", protocol.CreateActorRequest{Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow}}, "", &made)
 	rt.EnqueueFakeReplyWithUsage("fake", "done", protocol.Usage{Input: 10, Output: 5, CacheRead: 7, CacheWrite: 3})

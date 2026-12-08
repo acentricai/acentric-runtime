@@ -65,7 +65,7 @@ func TestTurnLoopAutoUpgradeToolsAndScaffold(t *testing.T) {
 
 	// Deploy v1, set agent secret, create unpinned actor
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "shop", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// v1",
+		Agent: "shop", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// v1",
 	}, "", nil)
 	rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/agents/shop/secrets/SHOP_KEY", protocol.SetSecretRequest{Value: "secret-42"}, "", nil)
 
@@ -77,7 +77,7 @@ func TestTurnLoopAutoUpgradeToolsAndScaffold(t *testing.T) {
 
 	// Deploy v2 (becomes active) — unpinned actor should auto-upgrade on wake!
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "shop", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// v2",
+		Agent: "shop", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// v2",
 	}, "", nil)
 
 	// Script model: turn 1 calls lookup_order, turn 2 answers with final text
@@ -124,7 +124,7 @@ func TestTurnLoopAutoUpgradeToolsAndScaffold(t *testing.T) {
 		return protocol.CallOutcome{OK: false, Kind: "invalid", Issues: []protocol.CallIssue{{Message: "region required in v3"}}}
 	})
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "shop", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// v3",
+		Agent: "shop", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// v3",
 	}, "", nil)
 	rt.EnqueueFakeReply("fake", "Still running on v2.")
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+created.Actor.ID+"/inputs", protocol.SendInputRequest{
@@ -164,7 +164,7 @@ func TestRetriesFailedTurnAndCrashRecoveryFaultInjection(t *testing.T) {
 	}, nil, nil)
 
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "rec", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// rec",
+		Agent: "rec", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// rec",
 	}, "", nil)
 	var created protocol.CreateActorResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/rec/actors", protocol.CreateActorRequest{
@@ -263,10 +263,10 @@ func TestInterruptAbortAndSubagentTree(t *testing.T) {
 	rt.RegisterScriptedBundle("// worker", childDef, nil, nil, nil)
 
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "worker", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// worker",
+		Agent: "worker", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// worker",
 	}, "", nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "parent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// parent",
+		Agent: "parent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// parent",
 	}, "", nil)
 
 	var parent protocol.CreateActorResponse
@@ -429,7 +429,7 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 	}, nil, nil)
 
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "code-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// code-agent",
+		Agent: "code-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// code-agent",
 	}, "", nil)
 
 	var actorRes protocol.CreateActorResponse

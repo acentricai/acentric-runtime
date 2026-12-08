@@ -509,7 +509,7 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 	}
 	rt.RegisterScriptedBundle("// cg-v1", def, nil, nil, nil)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "cg", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// cg-v1",
+		Agent: "cg", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// cg-v1",
 	}, "", nil)
 
 	var created protocol.CreateActorResponse

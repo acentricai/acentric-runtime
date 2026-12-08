@@ -17,6 +17,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Agents' code is run in a real workerd, the image's release, and a test that needs one fails
+      # without it rather than use a stand-in.
+      - name: Install workerd
+        run: |
+          scripts/install-workerd.sh "$RUNNER_TEMP/workerd"
+          echo "$RUNNER_TEMP/workerd" >> "$GITHUB_PATH"
+          echo "ACENTRIC_REQUIRE_WORKERD=1" >> "$GITHUB_ENV"
+
       - name: Run Integration Gate
         run: go run ./tools/ci integrate
 
@@ -31,6 +39,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      # Agents' code is run in a real workerd, the image's release, and a test that needs one fails
+      # without it rather than use a stand-in.
+      - name: Install workerd
+        run: |
+          scripts/install-workerd.sh "$RUNNER_TEMP/workerd"
+          echo "$RUNNER_TEMP/workerd" >> "$GITHUB_PATH"
+          echo "ACENTRIC_REQUIRE_WORKERD=1" >> "$GITHUB_ENV"
 
       - name: Conformance on Postgres
         env:

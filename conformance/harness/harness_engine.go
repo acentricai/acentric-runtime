@@ -279,7 +279,9 @@ func (r *Runtime) BlockNextFakeGenerate(providerID string, started chan struct{}
 type RecordedRequestSummary struct {
 	SystemPrompt string
 	ToolNames    []string
-	Messages     []RecordedMessageSummary
+	// Tools are the tools offered, with their descriptions and schemas.
+	Tools    []RecordedTool
+	Messages []RecordedMessageSummary
 	// Compact: the call asked the provider to compact what it was sent.
 	Compact bool
 	// Reasoning is the level the call was sent with.
@@ -291,6 +293,21 @@ type RecordedMessageSummary struct {
 	Text      string
 	Parts     []protocol.ContentPart
 	Assistant *protocol.AssistantMessage
+}
+
+// RecordedTool is a tool a model was offered.
+type RecordedTool struct {
+	Name        string
+	Description string
+	Schema      map[string]any
+}
+
+func recordedTools(tools []core.ToolSpec) []RecordedTool {
+	out := make([]RecordedTool, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, RecordedTool{Name: t.Name, Description: t.Description, Schema: t.Schema})
+	}
+	return out
 }
 
 // FakeProviderRequests returns all requests captured by providerID ("fake" or "fake-alt").
@@ -315,6 +332,7 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 		out = append(out, RecordedRequestSummary{
 			SystemPrompt: req.SystemPrompt,
 			ToolNames:    names,
+			Tools:        recordedTools(req.Tools),
 			Messages:     msgs,
 			Compact:      req.Compact,
 			Reasoning:    req.Reasoning,

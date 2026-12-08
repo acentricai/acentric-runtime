@@ -2247,11 +2247,7 @@ func (h *Harness) buildOfferedTools(dep *DeploymentRecord, prov ModelProvider, a
 		})
 	}
 	tools = append(tools,
-		ToolSpec{
-			Name:        "schedule",
-			Description: "Schedule a one-shot (in/at) or recurring (cron) note or script check.",
-			Schema:      map[string]any{"type": "object"},
-		},
+		scheduleTool(dep.Definition),
 		ToolSpec{
 			Name:        "stop",
 			Description: "Stop a running task (s*, b*, t*) or spawned subagent by ID or name.",
@@ -2263,18 +2259,10 @@ func (h *Harness) buildOfferedTools(dep *DeploymentRecord, prov ModelProvider, a
 		},
 	)
 	if len(dep.Definition.Subagents) > 0 {
-		tools = append(tools, ToolSpec{
-			Name:        "spawn_agent",
-			Description: "Spawn an isolated child actor from a declared subagent alias.",
-			Schema:      map[string]any{"type": "object"},
-		})
+		tools = append(tools, spawnAgentTool(dep.Definition.Subagents))
 	}
 	if len(dep.Definition.Subagents) > 0 || actor.ParentID != nil {
-		tools = append(tools, ToolSpec{
-			Name:        "message_agent",
-			Description: "Send a message to a named direct child subagent or to parent.",
-			Schema:      map[string]any{"type": "object"},
-		})
+		tools = append(tools, messageAgentTool(len(dep.Definition.Subagents) > 0, actor.ParentID != nil))
 	}
 	if dep.Definition.WebSearch && !prov.Spec().Capabilities.WebSearch {
 		tools = append(tools, ToolSpec{

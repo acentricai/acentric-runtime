@@ -26,8 +26,8 @@ backups, and copies of them, is how long what was removed is kept.
 
 ## The disk
 
-A database gives back to the disk what is removed from it, as it goes, once it has been compacted
-once. To give back what it holds, with the server stopped:
+A SQLite database gives back to the disk what is removed from it, as it goes. To give back all
+the room it holds free at once, with the server stopped:
 
 ```sh
 acentric-server compact

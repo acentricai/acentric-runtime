@@ -41,6 +41,9 @@ func Open(dsn string) (*Store, error) {
 	pragmas := []string{
 		"PRAGMA foreign_keys = ON;",
 		"PRAGMA busy_timeout = 5000;",
+		// A database made new gives back to the disk what is removed from it, as retention goes
+		// ([SRV-030]): it is set before its first table, and changes nothing of one that has them.
+		"PRAGMA auto_vacuum = INCREMENTAL;",
 	}
 	if dsn != ":memory:" && !strings.Contains(dsn, "mode=memory") {
 		pragmas = append(pragmas, "PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;")

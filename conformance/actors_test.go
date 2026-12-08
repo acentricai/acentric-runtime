@@ -45,7 +45,7 @@ func TestDeploymentsAgentsAndAgentSecrets(t *testing.T) {
 	var env protocol.ErrorEnvelope
 	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 		Agent:    "support",
-		Manifest: protocol.DeploymentManifest{Protocol: 99, SDK: "0.1.0"},
+		Manifest: protocol.DeploymentManifest{Protocol: 99, SDK: "0.0.1"},
 		Code:     codeV1,
 	}, "", &env)
 	if resp.StatusCode != http.StatusBadRequest || env.Error.Code != protocol.ErrUnsupportedProtocol {
@@ -56,7 +56,7 @@ func TestDeploymentsAgentsAndAgentSecrets(t *testing.T) {
 	var dep1 protocol.DeployResponse
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 		Agent:    "support",
-		Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"},
+		Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"},
 		Code:     codeV1,
 	}, "", &dep1)
 	if resp.StatusCode != http.StatusCreated || !dep1.Created || dep1.Deployment.Version != 1 || len(dep1.UnsetSecrets) != 2 {
@@ -78,7 +78,7 @@ func TestDeploymentsAgentsAndAgentSecrets(t *testing.T) {
 	var dup protocol.DeployResponse
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 		Agent:    "support",
-		Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"},
+		Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"},
 		Code:     codeV1,
 	}, "", &dup)
 	if resp.StatusCode != http.StatusOK || dup.Created || dup.Deployment.ID != dep1.Deployment.ID || len(dup.UnsetSecrets) != 1 || dup.UnsetSecrets[0] != "SLACK_TOKEN" {
@@ -90,7 +90,7 @@ func TestDeploymentsAgentsAndAgentSecrets(t *testing.T) {
 	var dep2 protocol.DeployResponse
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 		Agent:    "support",
-		Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"},
+		Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"},
 		Code:     codeV2,
 		Activate: &activateFalse,
 	}, "", &dep2)
@@ -157,7 +157,7 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 	})
 	var deployed protocol.DeployResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "support", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: code,
+		Agent: "support", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: code,
 	}, "", &deployed)
 	rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/agents/support/secrets/SHOP_KEY", protocol.SetSecretRequest{Value: "agent-fallback"}, "", nil)
 
@@ -339,10 +339,10 @@ func TestInputsMessagesBlobsStoreSubagentsSSEAndScopedAuth(t *testing.T) {
 
 	var depA, depB protocol.DeployResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "agent-a", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: codeA,
+		Agent: "agent-a", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: codeA,
 	}, "", &depA)
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
-		Agent: "agent-b", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: codeB,
+		Agent: "agent-b", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: codeB,
 	}, "", &depB)
 
 	var actA, actB protocol.CreateActorResponse

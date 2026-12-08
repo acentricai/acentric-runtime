@@ -342,3 +342,19 @@ func hmacOf(key []byte, data string) []byte {
 func awsEscape(s string) string {
 	return strings.NewReplacer("+", "%20", "%7E", "~").Replace(url.QueryEscape(s))
 }
+
+// SQLiteAutoVacuum is the auto_vacuum of the SQLite database at path, as the server opens it:
+// 0 none, 1 full, 2 incremental.
+func SQLiteAutoVacuum(t *testing.T, path string) int {
+	t.Helper()
+	s, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer s.Close()
+	var mode int
+	if err := s.DB().QueryRow(`PRAGMA auto_vacuum`).Scan(&mode); err != nil {
+		t.Fatalf("auto_vacuum of %s: %v", path, err)
+	}
+	return mode
+}
