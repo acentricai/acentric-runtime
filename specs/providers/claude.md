@@ -40,19 +40,31 @@ Anthropic's prices for the model that answered.
 
 | Claude Code says                                   | The engine's failure | Tried again |
 | -------------------------------------------------- | -------------------- | ----------- |
-| `Prompt is too long`                               | `context_length`     | no: there is nothing to compact |
-| `Failed to authenticate`, or OAuth                 | `auth`, and the account is signed out | no |
+| `terminal_reason` `prompt_too_long` or `blocking_limit`, or `Prompt is too long` | `context_length` | no: there is nothing to compact |
+| `authentication_failed`, `oauth_org_not_allowed`, or with no code `Failed to authenticate` or OAuth | `auth`, and the account is signed out | no |
+| `account_on_hold`, `verification_required`, `billing_error` | `rate_limit` | no |
+| A `rate_limit_event` that is `rejected`, with `errorCode: "credits_required"` | `rate_limit` | no |
 | A `rate_limit_event` that is `rejected`            | `rate_limit`         | after `resetsAt` |
+| `overloaded`                                       | `overloaded`         | yes         |
+| `invalid_request`, `model_not_found`               | `invalid_request`    | no          |
+
+### A failure is read by its code
+
+An answer the SDK makes up itself, when it gives up on a call, carries an `error` code, and the
+turn's result a `terminal_reason`. The failure is of the kind they say. Only an answer with no
+code is read by its text.
+
+### A used-up plan says which limit, and whether it needs credits
+
+A `rejected` limit's `rateLimitType` is named in the failure: the five-hour limit, the weekly
+limit, or the weekly Opus or Sonnet limit. A limit that says `credits_required` lifts only when
+credits are bought, so it is not waited for.
 
 ## Differs from the docs
 
-- **Codes are matched as text.** Claude Code sends codes such as `authentication_failed`,
-  `account_on_hold` and `billing_error`, and a `terminal_reason` such as `prompt_too_long`. We
-  match the error's text instead, so an account on hold or a billing error looks like any other
-  failure, and is tried again.
-- **Limits are read only when they stop a call.** A `rate_limit_event` also warns before the
-  limit, says which limit it is (five-hour, weekly, Opus-only) and says when credits are needed.
-  We read only `rejected`, and try again a minute later when it has no time.
+- **Warnings are not read.** A `rate_limit_event` that is `allowed_warning` says a limit is
+  near, with how much of it is used. We read only `rejected`, and try again a minute later when
+  it has no time.
 - **Compaction costs are not counted.** Claude Code counts what its compaction costs only in
   `modelUsage`, which we do not read.
 - **Compaction runs 33,000 tokens below the window.** That is what the docs say now, against the

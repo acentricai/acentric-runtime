@@ -177,9 +177,14 @@ type session struct {
 	// said is the text of an answer the SDK made up itself, such as an API error it gave up on.
 	said    string
 	hasSaid bool
-	// limited is when the plan's limit lifts, once the SDK said it was reached.
-	limited time.Time
-	stderr  []string
+	// errorCode is the code the SDK gave that answer, such as authentication_failed.
+	errorCode string
+	// limited is when the plan's limit lifts, once the SDK said it was reached; limit is which
+	// limit it is, and creditsRequired that it can be gone past only with credits bought.
+	limited         time.Time
+	limit           string
+	creditsRequired bool
+	stderr          []string
 
 	putBack    *rewind
 	storeQueue []hostEvent
@@ -439,8 +444,9 @@ func (sess *session) addStderr(text string) {
 	}
 }
 
-// failureOf is a failure of what Claude Code said, of the kind it reads as.
-func (sess *session) failureOf(text string, now time.Time) *core.ProviderError {
+// failureOf is a failure of what Claude Code said, of the kind its code reads as, or, with no
+// code, its text. terminal is why the turn ended, as its result said.
+func (sess *session) failureOf(text, terminal string, now time.Time) *core.ProviderError {
 	said := strings.TrimSpace(text)
 	if said == "" {
 		said = "Claude Code failed"
@@ -448,16 +454,27 @@ func (sess *session) failureOf(text string, now time.Time) *core.ProviderError {
 			said = strings.TrimSpace(sess.stderr[n-1])
 		}
 	}
+	code := sess.errorCode
 	switch {
-	case authRe.MatchString(said):
+	case code == "authentication_failed" || code == "oauth_org_not_allowed" || code == "" && authRe.MatchString(said):
 		return failure(protocol.FailureAuth, "Claude Code is not signed in: "+said)
+	case code == "account_on_hold" || code == "verification_required" || code == "billing_error":
+		return failure(protocol.FailureRateLimit, "The Claude account cannot be used until it is seen to ("+code+"): "+said)
+	case sess.creditsRequired:
+		return failure(protocol.FailureRateLimit, "The Claude plan's "+limitName(sess.limit)+" is reached, and going on needs credits: "+said)
 	case !sess.limited.IsZero():
 		return &core.ProviderError{
 			Kind:         protocol.FailureRateLimit,
-			Message:      "The Claude plan's usage limit was reached: " + said,
+			Message:      "The Claude plan's " + limitName(sess.limit) + " was reached: " + said,
 			Retryable:    true,
 			RetryAfterMs: max(0, sess.limited.Sub(now).Milliseconds()),
 		}
+	case terminal == "prompt_too_long" || terminal == "blocking_limit":
+		return failure(protocol.FailureContextLength, "Claude Code: "+said)
+	case code == "overloaded":
+		return &core.ProviderError{Kind: protocol.FailureOverloaded, Message: "Claude Code: " + said, Retryable: true}
+	case code == "invalid_request" || code == "model_not_found":
+		return failure(protocol.FailureInvalidRequest, "Claude Code: "+said)
 	case contextRe.MatchString(said):
 		return failure(protocol.FailureContextLength, "Claude Code: "+said)
 	default:
@@ -486,9 +503,13 @@ type sdkEvent struct {
 		ID      string           `json:"id"`
 		Content []map[string]any `json:"content"`
 	} `json:"message"`
+	// Error is the code of an answer the SDK made up itself.
+	Error         string `json:"error"`
 	RateLimitInfo *struct {
-		Status   string  `json:"status"`
-		ResetsAt float64 `json:"resetsAt"`
+		Status        string  `json:"status"`
+		ResetsAt      float64 `json:"resetsAt"`
+		RateLimitType string  `json:"rateLimitType"`
+		ErrorCode     string  `json:"errorCode"`
 	} `json:"rate_limit_info"`
 	Subtype        string    `json:"subtype"`
 	TerminalReason string    `json:"terminal_reason"`
@@ -554,8 +575,11 @@ func (sess *session) read(raw json.RawMessage, now time.Time) {
 		}
 		sess.said = text.String()
 		sess.hasSaid = true
+		sess.errorCode = ev.Error
 	case "rate_limit_event":
 		if info := ev.RateLimitInfo; info != nil && info.Status == "rejected" {
+			sess.limit = info.RateLimitType
+			sess.creditsRequired = info.ErrorCode == "credits_required"
 			if info.ResetsAt > 0 {
 				sess.limited = time.UnixMilli(int64(math.Round(info.ResetsAt * 1000)))
 			} else {
@@ -590,7 +614,7 @@ func (sess *session) read(raw json.RawMessage, now time.Time) {
 		if !known {
 			why = "Claude Code ended the turn without an answer"
 		}
-		sess.fail(sess.failureOf(why, now))
+		sess.fail(sess.failureOf(why, ev.TerminalReason, now))
 	}
 }
 
@@ -1189,7 +1213,7 @@ func (s *sessions) hostEvent(h *host, ev hostEvent) {
 	case "end":
 		delete(s.byHandle, sess.handle)
 		if ev.Error != nil {
-			sess.fail(sess.failureOf(*ev.Error, s.now()))
+			sess.fail(sess.failureOf(*ev.Error, "", s.now()))
 		} else {
 			sess.fail(&core.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code stopped", Retryable: true})
 		}
@@ -1479,4 +1503,22 @@ func (s *sessions) serializeHandoff(history, after []core.ConversationMessage) s
 		body = "[... earlier conversation truncated ...]\n\n" + body[len(body)-handoffMaxChars:]
 	}
 	return "Prior conversation history before continuing in this session:\n\n<conversation-history>\n" + body + "\n</conversation-history>"
+}
+
+// limitName is how a limit of a Claude plan is named, from the SDK's rateLimitType.
+func limitName(limit string) string {
+	switch limit {
+	case "five_hour":
+		return "five-hour limit"
+	case "seven_day":
+		return "weekly limit"
+	case "seven_day_opus":
+		return "weekly Opus limit"
+	case "seven_day_sonnet":
+		return "weekly Sonnet limit"
+	case "seven_day_overage_included", "overage":
+		return "extra usage limit"
+	default:
+		return "usage limit"
+	}
 }
