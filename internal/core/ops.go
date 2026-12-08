@@ -1038,7 +1038,7 @@ func toUsageCallDTO(r UsageCallRecord) protocol.UsageCall {
 		Failure:     r.Failure,
 		TotalInput:  r.TotalInput,
 		Input:       r.Input,
-		CacheRead: r.CacheRead,
+		CacheRead:   r.CacheRead,
 		CacheWrite:  r.CacheWrite,
 		Output:      r.Output,
 		Reasoning:   r.Reasoning,

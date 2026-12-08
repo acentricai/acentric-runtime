@@ -19,7 +19,7 @@ type UsageCall struct {
 	Failure     *FailureKind `json:"failure,omitempty"`
 	TotalInput  int64        `json:"totalInput"`
 	Input       int64        `json:"input"`
-	CacheRead int64        `json:"cacheRead"`
+	CacheRead   int64        `json:"cacheRead"`
 	CacheWrite  int64        `json:"cacheWrite"`
 	Output      int64        `json:"output"`
 	Reasoning   int64        `json:"reasoning"`
@@ -36,7 +36,7 @@ type UsageTotals struct {
 	FailedCalls int64    `json:"failedCalls"`
 	TotalInput  int64    `json:"totalInput"`
 	Input       int64    `json:"input"`
-	CacheRead int64    `json:"cacheRead"`
+	CacheRead   int64    `json:"cacheRead"`
 	CacheWrite  int64    `json:"cacheWrite"`
 	Output      int64    `json:"output"`
 	Reasoning   int64    `json:"reasoning"`

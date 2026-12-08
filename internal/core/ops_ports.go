@@ -46,7 +46,7 @@ type UsageCallRecord struct {
 	Failure     *protocol.FailureKind
 	TotalInput  int64
 	Input       int64
-	CacheRead int64
+	CacheRead   int64
 	CacheWrite  int64
 	Output      int64
 	Reasoning   int64
