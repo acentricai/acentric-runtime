@@ -360,6 +360,27 @@ func TestAnthropicStaleReasoningRetriedWithout(t *testing.T) {
 	}
 }
 
+// Every Anthropic call asks for thinking tied to a change to be dropped, not refused.
+func TestAnthropicAsksForStaleThinkingDropped(t *testing.T) {
+	t.Run("Thinking tied to a change is dropped", func(t *testing.T) {
+		rt := setupHarnessRuntime(t)
+		stub := newAnthropicStub(t)
+		actorID := anthropicActor(t, rt, stub, "anth-drop", 150_000, 20_000)
+		sendTurn(t, rt, actorID, "turn 1")
+		sendTurn(t, rt, actorID, "turn 2")
+		for i, call := range stub.all() {
+			thinking, _ := call.body["thinking"].(map[string]any)
+			binding, _ := thinking["block_binding"].(map[string]any)
+			if binding["prefix_mismatch_behavior"] != "drop_block" {
+				t.Fatalf("call %d: expected drop_block, got thinking %v", i, thinking)
+			}
+			if !strings.Contains(call.beta, "thinking-binding-controls-2026-08-01") {
+				t.Fatalf("call %d: expected the binding beta, got %q", i, call.beta)
+			}
+		}
+	})
+}
+
 // A failure the provider says is about reasoning is classified so.
 func TestAnthropicClassifiesStaleReasoning(t *testing.T) {
 	harness.Spec(t, "PROV-010")

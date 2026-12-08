@@ -15,8 +15,8 @@ func ProviderRules() provider.Rules {
 		CallIDs:                provider.AnyCallID,
 		NeedsSQLite:            true,
 		SignedOutOnAuthFailure: true,
-		Models:                 anthropic.ModelRules(false),
-		Other:                  anthropic.OtherModel(false),
+		Models:                 anthropic.ModelRules(false, false),
+		Other:                  anthropic.OtherModel(false, false),
 	}
 }
 

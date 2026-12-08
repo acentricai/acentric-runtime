@@ -11,7 +11,6 @@ import (
 // What real calls showed on 2026-12-09 (specs/providers/anthropic.md).
 func TestRulesAreWhatCallsShowed(t *testing.T) {
 	r := ProviderRules()
-	mismatch := map[string]provider.Mismatch{fable52: provider.MismatchRefused, opus55: provider.MismatchStale, sonnet55: provider.MismatchStale, haiku55: provider.MismatchStale}
 	reads := map[string][]string{
 		fable52:  {fable52, opus55, sonnet55, haiku55},
 		opus55:   {opus55, sonnet55, haiku55},
@@ -20,8 +19,8 @@ func TestRulesAreWhatCallsShowed(t *testing.T) {
 	}
 	for _, m := range CatalogModels() {
 		rules := r.Model(m.ID)
-		if rules.Reasoning.OnMismatch != mismatch[m.ID] {
-			t.Errorf("%s: after a change %q, want %q", m.ID, rules.Reasoning.OnMismatch, mismatch[m.ID])
+		if rules.Reasoning.OnMismatch != provider.MismatchDropped {
+			t.Errorf("%s: after a change %q, want it dropped", m.ID, rules.Reasoning.OnMismatch)
 		}
 		if !slices.Equal(rules.Reasoning.ReadableFrom, reads[m.ID]) {
 			t.Errorf("%s reads %v, want %v", m.ID, rules.Reasoning.ReadableFrom, reads[m.ID])
@@ -47,5 +46,18 @@ func TestCompactionSummary(t *testing.T) {
 	}
 	if _, ok := CompactionSummary([]map[string]any{{"type": "compaction", "content": nil}}); ok {
 		t.Fatal("a block with no summary has none")
+	}
+}
+
+// Without drop_block, as Claude Code calls, only Fable 5.2 refuses thinking sent after a change.
+func TestRulesWithoutDropBlock(t *testing.T) {
+	want := map[string]provider.Mismatch{fable52: provider.MismatchRefused, opus55: provider.MismatchStale, sonnet55: provider.MismatchStale, haiku55: provider.MismatchStale}
+	for _, m := range ModelRules(false, false) {
+		if m.Reasoning.OnMismatch != want[m.ID] {
+			t.Errorf("%s: after a change %q, want %q", m.ID, m.Reasoning.OnMismatch, want[m.ID])
+		}
+	}
+	if OtherModel(false, false).Reasoning.OnMismatch != provider.MismatchStale {
+		t.Error("a model not in the catalog may read stale thinking")
 	}
 }

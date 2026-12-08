@@ -209,6 +209,8 @@ const (
 	// compactionBeta is the beta a summary is asked for under (compaction on demand), and that
 	// every later request carrying the block it answered with names.
 	compactionBeta = "compact-2026-09-04"
+	// bindingBeta is the beta of the thinking's block_binding, which every call sends.
+	bindingBeta = "thinking-binding-controls-2026-08-01"
 	// effortBeta is the beta of an effort set by a system message, from that message on.
 	effortBeta = "mid-conversation-output-config-2026-07-01"
 )
@@ -286,7 +288,13 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 		"messages":   messages,
 		// The model thinks as much as the step needs, and gives its thinking summed up in
 		// words: by itself it would give nothing of it.
-		"thinking": map[string]any{"type": "adaptive", "display": "summarized"},
+		//
+		// Thinking tied to something that has since changed is dropped, not refused, and never
+		// read as if nothing changed.
+		"thinking": map[string]any{
+			"type": "adaptive", "display": "summarized",
+			"block_binding": map[string]any{"prefix_mismatch_behavior": "drop_block"},
+		},
 		// One mark on the last block that can be kept, moved along by each call.
 		"cache_control": ephemeral,
 	}
@@ -320,7 +328,7 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 	if req.Compact {
 		payload["compaction"] = map[string]any{"type": "summarize"}
 	}
-	var betas []string
+	betas := []string{bindingBeta}
 	if setsEffort(messages) {
 		betas = append(betas, effortBeta)
 	}

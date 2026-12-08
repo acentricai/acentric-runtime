@@ -14,10 +14,10 @@ The Messages API at `https://api.anthropic.com`, called with an API key.
 
 | Model               | Default level | After a change | Account-bound | Dearer above |
 | ------------------- | ------------- | -------------- | ------------- | ------------ |
-| `claude-fable-5-2`  | high          | refused        | yes           |              |
-| `claude-opus-5-5`   | medium        | stale          | to check      |              |
-| `claude-sonnet-5-5` | high          | stale          | yes           |              |
-| `claude-haiku-5-5`  | medium        | stale          | yes           | 100,000      |
+| `claude-fable-5-2`  | high          | dropped        | yes           |              |
+| `claude-opus-5-5`   | medium        | dropped        | to check      |              |
+| `claude-sonnet-5-5` | high          | dropped        | yes           |              |
+| `claude-haiku-5-5`  | medium        | dropped        | yes           | 100,000      |
 
 Each reads 1,000,000 tokens and writes up to 128,000. Each takes text, images and files.
 
@@ -29,6 +29,14 @@ Every call sends `thinking: {type: "adaptive", display: "summarized"}`, with the
 `output_config.effort`. These models reject a thinking budget, turning thinking off, and
 `temperature`, `top_p` and `top_k`. They also reject a forced tool choice and an answer that
 starts with a prefill. None of these is sent.
+
+### Thinking tied to a change is dropped
+
+Every call sends `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`, with the beta
+`thinking-binding-controls-2026-08-01`. Thinking whose instructions, tools or earlier messages
+have changed since is then dropped by Anthropic, without a failure. Without it, Fable 5.2 refuses
+the call, and the others read the thinking as if nothing changed. The engine's mark still keeps
+such thinking from being sent.
 
 ### An answer is sent back exactly as it came
 
@@ -57,7 +65,7 @@ that starts with the block names the beta too. Only the newest block is sent.
 | Anthropic says                                       | The engine's failure | Tried again |
 | ---------------------------------------------------- | -------------------- | ----------- |
 | 400 `prompt is too long`, or 413                     | `context_length`     | after compacting |
-| 400 `bound to a different conversation`              | `stale_reasoning`    | once, without the reasoning |
+| 400 `bound to a different conversation`, which `drop_block` keeps from happening | `stale_reasoning` | once, without the reasoning |
 | 429, or 529                                          | `rate_limit`, `overloaded` | yes, after `retry-after` |
 | 429 `enforced_spend_limit_reached`, 402, credit balance too low | `rate_limit` | no |
 | 401, 403                                             | `auth`               | no          |
@@ -68,11 +76,6 @@ A refusal is an answer, not a failure. It costs nothing unless its category is `
 
 ## Differs from the docs
 
-- **No binding controls.** Anthropic lets a call choose what happens to reasoning after a change:
-  `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` drops it without a failure,
-  with the beta `thinking-binding-controls-2026-08-01`. We do not send it. On Opus, Sonnet and
-  Haiku 5.5, reasoning sent after a change may then be read as if nothing changed, and billed.
-  The engine's mark is what keeps that from happening.
 - **Dropped reasoning is not reported.** `input_transformations` says which blocks Anthropic
   dropped, on a model or account switch. We never read it.
 - **Tool results go one per message.** Each tool result is its own user message. The docs say a
