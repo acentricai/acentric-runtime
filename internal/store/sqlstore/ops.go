@@ -28,12 +28,12 @@ func (s *Store) RecordUsageCall(ctx context.Context, r core.UsageCallRecord) err
 		INSERT INTO usage_calls (
 			id, actor_id, root_actor_id, agent_id, version, account_id,
 			provider, model, kind, failed, failure,
-			total_input, input_tokens, cached_input, cache_write, output_tokens, reasoning,
+			total_input, input_tokens, cache_read, cache_write, output_tokens, reasoning,
 			web_searches, cost, cost_source, duration_ms, at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.ActorID, r.RootActorID, r.AgentID, r.Version, r.AccountID,
 		r.Provider, r.Model, r.Kind, failedInt, failure,
-		r.TotalInput, r.Input, r.CachedInput, r.CacheWrite, r.Output, r.Reasoning,
+		r.TotalInput, r.Input, r.CacheRead, r.CacheWrite, r.Output, r.Reasoning,
 		r.WebSearches, r.Cost, r.CostSource, r.DurationMs, r.At,
 	)
 	return err
@@ -100,7 +100,7 @@ func (s *Store) ListUsageCalls(ctx context.Context, f core.UsageFilter, limit in
 
 	q := `SELECT seq, id, actor_id, root_actor_id, agent_id, version, account_id,
 		provider, model, kind, failed, failure,
-		total_input, input_tokens, cached_input, cache_write, output_tokens, reasoning,
+		total_input, input_tokens, cache_read, cache_write, output_tokens, reasoning,
 		web_searches, cost, cost_source, duration_ms, at
 		FROM usage_calls`
 	if len(where) > 0 {
@@ -131,7 +131,7 @@ func (s *Store) ListUsageCalls(ctx context.Context, f core.UsageFilter, limit in
 		if err := rows.Scan(
 			&seq, &rec.ID, &rec.ActorID, &rec.RootActorID, &rec.AgentID, &rec.Version, &rec.AccountID,
 			&rec.Provider, &rec.Model, &rec.Kind, &failedInt, &failure,
-			&rec.TotalInput, &rec.Input, &rec.CachedInput, &rec.CacheWrite, &rec.Output, &rec.Reasoning,
+			&rec.TotalInput, &rec.Input, &rec.CacheRead, &rec.CacheWrite, &rec.Output, &rec.Reasoning,
 			&rec.WebSearches, &cost, &costSource, &rec.DurationMs, &rec.At,
 		); err != nil {
 			return nil, nil, err

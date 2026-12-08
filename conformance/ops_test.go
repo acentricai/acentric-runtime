@@ -563,3 +563,32 @@ func TestServerUpdatesMachineUpgradesAndTemplateRebuild(t *testing.T) {
 		t.Fatalf("template rebuild did not replace the snapshot: before=%+v after=%+v", tplBefore, tplAfter)
 	}
 }
+
+// What a call read from the provider's cache is cacheRead, as providers say it, in what usage
+// answers.
+func TestUsageSaysCacheRead(t *testing.T) {
+	harness.Spec(t, "SRV-014")
+	rt := harness.Start(t)
+	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/accounts", protocol.CreateAccountRequest{Provider: "fake", Name: "fake-acc", APIKey: "valid-key"}, "", nil)
+	def := protocol.AgentDefinition{
+		Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
+		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Cached."},
+		Inputs:       []protocol.AgentInputDef{{Type: "msg", Schema: map[string]any{"type": "object"}}},
+	}
+	rt.RegisterScriptedBundle("// cached", def, nil, nil, nil)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{Agent: "cached", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.1.0"}, Code: "// cached"}, "", nil)
+	var made protocol.CreateActorResponse
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/cached/actors", protocol.CreateActorRequest{Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow}}, "", &made)
+	rt.EnqueueFakeReplyWithUsage("fake", "done", protocol.Usage{Input: 10, Output: 5, CacheRead: 7, CacheWrite: 3})
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+made.Actor.ID+"/inputs", protocol.SendInputRequest{Type: "msg", Payload: json.RawMessage(`{}`)}, "", nil)
+	rt.WaitActorIdle(t, made.Actor.ID)
+
+	_, calls := rt.GetRaw(t, rt.Client, "/v1/usage/calls", "")
+	_, totals := rt.GetRaw(t, rt.Client, "/v1/usage", "")
+	for name, body := range map[string][]byte{"calls": calls, "totals": totals} {
+		if !strings.Contains(string(body), `"cacheRead":7`) || !strings.Contains(string(body), `"cacheWrite":3`) || strings.Contains(string(body), "cachedInput") {
+			t.Fatalf("expected usage %s to say cacheRead 7 and cacheWrite 3: %s", name, body)
+		}
+	}
+}
