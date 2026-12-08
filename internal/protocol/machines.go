@@ -228,8 +228,8 @@ type MachineCommand struct {
 	Machine   string       `json:"machine"`
 	Command   string       `json:"command"`
 	Cwd       string       `json:"cwd"`
-	Timeout   int          `json:"timeout"`
-	Status    string       `json:"status"` // starting | running | exited | stopped | failed | lost
+	Timeout   *int         `json:"timeout"` // seconds it may run; null for no limit
+	Status    string       `json:"status"`  // starting | running | exited | stopped | failed | lost
 	Exit      *int         `json:"exit"`
 	StoppedBy string       `json:"stoppedBy,omitempty"`
 	RanMs     int64        `json:"ranMs"`
@@ -241,6 +241,9 @@ type MachineCommand struct {
 	Images    []ShownImage `json:"images,omitempty"`
 	StartedAt int64        `json:"startedAt"`
 	EndedAt   *int64       `json:"endedAt"`
+	// Output is, for one that has not ended, the end of what it has written so far: null when
+	// that could not be read.
+	Output *string `json:"output,omitempty"`
 }
 
 // MachineCommandListResponse is returned by GET /v1/machines/{machine}/commands.
@@ -251,10 +254,24 @@ type MachineCommandListResponse struct {
 // RunMachineCommandRequest is the body of POST /v1/machines/{machine}/commands.
 type RunMachineCommandRequest struct {
 	Command string `json:"command"`
-	Cwd     string `json:"cwd,omitempty"`
-	Timeout int    `json:"timeout,omitempty"`
-	Wait    int    `json:"wait,omitempty"`
+	// Cwd is where it starts: absolute, or from `~`. The home folder of the daemon's user without it.
+	Cwd string `json:"cwd,omitempty"`
+	// Timeout is the seconds it may run before it is stopped: no limit without it.
+	Timeout int `json:"timeout,omitempty"`
+	// Wait is the seconds the call waits for it to end: CommandWaitDefault without it, at most
+	// CommandWaitMax. It goes on when they run out.
+	Wait *int `json:"wait,omitempty"`
 }
+
+// How long a call waits for a direct command, in seconds ([MACH-004]).
+const (
+	CommandWaitDefault = 30
+	CommandWaitMax     = 300
+	// CommandStopWait is how long a call that stops a command waits for it to have ended.
+	CommandStopWait = 20
+	// RunningOutputBytes is the most of a running command's output a call is given: the end of it.
+	RunningOutputBytes = 64 << 10
+)
 
 // MachineFileWriteResponse is returned by PUT /v1/machines/{machine}/files.
 type MachineFileWriteResponse struct {
@@ -284,10 +301,57 @@ type DaemonToolProxyRequest struct {
 	Args    json.RawMessage `json:"args,omitempty"`
 }
 
+// DaemonCommandRef names a command on a machine: the actor it is for, and its task. A command
+// of the machine's own, run from outside, is of the actor DaemonOwnActor.
+type DaemonCommandRef struct {
+	ActorID string `json:"actorId"`
+	Task    string `json:"task"`
+}
+
+// DaemonOwnActor is the actor a machine's own commands are of: those run from outside, for no actor.
+const DaemonOwnActor = "_machine"
+
+// DaemonRunning is a command a daemon says runs on its machine, with where its output is.
+type DaemonRunning struct {
+	ActorID string `json:"actorId"`
+	Task    string `json:"task"`
+	Log     string `json:"log"`
+}
+
+// How a command ended, as its daemon says it ([MACH-016]).
+const (
+	// CommandExited is a command that ended by itself.
+	CommandExited = "exited"
+	// CommandStopped is a command its daemon ended: asked to, at its time limit, or for writing too much.
+	CommandStopped = "stopped"
+	// CommandLost is a command that is gone and left nothing to say how: its machine restarted,
+	// or it was killed from outside.
+	CommandLost = "lost"
+)
+
 // DaemonFrame is one multiplexed JSON message on the Engine <-> acentric-machine WebSocket.
+//
+// After `ready` the daemon sends `hello`, with the commands that run on its machine and those
+// whose ending the engine has not acknowledged, and then each such `ended`. The engine asks for
+// a command with `exec`, which is answered `exec_started` once it runs, and acknowledges each
+// `ended` with `ack`: the daemon sends an ending again on every connection until it is
+// acknowledged ([MACH-016]).
 type DaemonFrame struct {
 	Type string `json:"t"`
 	ID   string `json:"id,omitempty"`
+
+	// Which command an exec, stop_cmd, ended or ack is of: its actor is ActorID.
+	Task string `json:"task,omitempty"`
+	// hello: the commands that run, and those that ended and were not acknowledged.
+	Running []DaemonRunning    `json:"running,omitempty"`
+	Ended   []DaemonCommandRef `json:"ended,omitempty"`
+	// ended: exited, stopped or lost, and what stopped it: stop, timeout or output.
+	Status    string `json:"status,omitempty"`
+	StoppedBy string `json:"by,omitempty"`
+	// exec: the command's stdout is wanted apart from its output, as a scheduled check's is.
+	WantStdout bool `json:"wantStdout,omitempty"`
+	// upgrade_result: whether the program was replaced. The daemon becomes the new one.
+	Updated bool `json:"updated,omitempty"`
 
 	// Auth handshake
 	Nonce     string      `json:"nonce,omitempty"`
@@ -309,7 +373,6 @@ type DaemonFrame struct {
 	Lines  int          `json:"lines,omitempty"`
 	Tail   string       `json:"tail,omitempty"`
 	Stdout string       `json:"stdout,omitempty"`
-	Stderr string       `json:"stderr,omitempty"`
 	Log    string       `json:"log,omitempty"`
 	Images []ShownImage `json:"images,omitempty"`
 

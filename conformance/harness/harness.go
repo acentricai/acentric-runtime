@@ -26,6 +26,7 @@ import (
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/executor/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/machine"
+	"github.com/acentricai/acentric-runtime/internal/machine/install"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -395,6 +396,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	rt.binaryProv = binaryProv
 
 	ts := httptest.NewServer(server.New(server.Deps{
+		InstallScript: install.Script,
 		Auth:          authSvc,
 		Accounts:      accountSvc,
 		Agents:        agentSvc,

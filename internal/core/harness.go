@@ -278,7 +278,7 @@ func (h *Harness) Abort(ctx context.Context, p protocol.Principal, actorID strin
 	for _, t := range runningTasks {
 		h.stopDetachedTask(actor.ID, t.ID)
 		if t.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
-			h.machines.StopCommandInternal(ctx, *actor.MachineID, t.ID)
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, actor.ID, t.ID)
 		}
 		t.Status = protocol.TaskStopped
 		t.NextRunAt = nil
@@ -489,7 +489,7 @@ func (h *Harness) StopTask(ctx context.Context, p protocol.Principal, actorID, t
 	if rec.Status == protocol.TaskRunning {
 		h.stopDetachedTask(actor.ID, rec.ID)
 		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
-			h.machines.StopCommandInternal(ctx, *actor.MachineID, rec.ID)
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, actor.ID, rec.ID)
 		}
 		rec.Status = protocol.TaskStopped
 		rec.NextRunAt = nil
@@ -1461,7 +1461,7 @@ func (h *Harness) toolStop(ctx context.Context, actor *ActorRecord, rawArgs json
 	if rec, err := h.store.GetTask(ctx, actor.ID, args.ID); err == nil {
 		h.stopDetachedTask(actor.ID, rec.ID)
 		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
-			h.machines.StopCommandInternal(ctx, *actor.MachineID, rec.ID)
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, actor.ID, rec.ID)
 		}
 		rec.Status = protocol.TaskStopped
 		rec.NextRunAt = nil
@@ -1668,80 +1668,114 @@ func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *Deploym
 			HasTools:  hasTools,
 			TimeoutMs: int64(timeoutSec) * 1000,
 		})
-		if execErr != nil {
-			return bgTaskOutcome{
-				status:  protocol.TaskFailed,
-				errText: execErr.Error(),
-				text:    fmt.Sprintf("Command %s failed: %s", taskID, execErr.Error()),
-				isError: true,
-			}
-		}
+		return h.bashOutcome(actor.ID, taskID, execRes, execErr)
+	})
+}
 
-		type persistedImage struct {
-			Path      string `json:"path"`
-			Digest    string `json:"digest"`
-			MediaType string `json:"mediaType"`
-		}
-		var shown []persistedImage
-		var parts []protocol.ContentPart
-		for _, img := range execRes.Images {
-			raw, err := base64.StdEncoding.DecodeString(img.Data)
-			if err != nil || len(raw) == 0 {
-				continue
-			}
-			digest, err := h.actors.PutActorBlob(context.Background(), actor.ID, img.MediaType, raw)
-			if err != nil {
-				continue
-			}
-			shown = append(shown, persistedImage{
-				Path:      img.Path,
-				Digest:    digest,
-				MediaType: img.MediaType,
-			})
-			parts = append(parts, protocol.ContentPart{
-				Type:      "image",
-				Blob:      digest,
-				MediaType: img.MediaType,
-				Filename:  img.Path,
-			})
-		}
+// resumeBashTask waits again, in the background, for a bash task whose command had not ended
+// when the engine stopped: the command went on on its machine ([MACH-016]).
+func (h *Harness) resumeBashTask(ctx context.Context, t TaskRecord) error {
+	actor, err := h.store.GetActor(ctx, t.ActorID)
+	if err != nil {
+		return err
+	}
+	if h.machines == nil || actor.MachineID == nil || *actor.MachineID == "" {
+		return fmt.Errorf("%w: the actor has no machine", ErrUnavailable)
+	}
+	machineID := *actor.MachineID
+	h.runWaitableTask(ctx, t.ActorID, t, 0, func(bgCtx context.Context) bgTaskOutcome {
+		execRes, execErr := h.machines.AwaitOnMachine(bgCtx, machineID, t.ActorID, t.ID)
+		return h.bashOutcome(t.ActorID, t.ID, execRes, execErr)
+	})
+	return nil
+}
 
-		resultPayload, _ := json.Marshal(map[string]any{
-			"exit":   execRes.Exit,
-			"ranMs":  execRes.RanMs,
-			"bytes":  execRes.Bytes,
-			"lines":  execRes.Lines,
-			"log":    execRes.Log,
-			"images": shown,
-		})
-
-		var sb strings.Builder
-		fmt.Fprintf(&sb, "[%s] exit=%d ranMs=%d", taskID, execRes.Exit, execRes.RanMs)
-		if execRes.Log != "" {
-			fmt.Fprintf(&sb, " log=%s", execRes.Log)
-		}
-		if execRes.Tail != "" {
-			sb.WriteString("\n")
-			sb.WriteString(execRes.Tail)
-		}
-		if len(shown) > 0 {
-			sb.WriteString("\nImages:")
-			for _, img := range shown {
-				fmt.Fprintf(&sb, "\n- %s (%s, blob=%s)", img.Path, img.MediaType, img.Digest)
-			}
-		}
-		summary := sb.String()
-		if len(parts) > 0 {
-			parts = append([]protocol.ContentPart{{Type: "text", Text: summary}}, parts...)
+// bashOutcome is how a bash task ended, from how its command did.
+func (h *Harness) bashOutcome(actorID, taskID string, execRes MachineExecResult, execErr error) bgTaskOutcome {
+	if execErr != nil {
+		status := protocol.TaskFailed
+		if errors.Is(execErr, ErrCommandLost) {
+			status = protocol.TaskLost
 		}
 		return bgTaskOutcome{
-			status:     protocol.TaskDone,
-			resultJSON: resultPayload,
-			logs:       execRes.Tail,
-			text:       summary,
-			parts:      parts,
+			status:  status,
+			errText: execErr.Error(),
+			text:    fmt.Sprintf("Command %s failed: %s", taskID, execErr.Error()),
+			isError: true,
 		}
-	})
+	}
+
+	type persistedImage struct {
+		Path      string `json:"path"`
+		Digest    string `json:"digest"`
+		MediaType string `json:"mediaType"`
+	}
+	var shown []persistedImage
+	var parts []protocol.ContentPart
+	for _, img := range execRes.Images {
+		raw, err := base64.StdEncoding.DecodeString(img.Data)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		digest, err := h.actors.PutActorBlob(context.Background(), actorID, img.MediaType, raw)
+		if err != nil {
+			continue
+		}
+		shown = append(shown, persistedImage{
+			Path:      img.Path,
+			Digest:    digest,
+			MediaType: img.MediaType,
+		})
+		parts = append(parts, protocol.ContentPart{
+			Type:      "image",
+			Blob:      digest,
+			MediaType: img.MediaType,
+			Filename:  img.Path,
+		})
+	}
+
+	result := map[string]any{
+		"exit":   execRes.Exit,
+		"ranMs":  execRes.RanMs,
+		"bytes":  execRes.Bytes,
+		"lines":  execRes.Lines,
+		"log":    execRes.Log,
+		"images": shown,
+	}
+	if execRes.StoppedBy != "" {
+		result["stoppedBy"] = execRes.StoppedBy
+	}
+	resultPayload, _ := json.Marshal(result)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[%s] exit=%d ranMs=%d", taskID, execRes.Exit, execRes.RanMs)
+	if execRes.StoppedBy != "" {
+		fmt.Fprintf(&sb, " stoppedBy=%s", execRes.StoppedBy)
+	}
+	if execRes.Log != "" {
+		fmt.Fprintf(&sb, " log=%s", execRes.Log)
+	}
+	if execRes.Tail != "" {
+		sb.WriteString("\n")
+		sb.WriteString(execRes.Tail)
+	}
+	if len(shown) > 0 {
+		sb.WriteString("\nImages:")
+		for _, img := range shown {
+			fmt.Fprintf(&sb, "\n- %s (%s, blob=%s)", img.Path, img.MediaType, img.Digest)
+		}
+	}
+	summary := sb.String()
+	if len(parts) > 0 {
+		parts = append([]protocol.ContentPart{{Type: "text", Text: summary}}, parts...)
+	}
+	return bgTaskOutcome{
+		status:     protocol.TaskDone,
+		resultJSON: resultPayload,
+		logs:       execRes.Tail,
+		text:       summary,
+		parts:      parts,
+	}
 }
 
 func (h *Harness) unsealActorEnv(ctx context.Context, actorID string) map[string]string {
@@ -1979,6 +2013,8 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			ActorID:   actor.ID,
 			HasTools:  hasTools,
 			TimeoutMs: 60_000,
+			// Whether it wakes the actor is whether it printed anything on its stdout.
+			WantStdout: true,
 		})
 		task.Logs = execRes.Tail
 		task.UpdatedAt = now.UnixMilli()
@@ -1989,9 +2025,10 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 				errMsg = execErr.Error()
 			} else {
 				errMsg = fmt.Sprintf("exit status %d", execRes.Exit)
-				if s := strings.TrimSpace(execRes.Stderr); s != "" {
-					errMsg += ": " + s
-				} else if t := strings.TrimSpace(execRes.Tail); t != "" {
+				if execRes.Status == protocol.CommandStopped {
+					errMsg = fmt.Sprintf("stopped by %s", execRes.StoppedBy)
+				}
+				if t := strings.TrimSpace(execRes.Tail); t != "" {
 					errMsg += ": " + t
 				}
 			}

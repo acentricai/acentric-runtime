@@ -21,10 +21,18 @@ import (
 )
 
 // Hub implements core.MachineTransport by holding authenticated WebSocket connections from daemons.
+//
+// A command is waited for by its machine, not by a connection: a connection that is lost loses
+// nothing. On every connection the daemon says what runs and what ended; a command the hub
+// waits for that the machine never had is asked for again, and one it had and no longer has is
+// lost. An ending is acknowledged once it was handed over, and the daemon sends it again until
+// it is ([MACH-016]).
 type Hub struct {
 	mu       sync.RWMutex
 	conns    map[string]*daemonConn
 	waiters  map[string][]chan struct{}
+	cmdMu    sync.Mutex
+	commands map[string]map[string]*commandWait
 	auth     DaemonAuthenticator
 	toolHost core.ToolProxyHandler
 	// silence is how long a connection its daemon says nothing on is kept. A daemon pings well
@@ -48,9 +56,10 @@ var _ core.MachineTransport = (*Hub)(nil)
 // NewHub constructs a Machine WebSocket Hub.
 func NewHub() *Hub {
 	return &Hub{
-		conns:   make(map[string]*daemonConn),
-		waiters: make(map[string][]chan struct{}),
-		silence: DefaultSilenceTimeout,
+		conns:    make(map[string]*daemonConn),
+		waiters:  make(map[string][]chan struct{}),
+		commands: make(map[string]map[string]*commandWait),
+		silence:  DefaultSilenceTimeout,
 	}
 }
 
@@ -74,6 +83,8 @@ func (h *Hub) Bind(auth DaemonAuthenticator, toolHost core.ToolProxyHandler) {
 type daemonConn struct {
 	machineID string
 	ws        *websocket.Conn
+	// info is what its daemon said of its machine when it connected.
+	info protocol.DaemonInfo
 	// since is when it connected; heard is when its daemon last said anything, in Unix nanoseconds.
 	since   time.Time
 	heard   atomic.Int64
@@ -158,6 +169,7 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	if authFrame.Info != nil {
 		info = *authFrame.Info
 	}
+	dc.info = info
 	_ = auth.MarkDaemonOnline(context.Background(), rec.ID, info)
 
 	// Register active connection and wake any WaitOnline waiters.
@@ -207,8 +219,12 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 			continue
 		}
 		switch f.Type {
-		case "exec_result", "file_read_result", "file_write_result", "upgrade_result":
+		case "exec_started", "file_read_result", "file_write_result", "upgrade_result":
 			dc.deliver(f)
+		case "hello":
+			h.settle(dc, f)
+		case "ended":
+			h.ended(dc, f)
 		case "tool_proxy":
 			go h.handleToolProxy(dc, f)
 		case "ping":
@@ -267,13 +283,16 @@ func (c *daemonConn) deliver(f protocol.DaemonFrame) {
 	}
 }
 
+// frameLost is the answer a request gets when its connection is lost first: none of the daemon's.
+const frameLost = "lost"
+
 func (c *daemonConn) failAllPending(msg string) {
 	c.pendMu.Lock()
 	pend := c.pending
 	c.pending = make(map[string]chan protocol.DaemonFrame)
 	c.pendMu.Unlock()
 	for id, ch := range pend {
-		ch <- protocol.DaemonFrame{ID: id, Error: msg}
+		ch <- protocol.DaemonFrame{Type: frameLost, ID: id, Error: msg}
 	}
 }
 
@@ -366,47 +385,252 @@ func (h *Hub) Disconnect(machineID string) {
 	}
 }
 
+// commandWait is a command the hub waits for the ending of.
+type commandWait struct {
+	actorID, task string
+	// exec is what asks for it, sent again on a connection that does not say it has it.
+	exec protocol.DaemonFrame
+	// started is the machine having said it has it.
+	started    bool
+	stopWanted bool
+	// onStarted is told once the machine has said that it has it.
+	onStarted func(log string)
+	done      chan struct{}
+	ending    protocol.DaemonFrame
+	err       error
+}
+
+func commandKey(actorID, task string) string {
+	if actorID == "" {
+		actorID = protocol.DaemonOwnActor
+	}
+	return actorID + "/" + task
+}
+
+// wait is the command's wait: the one there is, or a new one.
+func (h *Hub) wait(machineID, actorID, task string, exec protocol.DaemonFrame, started bool, onStarted func(string)) (*commandWait, bool) {
+	if actorID == "" {
+		actorID = protocol.DaemonOwnActor
+	}
+	h.cmdMu.Lock()
+	defer h.cmdMu.Unlock()
+	waits := h.commands[machineID]
+	if waits == nil {
+		waits = make(map[string]*commandWait)
+		h.commands[machineID] = waits
+	}
+	key := commandKey(actorID, task)
+	if w, ok := waits[key]; ok {
+		return w, false
+	}
+	w := &commandWait{actorID: actorID, task: task, exec: exec, started: started, onStarted: onStarted, done: make(chan struct{})}
+	waits[key] = w
+	return w, true
+}
+
+// settleWait gives a wait its end, once. Under cmdMu.
+func (h *Hub) settleWait(machineID string, w *commandWait, ending protocol.DaemonFrame, err error) {
+	select {
+	case <-w.done:
+		return
+	default:
+	}
+	w.ending, w.err = ending, err
+	close(w.done)
+	if waits := h.commands[machineID]; waits != nil && waits[commandKey(w.actorID, w.task)] == w {
+		delete(waits, commandKey(w.actorID, w.task))
+		if len(waits) == 0 {
+			delete(h.commands, machineID)
+		}
+	}
+}
+
+// sendExec asks a connection for a command. A refusal ends the command; a connection that is
+// lost first leaves it to the next connection's hello.
+func (h *Hub) sendExec(ctx context.Context, dc *daemonConn, machineID string, w *commandWait) {
+	frame := w.exec
+	frame.ID = ""
+	resp, err := dc.roundTrip(ctx, frame)
+	h.cmdMu.Lock()
+	var told func(string)
+	switch {
+	case err == nil:
+		if !w.started {
+			told = w.onStarted
+		}
+		w.started = true
+	case resp.Type == "exec_started":
+		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: %s", core.ErrMachineRefused, resp.Error))
+	}
+	h.cmdMu.Unlock()
+	if told != nil {
+		told(resp.Log)
+	}
+}
+
+// settle hears what a machine has, and settles every command waited for on it against that.
+func (h *Hub) settle(dc *daemonConn, hello protocol.DaemonFrame) {
+	running := make(map[string]string, len(hello.Running))
+	for _, r := range hello.Running {
+		running[commandKey(r.ActorID, r.Task)] = r.Log
+	}
+	type told struct {
+		tell func(string)
+		log  string
+	}
+	var started []told
+	ending := make(map[string]bool, len(hello.Ended))
+	for _, e := range hello.Ended {
+		ending[commandKey(e.ActorID, e.Task)] = true
+	}
+	var again []*commandWait
+	var stops []*commandWait
+	h.cmdMu.Lock()
+	for key, w := range h.commands[dc.machineID] {
+		log, isRunning := running[key]
+		switch {
+		case isRunning:
+			if !w.started && w.onStarted != nil {
+				started = append(started, told{w.onStarted, log})
+			}
+			w.started = true
+			if w.stopWanted {
+				stops = append(stops, w)
+			}
+		case ending[key]:
+			// Its ending follows on this connection.
+		case !w.started && w.stopWanted:
+			// It was stopped before the machine ever had it.
+			h.settleWait(dc.machineID, w, protocol.DaemonFrame{Status: protocol.CommandStopped, StoppedBy: "stop"}, nil)
+		case !w.started:
+			again = append(again, w)
+		default:
+			h.settleWait(dc.machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine no longer has it: the machine restarted, or its folder was removed", core.ErrCommandLost))
+		}
+	}
+	h.cmdMu.Unlock()
+	for _, t := range started {
+		t.tell(t.log)
+	}
+	for _, w := range again {
+		go h.sendExec(context.Background(), dc, dc.machineID, w)
+	}
+	for _, w := range stops {
+		_ = dc.send(context.Background(), protocol.DaemonFrame{Type: "stop_cmd", ActorID: w.actorID, Task: w.task})
+	}
+}
+
+// ended hands an ending to whoever waits for it, and only then acknowledges it.
+func (h *Hub) ended(dc *daemonConn, f protocol.DaemonFrame) {
+	h.cmdMu.Lock()
+	if w := h.commands[dc.machineID][commandKey(f.ActorID, f.Task)]; w != nil {
+		var err error
+		if f.Status == protocol.CommandLost {
+			err = fmt.Errorf("%w: it is gone and left no exit status: its machine restarted, or it was killed from outside", core.ErrCommandLost)
+		}
+		h.settleWait(dc.machineID, w, f, err)
+	}
+	h.cmdMu.Unlock()
+	// Not a command waited for, or one that has its ending: the machine can forget it.
+	_ = dc.send(context.Background(), protocol.DaemonFrame{Type: "ack", ActorID: f.ActorID, Task: f.Task})
+}
+
+// outcome waits for a command's end, or for ctx: a wait that is given up is forgotten.
+func (h *Hub) outcome(ctx context.Context, machineID string, w *commandWait) (core.MachineExecResult, error) {
+	select {
+	case <-w.done:
+	case <-ctx.Done():
+		h.cmdMu.Lock()
+		if waits := h.commands[machineID]; waits != nil && waits[commandKey(w.actorID, w.task)] == w {
+			select {
+			case <-w.done:
+			default:
+				delete(waits, commandKey(w.actorID, w.task))
+			}
+		}
+		h.cmdMu.Unlock()
+		select {
+		case <-w.done:
+		default:
+			return core.MachineExecResult{}, ctx.Err()
+		}
+	}
+	if w.err != nil {
+		return core.MachineExecResult{}, w.err
+	}
+	f := w.ending
+	exit := 0
+	if f.Exit != nil {
+		exit = *f.Exit
+	}
+	return core.MachineExecResult{
+		Status:    f.Status,
+		StoppedBy: f.StoppedBy,
+		Exit:      exit,
+		RanMs:     f.RanMs,
+		Bytes:     f.Bytes,
+		Lines:     f.Lines,
+		Tail:      f.Tail,
+		Stdout:    f.Stdout,
+		Log:       f.Log,
+		Images:    f.Images,
+	}, nil
+}
+
 func (h *Hub) RunCommand(ctx context.Context, machineID string, req core.MachineExecRequest) (core.MachineExecResult, error) {
 	dc, err := h.getConn(machineID)
 	if err != nil {
 		return core.MachineExecResult{}, err
 	}
-	resp, err := dc.roundTrip(ctx, protocol.DaemonFrame{
-		Type:      "exec",
-		ID:        req.CmdID,
-		Command:   req.Command,
-		Cwd:       req.Cwd,
-		Env:       req.Env,
-		ActorID:   req.ActorID,
-		HasTools:  req.HasTools,
-		TimeoutMs: req.TimeoutMs,
-	})
-	if err != nil {
-		return core.MachineExecResult{}, err
+	actorID := req.ActorID
+	if actorID == "" {
+		actorID = protocol.DaemonOwnActor
 	}
-	exit := 0
-	if resp.Exit != nil {
-		exit = *resp.Exit
+	w, fresh := h.wait(machineID, actorID, req.CmdID, protocol.DaemonFrame{
+		Type:       "exec",
+		Task:       req.CmdID,
+		Command:    req.Command,
+		Cwd:        req.Cwd,
+		Env:        req.Env,
+		ActorID:    actorID,
+		HasTools:   req.HasTools,
+		TimeoutMs:  req.TimeoutMs,
+		WantStdout: req.WantStdout,
+	}, false, req.OnStarted)
+	if fresh {
+		go h.sendExec(context.WithoutCancel(ctx), dc, machineID, w)
 	}
-	return core.MachineExecResult{
-		Exit:   exit,
-		RanMs:  resp.RanMs,
-		Bytes:  resp.Bytes,
-		Lines:  resp.Lines,
-		Tail:   resp.Tail,
-		Stdout: resp.Stdout,
-		Stderr: resp.Stderr,
-		Log:    resp.Log,
-		Images: resp.Images,
-	}, nil
+	return h.outcome(ctx, machineID, w)
 }
 
-func (h *Hub) StopCommand(ctx context.Context, machineID, cmdID string) error {
+func (h *Hub) AwaitCommand(ctx context.Context, machineID, actorID, cmdID string) (core.MachineExecResult, error) {
+	w, _ := h.wait(machineID, actorID, cmdID, protocol.DaemonFrame{}, true, nil)
+	return h.outcome(ctx, machineID, w)
+}
+
+func (h *Hub) StopCommand(ctx context.Context, machineID, actorID, cmdID string) error {
+	if actorID == "" {
+		actorID = protocol.DaemonOwnActor
+	}
+	h.cmdMu.Lock()
+	if w := h.commands[machineID][commandKey(actorID, cmdID)]; w != nil {
+		w.stopWanted = true
+	}
+	h.cmdMu.Unlock()
 	dc, err := h.getConn(machineID)
 	if err != nil {
 		return err
 	}
-	return dc.send(ctx, protocol.DaemonFrame{Type: "stop_cmd", ID: cmdID})
+	return dc.send(ctx, protocol.DaemonFrame{Type: "stop_cmd", ActorID: actorID, Task: cmdID})
+}
+
+func (h *Hub) Forget(machineID string) {
+	h.cmdMu.Lock()
+	defer h.cmdMu.Unlock()
+	for _, w := range h.commands[machineID] {
+		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine was removed", core.ErrCommandLost))
+	}
+	delete(h.commands, machineID)
 }
 
 func (h *Hub) ReadFile(ctx context.Context, machineID, path string, from, max int64) ([]byte, int64, error) {
@@ -447,11 +671,17 @@ func (h *Hub) WriteFile(ctx context.Context, machineID, path string, from int64,
 	return resp.Size, nil
 }
 
+// upgradeReturn is how long a daemon that replaced its program has to connect again as it.
+const upgradeReturn = 60 * time.Second
+
+// Upgrade has a machine's daemon take the build the engine hands out, and waits for the daemon
+// to be back as that build: it says the version it is back with ([MACH-019]).
 func (h *Hub) Upgrade(ctx context.Context, machineID, targetVersion, downloadURL, sha256Hex string) (string, error) {
 	dc, err := h.getConn(machineID)
 	if err != nil {
 		return "", err
 	}
+	asked := time.Now()
 	resp, err := dc.roundTrip(ctx, protocol.DaemonFrame{
 		Type:    "upgrade",
 		Version: targetVersion,
@@ -461,8 +691,17 @@ func (h *Hub) Upgrade(ctx context.Context, machineID, targetVersion, downloadURL
 	if err != nil {
 		return "", err
 	}
-	if resp.Version != "" {
-		return resp.Version, nil
+	if !resp.Updated {
+		return dc.info.Version, nil
 	}
-	return targetVersion, nil
+	back, cancel := context.WithTimeout(ctx, upgradeReturn)
+	defer cancel()
+	if err := h.WaitOnline(back, machineID, asked); err != nil {
+		return "", fmt.Errorf("the machine took the new program and did not connect again within %s", upgradeReturn)
+	}
+	now, err := h.getConn(machineID)
+	if err != nil {
+		return "", err
+	}
+	return now.info.Version, nil
 }

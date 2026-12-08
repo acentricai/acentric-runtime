@@ -294,7 +294,16 @@ func (s *Server) handleListMachineCommands(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleGetMachineCommand(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
-	res, err := s.deps.Machines.GetDirectCommand(r.Context(), p, r.PathValue("machine"), r.PathValue("command"))
+	wait := 0
+	if raw := r.URL.Query().Get("wait"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "wait is a number of seconds", nil)
+			return
+		}
+		wait = n
+	}
+	res, err := s.deps.Machines.GetDirectCommand(r.Context(), p, r.PathValue("machine"), r.PathValue("command"), wait)
 	if err != nil {
 		writeCoreError(w, err)
 		return

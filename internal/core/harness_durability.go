@@ -49,9 +49,10 @@ func bgTaskKey(actorID, taskID string) string {
 }
 
 // RecoverAll scans durable storage on startup and automatically resumes:
-// 1. Interrupted cascading aborts (actor_stopping),
-// 2. Orphaned running detached bash/code tasks (marked lost + single wake notice),
-// 3. Every unfinished actor (status == working, pending inputs, or pending owed tool calls).
+//  1. Interrupted cascading aborts (actor_stopping),
+//  2. Orphaned running detached bash/code tasks (bash waited for again on its machine, code
+//     replayed, any other marked lost + single wake notice),
+//  3. Every unfinished actor (status == working, pending inputs, or pending owed tool calls).
 func (h *Harness) RecoverAll(ctx context.Context) (int, error) {
 	ownerP := protocol.Principal{Kind: protocol.PrincipalOwner}
 
@@ -89,6 +90,13 @@ func (h *Harness) RecoverAll(ctx context.Context) (int, error) {
 				if _, err := h.resumeCodeTask(ctx, t, 0); err == nil {
 					continue
 				}
+			}
+		}
+		// A `bash` task's command went on on its machine, which says how it ended on its next
+		// connection ([MACH-016]).
+		if t.Kind == protocol.TaskBash {
+			if err := h.resumeBashTask(ctx, t); err == nil {
+				continue
 			}
 		}
 		t.Status = protocol.TaskLost

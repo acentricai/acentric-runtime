@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
@@ -143,7 +144,14 @@ func (a *app) cmdMachines(args []string) error {
 		if a.jsonOut {
 			return a.printJSON(res)
 		}
-		_, _ = fmt.Fprintf(a.stdout, "Created machine %s (%s)\nToken: %s\n", res.Machine.Name, res.Machine.ID, res.Token)
+		// What is run on the computer that is to be the machine: install the machine program,
+		// enrol it with its token, and connect it, in the background ([MACH-020]).
+		minutes := max(0, (res.ExpiresAt-time.Now().UnixMilli()+30_000)/60_000)
+		_, _ = fmt.Fprintf(a.stdout, "Created machine %s (%s).\n\nOn the computer it is, run:\n\n", res.Machine.Name, res.Machine.ID)
+		_, _ = fmt.Fprintf(a.stdout, "  curl -fsSL %s/install.sh | sh\n", a.server)
+		_, _ = fmt.Fprintf(a.stdout, "  acentric-machine enrol --server %s --id %s --token %s\n", a.server, res.Machine.ID, res.Token)
+		_, _ = fmt.Fprintf(a.stdout, "  acentric-machine connect\n\n")
+		_, _ = fmt.Fprintf(a.stdout, "They install the machine program, enrol it, and connect it in the background: `acentric-machine disconnect` disconnects it. The token works once, for %d minutes.\n", minutes)
 		return nil
 	case "list":
 		q := url.Values{}
@@ -175,7 +183,7 @@ func (a *app) cmdMachines(args []string) error {
 		return a.printJSON(res)
 	case "exec":
 		if len(fs.pos) < 2 {
-			return errors.New("usage: acentric machines exec <machine> <command...> [--cwd <dir>] [--timeout <s>]")
+			return errors.New("usage: acentric machines exec <machine> <command...> [--cwd <dir>] [--timeout <s>] [--wait <s>]")
 		}
 		req := protocol.RunMachineCommandRequest{
 			Command: strings.Join(fs.pos[1:], " "),
@@ -184,12 +192,30 @@ func (a *app) cmdMachines(args []string) error {
 		if t := fs.get("timeout"); t != "" {
 			req.Timeout, _ = strconv.Atoi(t)
 		}
+		if t := fs.get("wait"); t != "" {
+			wait, err := strconv.Atoi(t)
+			if err != nil {
+				return errors.New("--wait is a number of seconds")
+			}
+			req.Wait = &wait
+		}
 		var res protocol.MachineCommand
 		if err := a.doJSON(http.MethodPost, "/v1/machines/"+url.PathEscape(fs.pos[0])+"/commands", nil, req, &res); err != nil {
 			return err
 		}
 		if a.jsonOut {
 			return a.printJSON(res)
+		}
+		if res.Status == "starting" || res.Status == "running" {
+			if res.Output != nil && *res.Output != "" {
+				_, _ = fmt.Fprintln(a.stdout, *res.Output)
+			}
+			where := ""
+			if res.Log != "" {
+				where = " Its output is in " + res.Log + " there."
+			}
+			_, _ = fmt.Fprintf(a.stderr, "%s is still running on the machine.%s\n", res.ID, where)
+			return nil
 		}
 		if res.Tail != "" {
 			_, _ = fmt.Fprintln(a.stdout, res.Tail)
@@ -280,7 +306,7 @@ func (a *app) cmdMachines(args []string) error {
 		if a.jsonOut {
 			return a.printJSON(map[string]any{"ok": true, "deleted": fs.pos[0]})
 		}
-		_, _ = fmt.Fprintf(a.stdout, "Removed machine %s\n", fs.pos[0])
+		_, _ = fmt.Fprintf(a.stdout, "Removed machine %s. Its program is still on that computer: `acentric-machine disconnect` stops it there, and `curl -fsSL %s/install.sh | sh -s -- --uninstall` removes it.\n", fs.pos[0], a.server)
 		return nil
 	default:
 		return fmt.Errorf("unknown machines subcommand %q", sub)

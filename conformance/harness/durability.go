@@ -25,6 +25,9 @@ func AcquireDataLock(dir string) (func() error, error) {
 // RecoverAll runs boot-time recovery on the runtime's Harness and returns the count of recovered actors.
 func (r *Runtime) RecoverAll(t *testing.T) int {
 	t.Helper()
+	if err := r.machineSvc.ResumeCommands(context.Background()); err != nil {
+		t.Fatalf("ResumeCommands: %v", err)
+	}
 	n, err := r.harnessSvc.RecoverAll(context.Background())
 	if err != nil {
 		t.Fatalf("RecoverAll: %v", err)
