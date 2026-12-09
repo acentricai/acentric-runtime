@@ -1231,7 +1231,7 @@ func (s *ActorService) checkWebSearch(ctx context.Context, def protocol.AgentDef
 
 // resolveMachine is the ID of the machine named by its ID or its name ([ACT-015]).
 // resolveMachine is the machine an actor of the agent is created on, by ID or name: whoever
-// creates it, the machine says for which agents it is ([MACH-021]).
+// creates it, the machine says for which agents it is (machines/engine.md).
 func (s *ActorService) resolveMachine(ctx context.Context, idOrName, agentID string) (string, error) {
 	m, err := s.store.GetMachine(ctx, idOrName)
 	if errors.Is(err, ErrNotFound) {

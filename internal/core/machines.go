@@ -239,7 +239,7 @@ func (s *MachineService) MarkDaemonOffline(ctx context.Context, machineID string
 	_ = s.store.UpdateMachine(ctx, *rec)
 }
 
-// MachineFilter narrows a list of machines ([MACH-002]).
+// MachineFilter narrows a list of machines (machines/api.md).
 type MachineFilter struct {
 	Name, Kind, Account string
 	// Agents and Actors keep only the machines the actors of these agents that are not archived,
@@ -404,7 +404,7 @@ func (s *MachineService) DeleteMachine(ctx context.Context, p protocol.Principal
 	return nil
 }
 
-// UpgradeMachine upgrades a single online machine daemon to the server's current version ([SRV-023]).
+// UpgradeMachine upgrades a single online machine daemon to the server's current version (machines/api.md).
 func (s *MachineService) UpgradeMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineUpdate, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
 		return protocol.MachineUpdate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
@@ -420,7 +420,7 @@ func (s *MachineService) UpgradeMachine(ctx context.Context, p protocol.Principa
 	return upd, nil
 }
 
-// BulkUpgradeMachines upgrades all outdated online machines to the server's current version ([SRV-023]).
+// BulkUpgradeMachines upgrades all outdated online machines to the server's current version (machines/api.md).
 func (s *MachineService) BulkUpgradeMachines(ctx context.Context, p protocol.Principal) (protocol.BulkMachineUpgradeResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
 		return protocol.BulkMachineUpgradeResponse{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
@@ -515,7 +515,7 @@ func (s *MachineService) ensureOnline(ctx context.Context, idOrName string) (*Ma
 		return nil, err
 	}
 	// A sandbox that is not connected, or whose idle time is close to running out, is woken
-	// first, and kept up ([MACH-011]). One that is connected, with an idle time far from
+	// first, and kept up (machines/engine.md). One that is connected, with an idle time far from
 	// running out, is used as it is.
 	if s.needsWake(rec) {
 		if err := s.wakeSandbox(ctx, rec); err != nil {

@@ -11,7 +11,7 @@ import (
 )
 
 // MachineExecRequest specifies a bash command to run on a connected daemon. A command is named
-// by its actor and CmdID, its task: a machine runs a command of one name once ([MACH-016]).
+// by its actor and CmdID, its task: a machine runs a command of one name once (machines/daemon.md).
 type MachineExecRequest struct {
 	CmdID     string
 	Command   string
@@ -53,7 +53,7 @@ type MachineTransport interface {
 	IsOnline(machineID string) bool
 	// RunCommand asks a connected machine to run a command, and waits for its ending: across
 	// lost connections, until ctx ends. A command the machine no longer has fails with
-	// ErrCommandLost ([MACH-016]).
+	// ErrCommandLost (machines/daemon.md).
 	RunCommand(ctx context.Context, machineID string, req MachineExecRequest) (MachineExecResult, error)
 	// AwaitCommand waits for the ending of a command that was asked for before, as by an engine
 	// that restarted since: the machine says on its next connection whether it has it.

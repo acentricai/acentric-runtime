@@ -26,7 +26,7 @@ import (
 // nothing. On every connection the daemon says what runs and what ended; a command the hub
 // waits for that the machine never had is asked for again, and one it had and no longer has is
 // lost. An ending is acknowledged once it was handed over, and the daemon sends it again until
-// it is ([MACH-016]).
+// it is (machines/daemon.md).
 type Hub struct {
 	mu       sync.RWMutex
 	conns    map[string]*daemonConn
@@ -683,7 +683,7 @@ func (h *Hub) WriteFile(ctx context.Context, machineID, path string, from int64,
 const upgradeReturn = 60 * time.Second
 
 // Upgrade has a machine's daemon take the build the engine hands out, and waits for the daemon
-// to be back as that build: it says the version it is back with ([MACH-019]).
+// to be back as that build: it says the version it is back with (machines/daemon.md).
 func (h *Hub) Upgrade(ctx context.Context, machineID, targetVersion, downloadURL, sha256Hex string) (string, error) {
 	dc, err := h.getConn(machineID)
 	if err != nil {

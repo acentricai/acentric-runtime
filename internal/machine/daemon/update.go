@@ -1,6 +1,6 @@
 package daemon
 
-// Taking the engine's own build of the daemon, in place of this one ([MACH-019]).
+// Taking the engine's own build of the daemon, in place of this one (machines/daemon.md).
 //
 // An engine hands out the daemon of its own build, for each system it has one for. When the
 // engine asks, the daemon fetches the one for this machine, checks that it is what the engine

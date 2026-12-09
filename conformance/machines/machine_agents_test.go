@@ -1,4 +1,4 @@
-package conformance_test
+package machines_test
 
 import (
 	"encoding/json"
@@ -53,7 +53,6 @@ func createActorOn(t *testing.T, rt *harness.Runtime, agent, machine string) (*h
 }
 
 func TestMachinesSayWhichAgentsWorkOnThem(t *testing.T) {
-	harness.Spec(t, "MACH-021")
 	rt := setupHarnessRuntime(t)
 	rt.PauseAutoWake()
 	coder := deployMachineAgent(t, rt, "coder")
@@ -122,7 +121,6 @@ func TestMachinesSayWhichAgentsWorkOnThem(t *testing.T) {
 }
 
 func TestSubagentsOnlyWorkOnMachinesForTheirAgent(t *testing.T) {
-	harness.Spec(t, "MACH-021")
 	rt := setupHarnessRuntime(t)
 	deployMachineAgent(t, rt, "worker")
 	deployMachineAgent(t, rt, "lead", protocol.AgentSubagentDef{Alias: "worker", Agent: "worker", Description: "Worker", Creates: true})
@@ -177,7 +175,6 @@ func TestSubagentsOnlyWorkOnMachinesForTheirAgent(t *testing.T) {
 }
 
 func TestListMachinesByAgentAndActor(t *testing.T) {
-	harness.Spec(t, "MACH-002")
 	rt := setupHarnessRuntime(t)
 	rt.PauseAutoWake()
 	deployMachineAgent(t, rt, "coder")
@@ -227,7 +224,6 @@ func TestListMachinesByAgentAndActor(t *testing.T) {
 }
 
 func TestSandboxCreateDefaultsAndAccountSandboxes(t *testing.T) {
-	harness.Spec(t, "MACH-011")
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 	rt.EnableAutoSandboxDaemons(t)

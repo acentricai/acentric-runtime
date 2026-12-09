@@ -39,7 +39,7 @@ func MachineBinaryPath(t *testing.T) string {
 			return
 		}
 		out := filepath.Join(dir, "acentric-machine")
-		cmd := exec.Command("go", "build", "-o", out, "../cmd/acentric-machine")
+		cmd := exec.Command("go", "build", "-o", out, "github.com/acentricai/acentric-runtime/cmd/acentric-machine")
 		if b, err := cmd.CombinedOutput(); err != nil {
 			daemonBinErr = execError(string(b), err)
 			return
@@ -381,7 +381,7 @@ func (r *Runtime) RegisterMachineBundle(
 	r.fakeExec.Register(code, bundle)
 }
 
-// The Boat template's start-up, as the engine puts it in a template ([MACH-015]).
+// The Boat template's start-up, as the engine puts it in a template.
 var (
 	BoatBootScript         = sandbox.BoatBootScript
 	BoatSystemdUnit        = sandbox.BoatSystemdUnit
@@ -478,7 +478,7 @@ func MachineBinaryOfVersion(t *testing.T, version string) string {
 	out := filepath.Join(dir, "acentric-machine")
 	cmd := exec.Command("go", "build", "-o", out,
 		"-ldflags", "-X github.com/acentricai/acentric-runtime/internal/protocol.Version="+version,
-		"../cmd/acentric-machine")
+		"github.com/acentricai/acentric-runtime/cmd/acentric-machine")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build acentric-machine %s: %v: %s", version, err, b)
 	}

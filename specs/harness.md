@@ -1,7 +1,7 @@
 # Harness & Actor Turn Engine
 
 Defines the durable actor turn loop, crash recovery, lifecycle controls (`interrupt`, `abort`, `retry`, `compact`), minimal conditional scaffold, built-in tools (`code`, `schedule`, `stop`, `spawn_agent`, `message_agent`, fallback `web_search`), MCP integration, compaction overlays, and cross-provider history projection.
-*(Machine-enabled `bash` mode and `tools` CLI are added in Milestone 6 alongside `specs/machines.md`.)*
+*(What a machine is, and its program, are in [machines/](machines/README.md).)*
 
 ## 1. Turn Loop, Auto-Upgrade, Tools & Crash Recovery
 

@@ -1,6 +1,6 @@
 package core
 
-// A machine's commands and files: run from outside (MACH-004, MACH-005), and by actors.
+// A machine's commands and files: run from outside (specs/machines/api.md), and by actors.
 
 import (
 	"context"
@@ -184,7 +184,7 @@ func (s *MachineService) waitDirect(machineID, cmdID string, wait func(ctx conte
 
 // ResumeCommands waits again for the direct commands that had not ended when the engine
 // stopped: their machines say on their next connection how each ended, or that it is lost
-// ([MACH-016]). Called before daemons can connect.
+// (machines/daemon.md). Called before daemons can connect.
 func (s *MachineService) ResumeCommands(ctx context.Context) error {
 	if s.transport == nil {
 		return nil
@@ -302,7 +302,7 @@ func (s *MachineService) ExecOnMachine(ctx context.Context, idOrName string, req
 	if err != nil {
 		return MachineExecResult{}, err
 	}
-	// Counted while it runs: a sandbox's idle time is put off until it ends ([MACH-011]).
+	// Counted while it runs: a sandbox's idle time is put off until it ends (machines/engine.md).
 	s.commandStarted(rec.ID)
 	defer s.commandEnded(rec.ID)
 	s.touchMachineActivity(ctx, rec.ID)
@@ -312,7 +312,7 @@ func (s *MachineService) ExecOnMachine(ctx context.Context, idOrName string, req
 }
 
 // AwaitOnMachine waits for the ending of a command asked for before, as by an engine that
-// restarted since ([MACH-016]).
+// restarted since (machines/daemon.md).
 func (s *MachineService) AwaitOnMachine(ctx context.Context, machineID, actorID, cmdID string) (MachineExecResult, error) {
 	if s.transport == nil {
 		return MachineExecResult{}, fmt.Errorf("%w: machine runtime unavailable", ErrUnavailable)

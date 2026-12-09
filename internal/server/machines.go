@@ -1,8 +1,6 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -257,15 +255,7 @@ func (s *Server) handleConnectMachine(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStartMachine(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
-	var req protocol.StartSandboxRequest
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "invalid JSON body: "+err.Error(), nil)
-		return
-	}
-	res, err := s.deps.Machines.StartSandbox(r.Context(), p, r.PathValue("machine"), req)
+	res, err := s.deps.Machines.StartSandbox(r.Context(), p, r.PathValue("machine"))
 	if err != nil {
 		writeCoreError(w, err)
 		return

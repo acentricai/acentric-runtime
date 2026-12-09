@@ -1,7 +1,7 @@
 package daemon
 
 // Keeping the daemon connected in the background, as the system keeps a program of its user's
-// ([MACH-018]): a launchd agent on macOS, a systemd user service on Linux. `connect` makes it and
+// (machines/daemon.md): a launchd agent on macOS, a systemd user service on Linux. `connect` makes it and
 // starts it, and it starts again at login and whenever it stops; `disconnect` stops it and
 // removes it.
 //

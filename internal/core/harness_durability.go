@@ -93,7 +93,7 @@ func (h *Harness) RecoverAll(ctx context.Context) (int, error) {
 			}
 		}
 		// A `bash` task's command went on on its machine, which says how it ended on its next
-		// connection ([MACH-016]).
+		// connection (machines/daemon.md).
 		if t.Kind == protocol.TaskBash {
 			if err := h.resumeBashTask(ctx, t); err == nil {
 				continue

@@ -1,4 +1,4 @@
-package conformance_test
+package machines_test
 
 import (
 	"bytes"
@@ -370,10 +370,6 @@ func boatAccount(t *testing.T, rt *harness.Runtime, name string) protocol.Sandbo
 // again from what it enrolled as each time it boots after: once it slept at Boat, a command
 // resumes it, and waits for its daemon, not for the connection it had before it slept.
 func TestBoatSandboxBootsSleepsAndWakesWithItsDaemon(t *testing.T) {
-	harness.Spec(t, "MACH-003")
-	harness.Spec(t, "MACH-006")
-	harness.Spec(t, "MACH-011")
-	harness.Spec(t, "MACH-015")
 
 	fb := newFakeBoatServer(t)
 	rt := boatRuntime(t, fb)
@@ -516,8 +512,6 @@ func TestBoatSandboxBootsSleepsAndWakesWithItsDaemon(t *testing.T) {
 // build stopped, and what the build made at Boat deleted; a sandbox cannot be made from a
 // template still being built.
 func TestBoatTemplateBuildsInTheBackgroundAndStopsWhenDeleted(t *testing.T) {
-	harness.Spec(t, "MACH-010")
-	harness.Spec(t, "MACH-014")
 
 	fb := newFakeBoatServer(t)
 	rt := boatRuntime(t, fb)
@@ -578,7 +572,6 @@ func TestBoatTemplateBuildsInTheBackgroundAndStopsWhenDeleted(t *testing.T) {
 // at Boat is deleted. A sandbox made with no template waits for the account's base: one that
 // failed is built again.
 func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) {
-	harness.Spec(t, "MACH-010")
 
 	fb := newFakeBoatServer(t)
 	fb.snapSavePolls = 1 << 30
@@ -666,8 +659,6 @@ func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) 
 // A sandbox removed while Boat is making it is deleted at Boat, found by its label, as is one
 // whose create Boat made but never answered.
 func TestBoatSandboxRemovedWhileBeingMadeIsDeletedAtBoat(t *testing.T) {
-	harness.Spec(t, "MACH-011")
-	harness.Spec(t, "MACH-014")
 
 	fb := newFakeBoatServer(t)
 	rt := boatRuntime(t, fb)
@@ -733,11 +724,10 @@ func TestBoatSandboxRemovedWhileBeingMadeIsDeletedAtBoat(t *testing.T) {
 // The start-up the engine puts in a template is what deploy/sandbox holds, and the check its
 // install ends with refuses a disk that has enrolled already.
 func TestBoatTemplateStartupScripts(t *testing.T) {
-	harness.Spec(t, "MACH-015")
 
 	for file, want := range map[string]string{
-		"../deploy/sandbox/boot":                     harness.BoatBootScript,
-		"../deploy/sandbox/acentric-machine.service": harness.BoatSystemdUnit,
+		"../../deploy/sandbox/boot":                     harness.BoatBootScript,
+		"../../deploy/sandbox/acentric-machine.service": harness.BoatSystemdUnit,
 	} {
 		got, err := os.ReadFile(file)
 		if err != nil {
@@ -795,7 +785,6 @@ func TestBoatTemplateStartupScripts(t *testing.T) {
 // A sandbox the engine puts to sleep is never stopped while a command runs on it, however long
 // the command takes; its idle time counts from when the command ends.
 func TestEngineIdleSandboxIsNotStoppedWhileACommandRuns(t *testing.T) {
-	harness.Spec(t, "MACH-011")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
@@ -850,7 +839,6 @@ func TestEngineIdleSandboxIsNotStoppedWhileACommandRuns(t *testing.T) {
 // A rebuild cut off by a stopped server leaves its template as it was, and what it was saving
 // at Boat is deleted as the server starts again; the next rebuild replaces the snapshot.
 func TestBoatRebuildLeftByAStoppedServerKeepsTheTemplate(t *testing.T) {
-	harness.Spec(t, "MACH-010")
 
 	fb := newFakeBoatServer(t)
 	dbPath := filepath.Join(t.TempDir(), "engine.db")
