@@ -96,8 +96,9 @@ type Provider struct {
 	ID   string       `json:"id"`
 	Name string       `json:"name"`
 	Auth ProviderAuth `json:"auth"`
-	// Plan says its calls are a share of a subscription, not charged by the token. A plan's call
-	// still has a cost: what the same call through the API would cost.
+	// Plan says its calls are paid by a subscription, not by the token. They are still priced as
+	// the API would price them, and recorded in usage; a dearer long-context price does not make
+	// it compact earlier (DearerAbove).
 	Plan bool `json:"plan"`
 	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
 	// server's search.
