@@ -18,7 +18,6 @@ func Description() protocol.Provider {
 		WebSearch: true,
 		Format:    "anthropic-messages",
 		// Its sessions are kept by one server.
-		NeedsSQLite:            true,
 		SignedOutOnAuthFailure: true,
 		Compaction:             protocol.ProviderCompaction{Mode: protocol.CompactionInside},
 		// Anthropic's, though Claude Code marks what it caches, and for how long, itself.

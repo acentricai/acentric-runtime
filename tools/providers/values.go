@@ -85,7 +85,6 @@ func Values(p protocol.Provider) string {
 		{"`plan`", yes(p.Plan)},
 		{"`webSearch`", yes(p.WebSearch)},
 		{"`format`", code(string(p.Format))},
-		{"`needsSqlite`", yes(p.NeedsSQLite)},
 		{"`renewBefore`", duration(time.Duration(p.RenewBefore) * time.Millisecond)},
 		{"`signedOutOnAuthFailure`", yes(p.SignedOutOnAuthFailure)},
 		{"`compaction.mode`", code(string(p.Compaction.Mode))},

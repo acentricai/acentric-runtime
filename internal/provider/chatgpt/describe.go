@@ -18,7 +18,6 @@ func Description() protocol.Provider {
 		WebSearch: true,
 		Format:    apiFormat,
 		// Its sign-ins are kept by one server.
-		NeedsSQLite: true,
 		RenewBefore: time.Minute.Milliseconds(),
 		Compaction:  protocol.ProviderCompaction{Mode: protocol.CompactionAll},
 		// OpenAI's. A plan's calls are not known to take prompt_cache_options, so none asks for

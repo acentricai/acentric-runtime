@@ -26,8 +26,11 @@ func ParseFeatureToggle(raw string) bool {
 }
 
 // ValidateProviderStorage says whether the providers enabled can be run on a storage backend: a
-// provider that keeps sign-ins or sessions only one SQLite server can hold cannot be run on
-// Postgres. Each is named by its ID.
+// plan only on SQLite. A plan's terms are for its owner's own use, and a server of one's own is
+// one machine on SQLite; a server on Postgres is one set up to serve others, and one that moves
+// between machines, each to install a plan's tools again (Claude's Agent SDK). This does not
+// enforce the terms, and is not meant to: it keeps a plan out of the deployment that is not for
+// it. Each provider is named by its ID.
 func ValidateProviderStorage(backend StorageBackend, enabled []protocol.Provider) error {
 	if backend == "" {
 		backend = StorageSQLite
@@ -35,16 +38,16 @@ func ValidateProviderStorage(backend StorageBackend, enabled []protocol.Provider
 	if backend == StorageSQLite {
 		return nil
 	}
-	var needs []string
+	var plans []string
 	for _, p := range enabled {
-		if p.NeedsSQLite {
-			needs = append(needs, p.ID)
+		if p.Plan {
+			plans = append(plans, p.ID)
 		}
 	}
-	if len(needs) == 0 {
+	if len(plans) == 0 {
 		return nil
 	}
-	sort.Strings(needs)
-	return fmt.Errorf("%w: subscription providers (%s) are only supported with single-node sqlite storage, not %q",
-		ErrInvalidRequest, strings.Join(needs, ", "), backend)
+	sort.Strings(plans)
+	return fmt.Errorf("%w: plans (%s) are for a server of one's own, on SQLite, and not on %s: a plan is for its owner's use, not for serving others",
+		ErrInvalidRequest, strings.Join(plans, ", "), backend)
 }

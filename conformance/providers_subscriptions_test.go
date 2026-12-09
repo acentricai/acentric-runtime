@@ -300,7 +300,7 @@ func TestSubscriptionFeatureFlagsAndSQLiteGate(t *testing.T) {
 		t.Fatalf("expected 404 for disabled claude provider, got %d", resp.StatusCode)
 	}
 
-	// 2. Single-node SQLite gate: allowed on sqlite, refused on postgres/multi-server!
+	// 2. Plans only on SQLite: allowed on sqlite, refused on postgres.
 	if err := harness.ValidateSubscriptionConfig("sqlite", true, true); err != nil {
 		t.Fatalf("expected sqlite + subscriptions valid, got: %v", err)
 	}
