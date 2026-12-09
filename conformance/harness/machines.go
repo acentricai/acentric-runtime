@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -225,6 +226,27 @@ func (r *Runtime) FakeSandboxStats() (starts, stops, deletes int) {
 
 // LoseFakeSandbox is the fake-cloud provider no longer having a machine's sandbox.
 func (r *Runtime) LoseFakeSandbox(machineID string) { r.fakeSandbox.Lose(machineID) }
+
+// FailFakeSandbox is whether the fake-cloud provider's calls of op fail: "create", "start",
+// "stop", "delete", "build" or "deleteTemplate".
+func (r *Runtime) FailFakeSandbox(op string, fail bool) {
+	var err error
+	if fail {
+		err = errors.New("the provider can't be reached")
+	}
+	r.fakeSandbox.Fail(op, err)
+}
+
+// RefuseFakeSandboxKey has the fake-cloud provider's calls of op refuse the account's key.
+func (r *Runtime) RefuseFakeSandboxKey(op string) { r.fakeSandbox.Fail(op, core.ErrSandboxCredential) }
+
+// HoldFakeSandbox has the fake-cloud provider's calls of op, "create" or "build", wait until
+// release is called. It is released when the test ends.
+func (r *Runtime) HoldFakeSandbox(t *testing.T, op string) (release func()) {
+	release = r.fakeSandbox.Hold(op)
+	t.Cleanup(release)
+	return release
+}
 
 // FailFakeSandboxLists is whether asking the fake-cloud provider which sandboxes it has fails.
 func (r *Runtime) FailFakeSandboxLists(fail bool) { r.fakeSandbox.FailLists(fail) }

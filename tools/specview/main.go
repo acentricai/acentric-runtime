@@ -361,9 +361,23 @@ func render(root, areaSlug, pageSlug string) ([]byte, error) {
 		behaviours = behaviours || len(g.Behaviours) > 0
 	}
 	if behaviours {
+		// A test of a behaviour of another page of the area, or a second test of one, is of
+		// something.
+		titled := func(name string) bool {
+			for _, p := range all {
+				for _, g := range p.Groups {
+					for _, bh := range g.Behaviours {
+						if specs.Same(name, bh.Title) {
+							return true
+						}
+					}
+				}
+			}
+			return false
+		}
 		for _, t := range tests {
 			for _, c := range t.Children {
-				if !matched[c] && !endpointNameRe.MatchString(c.Name) {
+				if !matched[c] && !endpointNameRe.MatchString(c.Name) && !titled(c.Name) {
 					v.Orphans = append(v.Orphans, proof{Test: t.Name + "/" + c.Name, Where: fmt.Sprintf("%s:%d", c.File, c.Line)})
 				}
 			}
