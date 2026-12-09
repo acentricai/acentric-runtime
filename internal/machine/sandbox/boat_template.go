@@ -97,17 +97,14 @@ type boatCmdResp struct {
 	TimedOut bool   `json:"timedOut"`
 }
 
-// BuildTemplateWithParams builds a Boat saved-snapshot template from Boat's base image:
+// BuildTemplate builds a Boat saved-snapshot template from Boat's base image:
 // 1. Boots a temporary `small` builder sandbox (`noEnv: true`),
 // 2. Runs optional custom setup script detached while tailing its log,
 // 3. Detects CPU arch via `uname -m`, uploads the Linux acentric-machine binary to a signed URL,
 // 4. Installs acentric-machine, boot script, and systemd service, verifying clean un-enrolled disk,
 // 5. Saves snapshot via POST /saved-snapshots and polls until ready,
 // 6. Always deletes the temporary builder sandbox.
-func (b *BoatProvider) BuildTemplateWithParams(ctx context.Context, params core.TemplateBuildParams) (string, string, error) {
-	if params.Source.Type != "" && params.Source.Type != "script" {
-		return "", "", fmt.Errorf("Boat snapshot templates only support script sources, not %q", params.Source.Type)
-	}
+func (b *BoatProvider) BuildTemplate(ctx context.Context, params core.TemplateBuildParams) (string, string, error) {
 	snapName := params.SnapshotName
 	if snapName == "" {
 		snapName = "acentric-" + params.Name
@@ -202,8 +199,8 @@ func (b *BoatProvider) BuildTemplateWithParams(ctx context.Context, params core.
 
 builderReady:
 	// 1. Run optional user setup script detached while tailing its log.
-	if strings.TrimSpace(params.Source.Script) != "" {
-		if err := writeFile(boatTemplateDir+"/script.sh", params.Source.Script); err != nil {
+	if strings.TrimSpace(params.Script) != "" {
+		if err := writeFile(boatTemplateDir+"/script.sh", params.Script); err != nil {
 			return "", output, err
 		}
 		logPath := boatTemplateDir + "/output.log"

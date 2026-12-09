@@ -466,11 +466,11 @@ func TestBoatSandboxProviderCatalogSizingAndStateMapping(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected boat provider 200, got %d", resp.StatusCode)
 	}
-	if boatProv.Auth != "api_key" || boatProv.Idle != "provider" || boatProv.Persistence != "persistent" || boatProv.Templates != "snapshot" {
-		t.Fatalf("unexpected boat provider spec: %+v", boatProv)
+	if boatProv.Idle != protocol.SandboxIdleProvider || boatProv.DefaultSize != "default" {
+		t.Fatalf("unexpected boat provider: %+v", boatProv)
 	}
-	if boatProv.Sizing.Mode != "presets" || len(boatProv.Sizing.Presets) != 4 {
-		t.Fatalf("expected 4 Boat size presets, got %+v", boatProv.Sizing)
+	if len(boatProv.Sizes) != 4 {
+		t.Fatalf("expected 4 Boat sizes, got %+v", boatProv.Sizes)
 	}
 
 	// 2. Bad API key rejected on account creation (401 -> provider failure).
@@ -493,20 +493,14 @@ func TestBoatSandboxProviderCatalogSizingAndStateMapping(t *testing.T) {
 		t.Fatalf("expected WhoAmI label ops@boat.test, got %+v", acc.Account)
 	}
 
-	// 4. Reject unsupported (vcpu, memoryGB) and unknown preset BEFORE calling Boat!
+	// 4. A size Boat does not have is refused before Boat is called.
+	var sizeErr protocol.ErrorEnvelope
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
 		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "bad-size", Size: protocol.SandboxSizeSpec{VCPU: 3, MemoryGB: 6},
-	}, "", nil)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unsupported Boat vCPU/memory pair, got %d", resp.StatusCode)
-	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "bad-preset", Size: protocol.SandboxSizeSpec{Preset: "mega"},
-	}, "", nil)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unknown Boat preset, got %d", resp.StatusCode)
+		Account: acc.ID, Name: "bad-size", Size: "mega",
+	}, "", &sizeErr)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(sizeErr.Error.Message, "small (2 vCPU, 4 GB)") {
+		t.Fatalf("expected 400 naming Boat's sizes for an unknown size, got %d %+v", resp.StatusCode, sizeErr)
 	}
 
 	// 5. Canonical Boat state mapping covers all documented Boat states + 404 -> gone.
@@ -594,7 +588,7 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 		Account:            acc.ID,
 		Name:               "ml-box",
 		Template:           customTpl.ID,
-		Size:               protocol.SandboxSizeSpec{Preset: "large"},
+		Size:               "large",
 		IdleTimeoutSeconds: 900,
 	}, "", &m)
 	if resp.StatusCode != http.StatusCreated || m.Sandbox == nil || m.Sandbox.ProviderSandboxID == nil {

@@ -25,10 +25,7 @@ type FakeProvider struct {
 	onStop      func(providerSandboxID string)
 }
 
-var (
-	_ core.SandboxProvider = (*FakeProvider)(nil)
-	_ core.SandboxLister   = (*FakeProvider)(nil)
-)
+var _ core.SandboxProvider = (*FakeProvider)(nil)
 
 func NewFakeProvider() *FakeProvider {
 	return &FakeProvider{
@@ -52,21 +49,17 @@ func (f *FakeProvider) Stats() (starts, stops, deletes int) {
 	return f.startCalls, f.stopCalls, f.deleteCalls
 }
 
-func (f *FakeProvider) Spec() protocol.SandboxProvider {
+// Describe is the fake: the engine puts its sandboxes to sleep, in two sizes.
+func (f *FakeProvider) Describe() protocol.SandboxProvider {
 	return protocol.SandboxProvider{
-		ID:          "fake-cloud",
-		Name:        "Fake Cloud Sandboxes",
-		Auth:        "api_key",
-		Idle:        "engine",
-		Persistence: "persistent",
-		Templates:   "snapshot",
-		Sizing: protocol.SandboxSizing{
-			Mode: "presets",
-			Presets: []protocol.SandboxSizePreset{
-				{ID: "small", Label: "Small", VCPU: 2, MemoryGB: 4, DiskGB: 20},
-				{ID: "large", Label: "Large", VCPU: 8, MemoryGB: 16, DiskGB: 80},
-			},
+		ID:   "fake-cloud",
+		Name: "Fake Cloud Sandboxes",
+		Idle: protocol.SandboxIdleEngine,
+		Sizes: []protocol.SandboxSize{
+			{ID: "small", Name: "Small", VCPU: 2, MemoryGB: 4, DiskGB: 20},
+			{ID: "large", Name: "Large", VCPU: 8, MemoryGB: 16, DiskGB: 80},
 		},
+		DefaultSize: "small",
 	}
 }
 
@@ -168,12 +161,12 @@ func (f *FakeProvider) List(_ context.Context, _ protocol.Secret, _ map[string]s
 	return found, nil
 }
 
-func (f *FakeProvider) BuildTemplate(_ context.Context, _ protocol.Secret, _ map[string]string, name string, src protocol.SandboxTemplateSource) (string, string, error) {
+func (f *FakeProvider) BuildTemplate(_ context.Context, params core.TemplateBuildParams) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	id := fmt.Sprintf("ptpl_%s_%d", name, len(f.templates)+1)
+	id := fmt.Sprintf("ptpl_%s_%d", params.Name, len(f.templates)+1)
 	f.templates[id] = true
-	return id, fmt.Sprintf("built snapshot %s (%s)", name, src.Type), nil
+	return id, fmt.Sprintf("built snapshot %s", params.Name), nil
 }
 
 func (f *FakeProvider) DeleteTemplate(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {

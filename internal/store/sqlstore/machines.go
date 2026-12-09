@@ -386,7 +386,7 @@ func (s *Store) CountAccountSandboxes(ctx context.Context, accountID string) (in
 }
 
 func (s *Store) CreateSandboxTemplate(ctx context.Context, tpl core.SandboxTemplateRecord) error {
-	srcJSON, err := json.Marshal(tpl.Source)
+	srcJSON, err := json.Marshal(templateSource{Script: tpl.Script})
 	if err != nil {
 		return err
 	}
@@ -588,7 +588,9 @@ func scanSandboxTemplate(row rowScanner) (*core.SandboxTemplateRecord, error) {
 	}
 	rec.Base = isBase == 1
 	rec.ProviderTemplateID = nullStrPtr(provTplID)
-	_ = json.Unmarshal([]byte(srcJSON), &rec.Source)
+	var src templateSource
+	_ = json.Unmarshal([]byte(srcJSON), &src)
+	rec.Script = src.Script
 	rec.Error = nullStrPtr(errStr)
 	rec.FinishedAt = nullInt64Ptr(finishedAt)
 	return &rec, nil
@@ -615,4 +617,9 @@ func nullInt64Ptr(ni sql.NullInt64) *int64 {
 	}
 	v := ni.Int64
 	return &v
+}
+
+// templateSource is what a template is built from, as its row keeps it.
+type templateSource struct {
+	Script string `json:"script,omitempty"`
 }

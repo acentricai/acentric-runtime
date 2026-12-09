@@ -17,6 +17,17 @@ func (r *Runtime) BundleMachineBinary(osName, arch string, data []byte) string {
 	return r.binaryProv.Put(osName, arch, data)
 }
 
+// HandOutLinuxProgram has the server hand out a Linux machine program, which every sandbox
+// template has put in, for a system that is not this host's: one a daemon on this host would
+// upgrade to is left as it is.
+func (r *Runtime) HandOutLinuxProgram() {
+	arch := "amd64"
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		arch = "arm64"
+	}
+	r.binaryProv.Put("linux", arch, []byte("ELF-ACENTRIC-MACHINE-LINUX-"+arch))
+}
+
 // HostPlatform returns the local test runner's (GOOS, GOARCH).
 func HostPlatform() (string, string) {
 	return runtime.GOOS, runtime.GOARCH
