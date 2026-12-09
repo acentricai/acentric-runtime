@@ -28,8 +28,8 @@ func ParseFeatureToggle(raw string) bool {
 
 // ValidateProviderStorage says whether the providers enabled can be run on a storage backend: a
 // provider that keeps sign-ins or sessions only one SQLite server can hold cannot be run on
-// Postgres ([PROV-015]). Each is named by its ID.
-func ValidateProviderStorage(backend StorageBackend, enabled map[string]provider.Rules) error {
+// Postgres. Each is named by its ID.
+func ValidateProviderStorage(backend StorageBackend, enabled []provider.Provider) error {
 	if backend == "" {
 		backend = StorageSQLite
 	}
@@ -37,9 +37,9 @@ func ValidateProviderStorage(backend StorageBackend, enabled map[string]provider
 		return nil
 	}
 	var needs []string
-	for id, rules := range enabled {
-		if rules.NeedsSQLite {
-			needs = append(needs, id)
+	for _, p := range enabled {
+		if p.NeedsSQLite {
+			needs = append(needs, p.ID)
 		}
 	}
 	if len(needs) == 0 {

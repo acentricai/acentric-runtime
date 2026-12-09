@@ -26,82 +26,12 @@ const (
 	label          = "OpenAI"
 )
 
-// CatalogModels returns OpenAI's canonical model catalog (shared with the ChatGPT plan provider).
-//
-// From GPT-6.2 a model's reasoning is tied to what came before it: OpenAI throws away, without
-// an error, the reasoning from before a change. Each model's long-context price is for the
-// whole request once the prompt is over 272,000 tokens.
-func CatalogModels() []protocol.ProviderModel {
-	models := []protocol.ProviderModel{
-		{
-			ID: "gpt-6.2-astra", Name: "GPT-6.2 Astra",
-			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(8, 40, 0.4), prices(16, 60, 0.8), fastTiers),
-		},
-		{
-			ID: "gpt-6.2-sol", Name: "GPT-6.2 Sol",
-			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(2, 10, 0.1), prices(4, 15, 0.2), fastTiers),
-		},
-		{
-			ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra",
-			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers),
-		},
-		{
-			ID: "gpt-6-luna", Name: "GPT-6 Luna",
-			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers),
-		},
-	}
-	return models
-}
-
-// price is a model's price: dearer for the whole of a call once its prompt is over 272,000
-// tokens, and multiplied by the tier that served it.
-func price(base, high protocol.Prices, tiers []protocol.PriceMultiplier) *protocol.ModelPrice {
-	return &protocol.ModelPrice{Prices: base, LongContext: []protocol.LongContextPrice{{Over: 272_000, Prices: high}}, Multipliers: tiers}
-}
-
-// retentions are how long OpenAI keeps a cache entry, `30m` unless a call asks for `12h`, and
-// what writing one costs: 1.25 and 2.5 times the input price.
-var retentions = []pricing.Retention{{Name: "30m", TTL: 30 * time.Minute, OfInput: 1.25}, {Name: "12h", TTL: 12 * time.Hour, OfInput: 2.5}}
-
-// prices are a model's prices from its input, output and cache read prices.
-func prices(input, output, read float64) protocol.Prices {
-	return protocol.Prices{Input: input, Output: output, CacheRead: pricing.FloatPtr(read), CacheWrites: pricing.Writes(input, retentions...)}
-}
-
-// The tiers a response's `service_tier` names, and what each multiplies the standard price by.
-// A call asked for as priority comes back as "fast". A background answer says "default", and
-// not which of its two discounts it had. Astra and Sol take ultrafast, which is three times the
-// price until 2027-03-01, Pacific time, and six from then; Terra and Luna take flex, at half.
-var (
-	standardTiers = []protocol.PriceMultiplier{
-		{Field: "service_tier", Value: "default", Times: 1},
-		{Field: "service_tier", Value: "priority", Times: 2},
-		{Field: "service_tier", Value: "fast", Times: 2},
-	}
-	fastTiers = append(slices.Clone(standardTiers),
-		protocol.PriceMultiplier{Field: "service_tier", Value: "ultrafast", Times: 3},
-		protocol.PriceMultiplier{Field: "service_tier", Value: "ultrafast", Times: 6, From: time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC).UnixMilli()},
-	)
-	flexTiers = append(slices.Clone(standardTiers),
-		protocol.PriceMultiplier{Field: "service_tier", Value: "flex", Times: 0.5},
-	)
-)
-
-// modelPricing is each model's price, from the catalog.
-var modelPricing = pricing.ByModel(CatalogModels())
+// modelPricing is each model's price.
+var modelPricing = pricing.ByModel(description.Models)
 
 // Provider implements core.ModelProvider for the OpenAI Responses API.
 type Provider struct {
 	httpClient *http.Client
-	models     []protocol.ProviderModel
 }
 
 var _ core.ModelProvider = (*Provider)(nil)
@@ -111,24 +41,7 @@ func New(httpClient *http.Client) *Provider {
 	if httpClient == nil {
 		httpClient = httpcall.Client()
 	}
-	return &Provider{
-		httpClient: httpClient,
-		models:     CatalogModels(),
-	}
-}
-
-func (p *Provider) Spec() protocol.Provider {
-	return protocol.Provider{
-		ID:      "openai",
-		Name:    "OpenAI",
-		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
-		Billing: protocol.BillingMetered,
-		Capabilities: protocol.ProviderCapabilities{
-			WebSearch:  true,
-			Compaction: protocol.CompactionAll,
-		},
-		Models: p.models,
-	}
+	return &Provider{httpClient: httpClient}
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
@@ -149,16 +62,17 @@ func (p *Provider) EndAccount(_ context.Context, _ []byte) error    { return nil
 
 func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
 	start := time.Now()
-	model := req.Model
-	if model == "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+	m, ok := description.Model(req.Model)
+	if !ok {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of OpenAI's models", req.Model)}
 	}
+	model := m.ID
 
 	payload := map[string]any{
 		"model": model,
 		"input": BuildInput(req, false),
 	}
-	for k, v := range ReasoningOptions(req) {
+	for k, v := range ReasoningOptions(req, m) {
 		payload[k] = v
 	}
 	if req.MaxTokens > 0 {
@@ -174,8 +88,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		payload["tools"] = tools
 	}
 	if req.CacheRetention != "" {
-		i := slices.IndexFunc(p.models, func(m protocol.ProviderModel) bool { return m.ID == model })
-		if i < 0 || !hasRetention(p.models[i], req.CacheRetention) {
+		if _, ok := m.Retention(req.CacheRetention); !ok {
 			return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", model, req.CacheRetention)}
 		}
 		payload["prompt_cache_options"] = map[string]any{"ttl": req.CacheRetention}
@@ -304,9 +217,10 @@ func BuildInput(req core.GenerateRequest, threshold bool) []map[string]any {
 // ([HAR-033]). The request's own level then stays what it was, and what OpenAI keeps of the
 // conversation stays good. A plan's calls refuse it, so ChatGPT has none.
 func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[string]any {
+	m, _ := description.Model(model)
 	return map[string]any{
 		"type":      "configuration_update",
-		"reasoning": map[string]any{"effort": rules.Model(model).Level(level)},
+		"reasoning": map[string]any{"effort": m.Level(level)},
 	}
 }
 
@@ -357,13 +271,13 @@ const leastCompactThreshold = 1000
 // ReasoningOptions are a request's own fields for its reasoning. Nothing is kept at OpenAI, so
 // the reasoning comes back sealed, to be sent again; the reasoning of earlier turns is reasoned
 // from too; what a model gives of its reasoning is given in words.
-func ReasoningOptions(req core.GenerateRequest) map[string]any {
+func ReasoningOptions(req core.GenerateRequest, m provider.Model) map[string]any {
 	opts := map[string]any{
 		"store":               false,
 		"include":             []string{"reasoning.encrypted_content"},
 		"parallel_tool_calls": true,
 	}
-	if effort := rules.Model(req.Model).Level(req.Reasoning); effort != "" {
+	if effort := m.Level(req.Reasoning); effort != "" {
 		opts["reasoning"] = map[string]any{"effort": effort, "summary": "auto", "context": "all_turns"}
 	}
 	if req.SessionID != "" {
@@ -487,12 +401,6 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	}
 	msg.Content = filtered
 	return msg
-}
-
-// hasRetention says a model keeps a cache for the retention a call names.
-func hasRetention(m protocol.ProviderModel, name string) bool {
-	_, ok := provider.Retention(m, name)
-	return ok
 }
 
 func resolveBase(custom, fallback string) string {

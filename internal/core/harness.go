@@ -2244,7 +2244,7 @@ func (h *Harness) buildSystemPrompt(actor *ActorRecord, dep *DeploymentRecord, p
 		HasMCP:         dep.Definition.MCP,
 		HasSubagents:   len(dep.Definition.Subagents) > 0,
 		IsSpawnedChild: actor.ParentID != nil,
-		HasImages:      modelTakes(prov, actor.Model.ID, "image"),
+		HasImages:      modelTakes(prov, actor.Model.ID, protocol.InputImage),
 		MachineCwd:     derefStr(actor.MachineCwd),
 	})
 	if strings.TrimSpace(actor.CachedInstructions) == "" {
@@ -2320,7 +2320,7 @@ func (h *Harness) buildOfferedTools(dep *DeploymentRecord, prov ModelProvider, a
 	if len(dep.Definition.Subagents) > 0 || actor.ParentID != nil {
 		tools = append(tools, messageAgentTool(len(dep.Definition.Subagents) > 0, actor.ParentID != nil))
 	}
-	if dep.Definition.WebSearch && !prov.Spec().Capabilities.WebSearch {
+	if dep.Definition.WebSearch && !prov.Describe().WebSearch {
 		tools = append(tools, ToolSpec{
 			Name:        "web_search",
 			Description: "Search the web using the server's configured fallback search backend.",
@@ -2377,7 +2377,7 @@ type resolvedCredential struct {
 // again. One signed in again meanwhile is left as it is.
 func (h *Harness) markSignedOut(ctx context.Context, prov ModelProvider, rc resolvedCredential, err error) {
 	var pErr *ProviderError
-	if !prov.Rules().SignedOutOnAuthFailure || rc.CredKind == protocol.CredentialAPIKey || rc.AccountID == "" || !errors.As(err, &pErr) || pErr.Kind != protocol.FailureAuth {
+	if !prov.Describe().SignedOutOnAuthFailure || rc.CredKind == protocol.CredentialAPIKey || rc.AccountID == "" || !errors.As(err, &pErr) || pErr.Kind != protocol.FailureAuth {
 		return
 	}
 	rec, gErr := h.store.GetAccount(ctx, rc.AccountID)
@@ -2439,9 +2439,9 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 		var env AccessTokenEnvelope
 		if err := json.Unmarshal(raw, &env); err == nil {
 			// An access token is renewed when it has ended, or ends within the time its provider
-			// renews before ([PROV-016]).
+			// renews before.
 			prov, known := h.registry.Get(rec.Provider)
-			if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(prov.Rules().RenewBefore).UnixMilli() {
+			if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(prov.Describe().RenewBefore).UnixMilli() {
 				if renewer, ok := prov.(CredentialRenewer); ok {
 					renewed, rErr := renewer.RenewAccount(ctx, raw)
 					if rErr != nil {

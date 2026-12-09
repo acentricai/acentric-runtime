@@ -163,12 +163,12 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}
 
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
-	enabledPlans := map[string]provider.Rules{}
+	var enabledPlans []provider.Provider
 	if *enableChatGPT {
-		enabledPlans["chatgpt"] = chatgpt.ProviderRules()
+		enabledPlans = append(enabledPlans, chatgpt.Description())
 	}
 	if *enableClaude {
-		enabledPlans["claude"] = claude.ProviderRules()
+		enabledPlans = append(enabledPlans, claude.Description())
 	}
 	if err := core.ValidateProviderStorage(backend, enabledPlans); err != nil {
 		logger.Error("invalid subscription provider configuration", "error", err)

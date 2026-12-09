@@ -1,4 +1,4 @@
-// Package fireworks implements the Fireworks Responses API ModelProvider ([PROV-014]).
+// Package fireworks implements the Fireworks Responses API ModelProvider.
 package fireworks
 
 import (
@@ -20,37 +20,11 @@ import (
 const (
 	defaultBaseURL = "https://api.fireworks.ai/inference"
 	apiFormat      = "fireworks-responses"
-	windowTokens   = 1_048_576
 )
-
-// catalog is the models Fireworks is known to have, at their prices.
-var catalog = []protocol.ProviderModel{
-	{
-		ID: "accounts/fireworks/models/kimi-k3p1-pro", Name: "Kimi K3.1 Pro",
-		ContextWindow: windowTokens, Input: []string{"text", "image"},
-		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 2, Output: 10, CacheRead: pricing.FloatPtr(0.2)}},
-	},
-	{
-		ID: "accounts/fireworks/models/deepseek-v4p1-flash-1017", Name: "DeepSeek V4.1 Flash 1017",
-		ContextWindow: windowTokens, Input: []string{"text", "image"},
-		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 0.3, Output: 1.2, CacheRead: pricing.FloatPtr(0.006)}},
-	},
-	{
-		ID: "accounts/fireworks/models/glm-5p3-flash", Name: "GLM 5.3 Flash",
-		ContextWindow: windowTokens, Input: []string{"text", "image"},
-		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 0.15, Output: 0.5, CacheRead: pricing.FloatPtr(0.03)}},
-	},
-	{
-		ID: "accounts/fireworks/models/glm-5p3", Name: "GLM 5.3",
-		ContextWindow: windowTokens, Input: []string{"text"},
-		Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 1.4, Output: 4.4, CacheRead: pricing.FloatPtr(0.26)}},
-	},
-}
 
 // Provider implements core.ModelProvider for Fireworks' Responses API.
 type Provider struct {
 	httpClient *http.Client
-	models     []protocol.ProviderModel
 }
 
 var _ core.ModelProvider = (*Provider)(nil)
@@ -60,24 +34,7 @@ func New(httpClient *http.Client) *Provider {
 	if httpClient == nil {
 		httpClient = httpcall.Client()
 	}
-	return &Provider{
-		httpClient: httpClient,
-		models:     catalog,
-	}
-}
-
-func (p *Provider) Spec() protocol.Provider {
-	return protocol.Provider{
-		ID:      "fireworks",
-		Name:    "Fireworks",
-		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
-		Billing: protocol.BillingMetered,
-		Capabilities: protocol.ProviderCapabilities{
-			WebSearch:  false,
-			Compaction: protocol.CompactionSummary,
-		},
-		Models: p.models,
-	}
+	return &Provider{httpClient: httpClient}
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
@@ -101,10 +58,11 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Fireworks cannot be asked how long to keep its cache"}
 	}
 	start := time.Now()
-	model := req.Model
-	if model == "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+	m, ok := description.Model(req.Model)
+	if !ok {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Fireworks' models", req.Model)}
 	}
+	model := m.ID
 
 	input := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
@@ -165,7 +123,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if req.SystemPrompt != "" {
 		payload["instructions"] = req.SystemPrompt
 	}
-	if effort := rules.Model(model).Level(req.Reasoning); effort != "" {
+	if effort := m.Level(req.Reasoning); effort != "" {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 	// What it has read of a conversation is kept for the calls that name it.
@@ -215,7 +173,7 @@ var profile = responses.Profile{
 	ID:      "fireworks",
 	Label:   "Fireworks",
 	API:     apiFormat,
-	Pricing: pricing.ByModel(catalog),
+	Pricing: pricing.ByModel(description.Models),
 	Classify: func(f responses.Failure, message string) *core.ProviderError {
 		switch {
 		case tooLong.MatchString(message):

@@ -31,9 +31,6 @@ func TestAPI(t *testing.T) {
 			}
 			for _, p := range list.Items {
 				wantFields(t, p, providerFields...)
-				if p["billing"] != "metered" {
-					t.Errorf("%v is billed %v", p["id"], p["billing"])
-				}
 			}
 		})
 		t.Run("401 unauthorized", func(t *testing.T) {

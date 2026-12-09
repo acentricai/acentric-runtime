@@ -3,26 +3,61 @@
 The Responses API at `https://api.openai.com/v1`, called with an API key. Nothing is stored at
 OpenAI: every call is `store: false` and sends the whole conversation.
 
-| Property          | Value                                  |
-| ----------------- | -------------------------------------- |
-| format            | `openai-responses`                     |
-| callIds           | `^[A-Za-z0-9_-]{1,64}$`                |
-| chargedPerToken   | yes                                    |
-| needsSQLite       | no                                     |
-| compaction        | `all`                                  |
+## Values
 
-## Models
+Written from the adapter's description by `go run ./tools/providers`; see [Types](types.md#inside-the-engine).
 
-| Model           | Bound     | Dearer above |
-| --------------- | --------- | ------------ |
-| `gpt-6.2-astra` | yes       | 272,000      |
-| `gpt-6.2-sol`   | yes       | 272,000      |
-| `gpt-6.1-terra` | no        | 272,000      |
-| `gpt-6-luna`    | no        | 272,000      |
+<!-- values -->
+| Provider | Value |
+| --- | --- |
+| `id` | `openai` |
+| `auth` | `api_key`, `customBaseUrl` |
+| `plan` | no |
+| `webSearch` | yes |
+| `format` | `openai-responses` |
+| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSQLite` | no |
+| `renewBefore` | — |
+| `signedOutOnAuthFailure` | no |
+| `compaction.mode` | `all` |
+| `compaction.readable` | no |
+| `compaction.keptAtTurnChange` | no |
+| `cache.marked` | no |
+| `cache.chosen` | yes |
 
-Each has a context of 1,050,000 tokens, but reads at most 922,000 of them. Each writes up to
-128,000 and takes text, images and files. Above 272,000 tokens, the dearer price is for the
-whole call.
+| Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gpt-6.2-astra` | GPT-6.2 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.2-sol` | GPT-6.2 Sol | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.1-terra` | GPT-6.1 Terra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6-luna` | GPT-6 Luna | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+
+| Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gpt-6.2-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
+| `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
+| `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | yes | yes |
+| `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | yes | yes |
+
+| Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
+| --- | --- | --- | --- | --- | --- |
+| `gpt-6.2-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
+| `gpt-6.2-astra` | over 272,000 | $16 | $60 | $0.8 | `30m` $20, `12h` $40 |
+| `gpt-6.2-sol` | up to 272,000 | $2 | $10 | $0.1 | `30m` $2.5, `12h` $5 |
+| `gpt-6.2-sol` | over 272,000 | $4 | $15 | $0.2 | `30m` $5, `12h` $10 |
+| `gpt-6.1-terra` | up to 272,000 | $1 | $5 | $0.05 | `30m` $1.25, `12h` $2.5 |
+| `gpt-6.1-terra` | over 272,000 | $2 | $7.5 | $0.1 | `30m` $2.5, `12h` $5 |
+| `gpt-6-luna` | up to 272,000 | $0.1 | $0.5 | $0.01 | `30m` $0.125, `12h` $0.25 |
+| `gpt-6-luna` | over 272,000 | $0.2 | $0.75 | $0.02 | `30m` $0.25, `12h` $0.5 |
+
+| Models | `multipliers` |
+| --- | --- |
+| `gpt-6.2-astra`, `gpt-6.2-sol` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `ultrafast` 3×; `service_tier` `ultrafast` 6× from 2027-03-01 08:00 UTC |
+| `gpt-6.1-terra`, `gpt-6-luna` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `flex` 0.5× |
+<!-- /values -->
+
+The 6.2 models are tied to everything a call is sent with; Terra and Luna to nothing. Of a
+context of 1,050,000 tokens, each reads at most 922,000.
 
 ## Requests
 
@@ -63,17 +98,7 @@ stands for everything before it.
 ### An answer is priced by the tier that served it
 
 The engine asks for no tier, but an organisation can have one set for it. The answer's
-`service_tier` multiplies the standard price, by each model's `multipliers`:
-
-| `service_tier`        | Price                                          |
-| --------------------- | ---------------------------------------------- |
-| `default`, or none    | 1×                                             |
-| `flex`                | 0.5×                                           |
-| `priority`, `fast`    | 2×                                             |
-| `ultrafast`           | 3×, and 6× for an answer from 2027-03-01, Pacific time |
-| any other             | no cost                                        |
-
-A call asked for as `priority` comes back as `fast`. Only Astra and Sol take `ultrafast`, and only
+`service_tier` multiplies the price, by the model's `multipliers`. A call asked for as `priority` comes back as `fast`. Only Astra and Sol take `ultrafast`, and only
 Terra and Luna take `flex`, so each model's multipliers name only the tiers it takes, and an
 answer from another tier has no cost. A background answer says `default`, not which of its two discounts
 (0.7× and 0.6×) it had, so it is priced as `default`. The engine never asks for one.
@@ -88,15 +113,7 @@ tokens or more. `prompt_cache_options.ttl` asks for how long.
 | `30m`     | nothing, or `ttl: "30m"`            | 30 minutes | 1.25× |
 | `12h`     | `ttl: "12h"`                        | 12 hours   | 2.5×  |
 
-| Model           | Input | Write, 30m | Write, 12h | Read  |
-| --------------- | ----- | ---------- | ---------- | ----- |
-| `gpt-6.2-astra` | 8     | 10         | 20         | 0.4   |
-| `gpt-6.2-sol`   | 2     | 2.5        | 5          | 0.1   |
-| `gpt-6.1-terra` | 1     | 1.25       | 2.5        | 0.05  |
-| `gpt-6-luna`    | 0.1   | 0.125      | 0.25       | 0.01  |
-
-US dollars a million tokens, doubled for a call above 272,000 tokens. A call that asks for no
-time has its writes at `30m`. Usage says how many tokens were written at each, in
+A call that asks for no time has its writes at `30m`. Usage says how many tokens were written at each, in
 `input_tokens_details.cache_write_tokens_details` (`ttl_30m_tokens`, `ttl_12h_tokens`), and each
 is priced at its own.
 

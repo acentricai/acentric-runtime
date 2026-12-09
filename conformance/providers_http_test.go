@@ -65,7 +65,6 @@ func writeStatus(w http.ResponseWriter, status int, headers map[string]string, b
 }
 
 func TestProviderCallLimitsAndRetryAfter(t *testing.T) {
-	harness.Spec(t, "PROV-024")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
@@ -186,8 +185,6 @@ func responseJSON(extra string) string {
 }
 
 func TestResponsesFormatAnswersAndFailures(t *testing.T) {
-	harness.Spec(t, "PROV-025")
-	harness.Spec(t, "PROV-014")
 
 	api := newStandIn(t)
 	rt := harness.StartWithOptions(t, harness.RuntimeOptions{
@@ -421,7 +418,6 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 }
 
 func TestAnthropicStreamedAnswersUsageAndFailures(t *testing.T) {
-	harness.Spec(t, "PROV-026")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
@@ -468,11 +464,8 @@ func TestAnthropicStreamedAnswersUsageAndFailures(t *testing.T) {
 	if sig := res.Message.Content[0]["signature"]; sig != "sig" {
 		t.Fatalf("expected the thinking's signature kept, got %v", sig)
 	}
-	if _, pe := call("claude-future-9"); pe != nil {
-		t.Fatalf("unknown model call failed: %+v", pe)
-	}
-	if sent, _ := api.last(); sent["max_tokens"] != float64(128000) {
-		t.Fatalf("expected max_tokens 128000 for a model not known, got %v", sent["max_tokens"])
+	if _, pe := call("claude-future-9"); pe == nil || pe.Kind != protocol.FailureInvalidRequest {
+		t.Fatalf("expected a model Anthropic does not list to be invalid_request, got %+v", pe)
 	}
 
 	// Citations are added as they come.

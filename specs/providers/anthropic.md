@@ -2,27 +2,58 @@
 
 The Messages API at `https://api.anthropic.com`, called with an API key.
 
-| Property          | Value                                  |
-| ----------------- | -------------------------------------- |
-| format            | `anthropic-messages`                   |
-| callIds           | `^[A-Za-z0-9_-]{1,64}$`                |
-| chargedPerToken   | yes                                    |
-| needsSQLite       | no                                     |
-| compaction        | `older`, summary readable, kept part starts at a turn change |
+## Values
 
-## Models
+Written from the adapter's description by `go run ./tools/providers`; see [Types](types.md#inside-the-engine).
 
-| Model               | Default level | After a change | Account-bound | Dearer above |
-| ------------------- | ------------- | -------------- | ------------- | ------------ |
-| `claude-fable-5-2`  | high          | dropped        | yes           |              |
-| `claude-opus-5-5`   | medium        | dropped        | to check      |              |
-| `claude-sonnet-5-5` | high          | dropped        | yes           |              |
-| `claude-haiku-5-5`  | medium        | dropped        | yes           | 100,000      |
+<!-- values -->
+| Provider | Value |
+| --- | --- |
+| `id` | `anthropic` |
+| `auth` | `api_key`, `customBaseUrl` |
+| `plan` | no |
+| `webSearch` | yes |
+| `format` | `anthropic-messages` |
+| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSQLite` | no |
+| `renewBefore` | — |
+| `signedOutOnAuthFailure` | no |
+| `compaction.mode` | `older` |
+| `compaction.readable` | yes |
+| `compaction.keptAtTurnChange` | yes |
+| `cache.marked` | yes |
+| `cache.chosen` | yes |
 
-Each reads 1,000,000 tokens and writes up to 128,000. Each takes text, images and files. Each
-model's price is multiplied by how its answer says it was served: `service_tier` `standard` 1×
-and `batch` 0.5×, `inference_geo` `global` 1× and `us` 1.1×, `speed` `standard` 1× and `fast` 2×.
-Another value has no published price, and the call no cost.
+| Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
+| --- | --- | --- | --- | --- | --- | --- |
+| `claude-fable-5-2` | Claude Fable 5.2 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `claude-opus-5-5` | Claude Opus 5.5 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `claude-sonnet-5-5` | Claude Sonnet 5.5 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `claude-haiku-5-5` | Claude Haiku 5.5 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+
+| Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `claude-fable-5-2` | yes | instructions, tools, webSearch, account | dropped | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | yes | no |
+| `claude-opus-5-5` | yes | instructions, tools, webSearch, account | dropped | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | yes | no |
+| `claude-sonnet-5-5` | yes | instructions, tools, webSearch, account | dropped | `claude-sonnet-5-5`, `claude-haiku-5-5` | yes | no |
+| `claude-haiku-5-5` | yes | instructions, tools, webSearch, account | dropped | `claude-haiku-5-5` | yes | no |
+
+| Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
+| --- | --- | --- | --- | --- | --- |
+| `claude-fable-5-2` | any | $8 | $40 | $0.2 | `5m` $10, `1h` $16 |
+| `claude-opus-5-5` | any | $4 | $20 | $0.2 | `5m` $5, `1h` $8 |
+| `claude-sonnet-5-5` | any | $2 | $10 | $0.1 | `5m` $2.5, `1h` $4 |
+| `claude-haiku-5-5` | up to 100,000 | $0.1 | $0.5 | $0.01 | `5m` $0.125, `1h` $0.2 |
+| `claude-haiku-5-5` | over 100,000 | $0.5 | $2.5 | $0.05 | `5m` $0.625, `1h` $1 |
+
+| Models | `multipliers` |
+| --- | --- |
+| `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | `service_tier` `standard` 1×; `service_tier` `batch` 0.5×; `inference_geo` `global` 1×; `inference_geo` `us` 1.1×; `speed` `standard` 1×; `speed` `fast` 2× |
+<!-- /values -->
+
+Every model is tied to its account: Opus 5.5 is not said to be, but is taken as tied, the safe
+answer. Each model reads the thinking of the models no newer than itself. Each multiplier's
+field is one an answer says how it was served in; another value has no published price.
 
 ## Requests
 
@@ -73,15 +104,7 @@ time again.
 | `5m`      | `{type: "ephemeral"}`                       | 5 minutes  | 1.25× |
 | `1h`      | `{type: "ephemeral", ttl: "1h"}`            | 1 hour     | 2×    |
 
-| Model               | Input  | Write, 5m | Write, 1h | Read  |
-| ------------------- | ------ | --------- | --------- | ----- |
-| `claude-fable-5-2`  | 8      | 10        | 16        | 0.2   |
-| `claude-opus-5-5`   | 4      | 5         | 8         | 0.2   |
-| `claude-sonnet-5-5` | 2      | 2.5       | 4         | 0.1   |
-| `claude-haiku-5-5`  | 0.1    | 0.125     | 0.2       | 0.01  |
-| Haiku, above 100,000 | 0.5   | 0.625     | 1         | 0.05  |
-
-US dollars a million tokens, each model's `cacheWrites`. The engine marks the instructions and
+The engine marks the instructions and
 the newest block it can, at `5m` unless the call asks for `1h`. A mark with the longer time has to come before one with the
 shorter. Usage says how many tokens were written at each, in `cache_creation`
 (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`), and each is priced at its own.

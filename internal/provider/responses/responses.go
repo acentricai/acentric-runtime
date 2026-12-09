@@ -1,5 +1,5 @@
 // Package responses reads answers in the Responses format, which OpenAI, ChatGPT and
-// Fireworks share ([PROV-025]): a response read into an answer, a stream of events made into a
+// Fireworks share: a response read into an answer, a stream of events made into a
 // response, and a failure, from an answer that is not 2xx or from a response that failed.
 package responses
 

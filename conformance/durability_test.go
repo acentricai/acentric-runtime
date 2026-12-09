@@ -620,9 +620,9 @@ func TestImagesGoOnlyToModelsThatTakeThem(t *testing.T) {
 		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 			Agent: "img", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// img-v1",
 		}, "", nil)
-		// This model, the catalog says, takes text only; the other the catalog does not list.
-		rt.SetFakeModelInput("fake", "fake-default", []string{"text"})
-		for _, model := range []string{"fake-default", "fake-unlisted"} {
+		// This model, its provider says, takes text only.
+		rt.SetFakeModelInput("fake", "fake-default", []protocol.InputKind{protocol.InputText})
+		for _, model := range []string{"fake-default"} {
 			var created protocol.CreateActorResponse
 			rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/img/actors", protocol.CreateActorRequest{
 				Model: protocol.ActorModel{Provider: "fake", ID: model, Reasoning: protocol.ReasoningLow},
@@ -762,13 +762,13 @@ func TestMultimodalContentPartsAndProviderPayloads(t *testing.T) {
 		if strings.Contains(r.URL.Path, "/messages") {
 			anthropicBody = body
 			mu.Unlock()
-			harness.WriteAnthropicStream(t, w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}`)
+			harness.WriteAnthropicStream(t, w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}`)
 			return
 		}
 		openaiBody = body
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.4","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"output_tokens":5}}`))
+		_, _ = w.Write([]byte(`{"id":"resp_1","object":"response","status":"completed","model":"gpt-6.2-sol","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"output_tokens":5}}`))
 	}))
 	defer mockSrv.Close()
 
@@ -782,7 +782,7 @@ func TestMultimodalContentPartsAndProviderPayloads(t *testing.T) {
 		Provider: "anthropic",
 		APIKey:   "sk-ant-test",
 		BaseURL:  mockSrv.URL,
-		Model:    "claude-sonnet-4-6",
+		Model:    "claude-sonnet-5-5",
 		Messages: []harness.TurnMessage{{Role: "user", Text: "Look closely", Parts: parts}},
 	}); pe != nil {
 		t.Fatalf("anthropic multimodal Generate failed: %+v", pe)
@@ -791,7 +791,7 @@ func TestMultimodalContentPartsAndProviderPayloads(t *testing.T) {
 		Provider: "openai",
 		APIKey:   "sk-openai-test",
 		BaseURL:  mockSrv.URL,
-		Model:    "gpt-5.4",
+		Model:    "gpt-6.2-sol",
 		Messages: []harness.TurnMessage{{Role: "user", Text: "Look closely", Parts: parts}},
 	}); pe != nil {
 		t.Fatalf("openai multimodal Generate failed: %+v", pe)

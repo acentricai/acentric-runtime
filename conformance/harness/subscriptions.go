@@ -11,12 +11,12 @@ import (
 
 // ValidateSubscriptionConfig exposes the single-node SQLite subscription gate to black-box conformance tests.
 func ValidateSubscriptionConfig(storageBackend string, enableChatGPT, enableClaude bool) error {
-	enabled := map[string]provider.Rules{}
+	var enabled []provider.Provider
 	if enableChatGPT {
-		enabled["chatgpt"] = chatgpt.ProviderRules()
+		enabled = append(enabled, chatgpt.Description())
 	}
 	if enableClaude {
-		enabled["claude"] = claude.ProviderRules()
+		enabled = append(enabled, claude.Description())
 	}
 	return core.ValidateProviderStorage(core.StorageBackend(storageBackend), enabled)
 }

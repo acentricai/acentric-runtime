@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,7 +33,6 @@ type Provider struct {
 	program  program
 	sessions *sessions
 	now      func() time.Time
-	models   []protocol.ProviderModel
 
 	mu      sync.Mutex
 	signIns map[string]*waitingSignIn
@@ -77,13 +77,10 @@ func NewFromInstallation(inst SDKInstallation, opts BootstrapOptions) *Provider 
 	if report == nil {
 		report = func(line string) { slog.Warn(line, "from", "claude") }
 	}
-	// Anthropic's models, at their API prices: a plan's call costs what the same call would.
-	models := anthropic.CatalogModels()
 	prog := program{binary: inst.BinaryPath, accounts: filepath.Join(inst.HomeDir, "accounts"), env: os.Getenv}
 	p := &Provider{
 		program: prog,
 		now:     now,
-		models:  models,
 		signIns: make(map[string]*waitingSignIn),
 	}
 	p.sessions = &sessions{
@@ -104,21 +101,6 @@ func NewFromInstallation(inst SDKInstallation, opts BootstrapOptions) *Provider 
 	return p
 }
 
-func (p *Provider) Spec() protocol.Provider {
-	return protocol.Provider{
-		ID:      providerID,
-		Name:    "Claude",
-		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: protocol.SignInFlowCode},
-		Billing: protocol.BillingMetered,
-		Capabilities: protocol.ProviderCapabilities{
-			WebSearch: true,
-			// Claude Code keeps its own copy of the conversation, and compacts that.
-			Compaction: protocol.CompactionInside,
-		},
-		Models: p.models,
-	}
-}
-
 func (p *Provider) VerifyAPIKey(context.Context, protocol.Secret, string) error {
 	return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Claude is signed in to with Claude Code, and takes no API key"}
 }
@@ -133,8 +115,8 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
-	if req.Model == "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+	if _, ok := description.Model(req.Model); !ok {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Claude's models", req.Model)}
 	}
 	res, err := p.sessions.run(ctx, req, home)
 	if err != nil {

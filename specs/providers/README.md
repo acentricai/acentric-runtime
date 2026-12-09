@@ -6,10 +6,7 @@ through the accounts the owner adds.
 
 - [API](api.md)
 - [Types](types.md)
-- [Behaviour](behaviour.md)
-- [Properties](properties.md)
-- [Reasoning](reasoning.md)
-- [Compaction](compaction.md)
+- [Engine](engine.md)
 - [Anthropic](anthropic.md)
 - [OpenAI](openai.md)
 - [ChatGPT](chatgpt.md)

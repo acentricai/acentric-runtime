@@ -1,4 +1,4 @@
-// Package claude implements Claude on Claude plans ([PROV-018]): the calls of an account's
+// Package claude implements Claude on Claude plans: the calls of an account's
 // actors are made by the Claude Agent SDK, with Claude Code signed in to the account's plan in a
 // folder of the account's own.
 //

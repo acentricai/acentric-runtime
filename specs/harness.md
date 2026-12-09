@@ -22,7 +22,7 @@ Defines the durable actor turn loop, crash recovery, lifecycle controls (`interr
 - `[HAR-009]` `schedule` & `stop`: creates task `t1`, `t2`, … supporting `note` or `code` action and `in` (seconds), `at` (ISO-8601), or 5-field `cron` (`expression`, `tz`, `maxRuns`) triggers. Tasks are inspectable via `GET /v1/actors/{actor}/tasks` and `GET /v1/actors/{actor}/tasks/{task}`, and cancellable via `stop({ id })` or `POST /v1/actors/{actor}/tasks/{task}/stop`.
 - `[HAR-010]` Scheduled `code` wake/quiet/error contract: returning `null`, `undefined`, or `false` stays quiet (no LLM turn); returning any truthy value wakes the actor with `<notice>`; one-shot errors wake immediately while recurring `cron` tolerates up to 3 consecutive errors before stopping and waking with error; reaching `maxRuns` quietly wakes once with a completion notice.
 - `[HAR-011]` Live MCP integration: attached actor MCP servers are discovered and invoked on the engine side using sealed static headers (`tools.mcp__<server>__<tool>`). Adding, updating, or removing an actor MCP appends a `quiet` `<notice>` that never wakes an idle actor.
-- `[HAR-012]` Fallback `web_search`: when `agent.webSearch == true` and the actor's provider has `capabilities.webSearch == false`, the harness offers built-in `web_search` backed by the server's configured fallback search provider (`/v1/settings/search`).
+- `[HAR-012]` Fallback `web_search`: when `agent.webSearch == true` and the actor's provider has `webSearch: false`, the harness offers built-in `web_search` backed by the server's configured fallback search provider (`/v1/settings/search`).
 
 ## 4. Compaction & Cross-Provider Projection
 

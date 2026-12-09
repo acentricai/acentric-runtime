@@ -21,8 +21,8 @@ items  Provider[]  Every provider turned on
 
 #### Only the providers turned on are listed
 
-A plan provider is listed only on a server that turned it on
-([Plan providers are off unless turned on](behaviour.md#plan-providers-are-off-unless-turned-on)).
+`chatgpt` and `claude` are off unless the server turns them on (`ACENTRIC_CHATGPT=on`,
+`ACENTRIC_CLAUDE=on`). Off, they are not listed, and cannot be read or signed in to.
 
 ### GET /v1/providers/{provider}
 
@@ -78,16 +78,15 @@ default?  boolean  Make it the provider's default
 
 #### Nothing is kept unless the provider takes the key
 
-The key is checked with the provider first, at `baseUrl` when there is one
-([How a key is checked](behaviour.md#a-key-is-checked-with-the-provider)). When it is refused,
-no account is made.
+The key is checked with the provider first, at `baseUrl` when there is one. A key it refuses is
+`422 provider_failed`; a provider that cannot be reached, or is overloaded, `503 unavailable`;
+and one that says the request is not one it takes, `400 invalid_request`.
 
 #### A base URL is kept without a slash at its end
 
 #### An account made the default takes it from the one that was
 
-With `default: true` the new account is the provider's default, and the one that was is not
-([One default per provider](behaviour.md#a-provider-has-one-default-account)).
+With `default: true` the new account is the provider's default, and the one that was is not.
 
 ### GET /v1/accounts
 
@@ -214,6 +213,10 @@ account  string  The account's ID, `acc_…`
 
 The plan is told the account ends, so it is signed out there too.
 
+### A provider's first account is its default
+
+### Deleting the default makes the newest left the default
+
 ## Sign-ins
 
 A sign-in makes an account of a plan, or signs one in again. The person opens its `url`, signs in
@@ -323,3 +326,23 @@ signIn  string  The sign-in's ID, `sin_…`
 ```
 
 #### The plan is told a sign-in was given up
+
+### A sign-in expires
+
+Ten minutes after it started, unless the plan gives it less or more. After, it is
+`404 not_found`, and the plan is told it was given up.
+
+### A wrong code can be given again
+
+When the plan refuses what was given in a way that can be put right, such as a mistyped code,
+the sign-in is kept, and the right one can be given.
+
+### A failure that cannot be put right ends the sign-in
+
+When the plan refuses in a way that cannot be put right, such as a code that has expired, the
+answer is `422 provider_failed`, and after it the sign-in is `404 not_found`.
+
+### Signing an account in again keeps it
+
+The account keeps its ID, name and default, with the new credential, and is no longer signed
+out.

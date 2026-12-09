@@ -12,16 +12,45 @@ import (
 	"strings"
 )
 
-// GoField is a field of an internal/protocol struct as it is on the wire.
+// GoField is a field of a struct of internal/protocol as it is on the wire, or of
+// internal/provider by its name.
 type GoField struct {
 	Name     string // its JSON name
 	Optional bool   // omitempty, or a field that decodes from nothing
 }
 
 // ReadProtocolShapes reads the structs of internal/protocol by name, each with its JSON fields
-// (embedded structs' fields among them, `json:"-"` left out).
+// (embedded structs' fields among them, `json:"-"` left out), and those of internal/provider,
+// the engine's own, as `provider.<Name>`, each field by its name with its first letters small.
 func ReadProtocolShapes(root string) (map[string][]GoField, error) {
-	dir := filepath.Join(root, "internal", "protocol")
+	out, err := readShapes(filepath.Join(root, "internal", "protocol"), "")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := readShapes(filepath.Join(root, "internal", "provider"), "provider.")
+	if err != nil {
+		return nil, err
+	}
+	for name, fs := range engine {
+		out[name] = fs
+	}
+	return out, nil
+}
+
+// lowerFirst is a Go name with its first letters small: ID is id, CallIDs is callIDs.
+func lowerFirst(name string) string {
+	r := []rune(name)
+	n := 0
+	for n < len(r) && r[n] >= 'A' && r[n] <= 'Z' {
+		n++
+	}
+	if n > 1 && n < len(r) {
+		n-- // the last capital starts the next word
+	}
+	return strings.ToLower(string(r[:n])) + string(r[n:])
+}
+
+func readShapes(dir, prefix string) (map[string][]GoField, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -49,7 +78,6 @@ func ReadProtocolShapes(root string) (map[string][]GoField, error) {
 			}
 		}
 	}
-	out := map[string][]GoField{}
 	var fields func(st *ast.StructType, depth int) []GoField
 	fields = func(st *ast.StructType, depth int) []GoField {
 		var fs []GoField
@@ -75,6 +103,9 @@ func ReadProtocolShapes(root string) (map[string][]GoField, error) {
 			name := parts[0]
 			if name == "" {
 				name = f.Names[0].Name
+				if prefix != "" {
+					name = lowerFirst(name)
+				}
 			}
 			opt := false
 			for _, p := range parts[1:] {
@@ -86,8 +117,9 @@ func ReadProtocolShapes(root string) (map[string][]GoField, error) {
 		}
 		return fs
 	}
+	out := map[string][]GoField{}
 	for name, st := range structs {
-		out[name] = fields(st, 0)
+		out[prefix+name] = fields(st, 0)
 	}
 	return out, nil
 }

@@ -26,36 +26,24 @@ type ProviderAuth struct {
 	Flow          SignInFlow       `json:"flow,omitempty"`
 }
 
-// BillingKind is how a provider's calls are counted. Every call is metered: a plan's too, which
-// is priced as the same call through the API would be.
-type BillingKind string
-
-const BillingMetered BillingKind = "metered"
-
-// CompactionMode indicates how a provider compacts long conversation histories.
-type CompactionMode string
+// InputKind is a kind of input a model takes.
+type InputKind string
 
 const (
-	CompactionOlder   CompactionMode = "older"
-	CompactionAll     CompactionMode = "all"
-	CompactionInside  CompactionMode = "inside"
-	CompactionSummary CompactionMode = "summary"
+	InputText  InputKind = "text"
+	InputImage InputKind = "image"
+	InputFile  InputKind = "file"
 )
 
-// ProviderCapabilities advertises native provider capabilities.
-type ProviderCapabilities struct {
-	WebSearch  bool           `json:"webSearch"`
-	Compaction CompactionMode `json:"compaction"`
-}
-
-// ProviderModel describes a known model in a provider's catalog.
+// ProviderModel is one of a provider's models.
 type ProviderModel struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	ContextWindow   int    `json:"contextWindow,omitempty"`
-	MaxOutputTokens int    `json:"maxOutputTokens,omitempty"`
-	// Input is what it takes: "text", "image", "file".
-	Input []string `json:"input"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ContextWindow int    `json:"contextWindow"`
+	// MaxOutputTokens is the most it writes in one answer; absent when its provider does not
+	// say.
+	MaxOutputTokens int         `json:"maxOutputTokens,omitempty"`
+	Input           []InputKind `json:"input"`
 	// Price is what its calls cost; nil when it is not known. A call's cost is worked out from it.
 	Price *ModelPrice `json:"price,omitempty"`
 }
@@ -110,14 +98,15 @@ type PriceMultiplier struct {
 	From  int64   `json:"from,omitempty"`
 }
 
-// Provider is the read-only metadata returned by GET /v1/providers.
+// Provider is a provider and its models, as GET /v1/providers shows it.
 type Provider struct {
-	ID           string               `json:"id"`
-	Name         string               `json:"name"`
-	Auth         ProviderAuth         `json:"auth"`
-	Billing      BillingKind          `json:"billing"`
-	Capabilities ProviderCapabilities `json:"capabilities"`
-	Models       []ProviderModel      `json:"models"`
+	ID   string       `json:"id"`
+	Name string       `json:"name"`
+	Auth ProviderAuth `json:"auth"`
+	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
+	// server's search.
+	WebSearch bool            `json:"webSearch"`
+	Models    []ProviderModel `json:"models"`
 }
 
 // ProviderListResponse is returned by GET /v1/providers.

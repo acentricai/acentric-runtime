@@ -486,7 +486,7 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 	// A level is changed by a message in the conversation only on a model its provider says
 	// takes one.
 	var changer ReasoningChanger
-	if prov, ok := s.registry.Get(after.Model.Provider); ok && prov.Rules().Model(after.Model.ID).Reasoning.LevelInPlace {
+	if prov, ok := s.registry.Get(after.Model.Provider); ok && levelInPlace(prov, after.Model.ID) {
 		changer, _ = prov.(ReasoningChanger)
 	}
 	say := func(level protocol.Reasoning) error {
@@ -1189,7 +1189,21 @@ func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protoc
 	if !declared {
 		return fmt.Errorf("%w: provider %q is not declared by this agent", ErrInvalidRequest, m.Provider)
 	}
+	if s.registry != nil {
+		if prov, ok := s.registry.Get(m.Provider); ok {
+			if _, ok := prov.Describe().Model(m.ID); !ok {
+				return fmt.Errorf("%w: %q is not one of %s's models", ErrInvalidRequest, m.ID, m.Provider)
+			}
+		}
+	}
 	return nil
+}
+
+// levelInPlace says whether a provider's model has its level changed by a message in its
+// conversation.
+func levelInPlace(prov ModelProvider, model string) bool {
+	m, ok := prov.Describe().Model(model)
+	return ok && m.Reasoning.LevelInPlace
 }
 
 // checkWebSearch refuses an actor of an agent that searches the web on a provider with no search
@@ -1199,7 +1213,7 @@ func (s *ActorService) checkWebSearch(ctx context.Context, def protocol.AgentDef
 		return nil
 	}
 	if s.registry != nil {
-		if prov, ok := s.registry.Get(providerID); ok && prov.Spec().Capabilities.WebSearch {
+		if prov, ok := s.registry.Get(providerID); ok && prov.Describe().WebSearch {
 			return nil
 		}
 	}

@@ -1,5 +1,5 @@
 // Package chatgpt implements OpenAI's Sign in with ChatGPT plan provider
-// (OAuth 2.0 + PKCE S256 + RS256 OIDC JWKS verification + SSE Responses API, [PROV-017]).
+// (OAuth 2.0 + PKCE S256 + RS256 OIDC JWKS verification + SSE Responses API).
 package chatgpt
 
 import (
@@ -88,7 +88,6 @@ type Provider struct {
 	apiBaseURL string
 	hostID     string
 	now        func() time.Time
-	models     []protocol.ProviderModel
 
 	mu      sync.Mutex
 	pending map[string]*pendingAuth
@@ -132,22 +131,7 @@ func New(opts Options) *Provider {
 		apiBaseURL: apiBase,
 		hostID:     hostID,
 		now:        nowFn,
-		models:     openai.CatalogModels(),
 		pending:    make(map[string]*pendingAuth),
-	}
-}
-
-func (p *Provider) Spec() protocol.Provider {
-	return protocol.Provider{
-		ID:      "chatgpt",
-		Name:    "ChatGPT",
-		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: protocol.SignInFlowCallbackURL},
-		Billing: protocol.BillingMetered,
-		Capabilities: protocol.ProviderCapabilities{
-			WebSearch:  true,
-			Compaction: protocol.CompactionAll,
-		},
-		Models: p.models,
 	}
 }
 
@@ -426,10 +410,11 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "ChatGPT cannot be asked how long to keep its cache"}
 	}
 	start := p.now()
-	model := req.Model
-	if model == "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+	m, ok := description.Model(req.Model)
+	if !ok {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of ChatGPT's models", req.Model)}
 	}
+	model := m.ID
 
 	// ChatGPT plan preview constraints: stream:true, store:false, no max_output_tokens/metadata/temperature.
 	// A plan's calls take neither a compaction_trigger item nor a configuration_update: its
@@ -439,7 +424,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		"input":  openai.BuildInput(req, true),
 		"stream": true,
 	}
-	for k, v := range openai.ReasoningOptions(req) {
+	for k, v := range openai.ReasoningOptions(req, m) {
 		payload[k] = v
 	}
 	if req.Compact {
@@ -511,7 +496,7 @@ var profile = responses.Profile{
 	ID:             "chatgpt",
 	Label:          "ChatGPT",
 	API:            apiFormat,
-	Pricing:        pricing.ByModel(openai.CatalogModels()),
+	Pricing:        pricing.ByModel(description.Models),
 	SearchPrice:    webSearchPrice,
 	HasSearchPrice: true,
 	Classify: func(f responses.Failure, message string) *core.ProviderError {

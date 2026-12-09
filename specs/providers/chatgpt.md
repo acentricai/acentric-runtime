@@ -3,14 +3,58 @@
 A ChatGPT plan, signed in to in a browser, calling OpenAI's Responses API with the plan's access
 token. Its models are OpenAI's, at OpenAI's prices.
 
-| Property          | Value                                  |
-| ----------------- | -------------------------------------- |
-| format            | `openai-responses`                     |
-| callIds           | `^[A-Za-z0-9_-]{1,64}$`                |
-| chargedPerToken   | no                                     |
-| needsSQLite       | yes                                    |
-| renewBefore       | 60,000                                 |
-| compaction        | `all`                                  |
+## Values
+
+Written from the adapter's description by `go run ./tools/providers`; see [Types](types.md#inside-the-engine).
+
+<!-- values -->
+| Provider | Value |
+| --- | --- |
+| `id` | `chatgpt` |
+| `auth` | `sign_in`, `callback_url` |
+| `plan` | yes |
+| `webSearch` | yes |
+| `format` | `openai-responses` |
+| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSQLite` | yes |
+| `renewBefore` | 1m0s |
+| `signedOutOnAuthFailure` | no |
+| `compaction.mode` | `all` |
+| `compaction.readable` | no |
+| `compaction.keptAtTurnChange` | no |
+| `cache.marked` | no |
+| `cache.chosen` | no |
+
+| Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gpt-6.2-astra` | GPT-6.2 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.2-sol` | GPT-6.2 Sol | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.1-terra` | GPT-6.1 Terra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6-luna` | GPT-6 Luna | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+
+| Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gpt-6.2-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-luna` | no | no |
+| `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol`, `gpt-6-luna` | no | no |
+| `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | no | no |
+| `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | no | no |
+
+| Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
+| --- | --- | --- | --- | --- | --- |
+| `gpt-6.2-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
+| `gpt-6.2-astra` | over 272,000 | $16 | $60 | $0.8 | `30m` $20, `12h` $40 |
+| `gpt-6.2-sol` | up to 272,000 | $2 | $10 | $0.1 | `30m` $2.5, `12h` $5 |
+| `gpt-6.2-sol` | over 272,000 | $4 | $15 | $0.2 | `30m` $5, `12h` $10 |
+| `gpt-6.1-terra` | up to 272,000 | $1 | $5 | $0.05 | `30m` $1.25, `12h` $2.5 |
+| `gpt-6.1-terra` | over 272,000 | $2 | $7.5 | $0.1 | `30m` $2.5, `12h` $5 |
+| `gpt-6-luna` | up to 272,000 | $0.1 | $0.5 | $0.01 | `30m` $0.125, `12h` $0.25 |
+| `gpt-6-luna` | over 272,000 | $0.2 | $0.75 | $0.02 | `30m` $0.25, `12h` $0.5 |
+
+| Models | `multipliers` |
+| --- | --- |
+| `gpt-6.2-astra`, `gpt-6.2-sol` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `ultrafast` 3×; `service_tier` `ultrafast` 6× from 2027-03-01 08:00 UTC |
+| `gpt-6.1-terra`, `gpt-6-luna` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `flex` 0.5× |
+<!-- /values -->
 
 ## Requests
 

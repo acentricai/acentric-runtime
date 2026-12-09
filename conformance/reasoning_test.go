@@ -206,7 +206,6 @@ func TestAnthropicNativeCompactionKeepsReasoning(t *testing.T) {
 	harness.Spec(t, "HAR-021")
 	harness.Spec(t, "HAR-023")
 	harness.Spec(t, "HAR-027")
-	harness.Spec(t, "PROV-011")
 
 	rt := setupHarnessRuntime(t)
 	stub := newAnthropicStub(t, 100, 5000, 200, 200)
@@ -327,7 +326,6 @@ func TestAnthropicNativeCompactionKeepsReasoning(t *testing.T) {
 // what came before is sent without its reasoning, and what comes after with it.
 func TestAnthropicStaleReasoningRetriedWithout(t *testing.T) {
 	harness.Spec(t, "HAR-023")
-	harness.Spec(t, "PROV-010")
 
 	rt := setupHarnessRuntime(t)
 	stub := newAnthropicStub(t)
@@ -383,7 +381,6 @@ func TestAnthropicAsksForStaleThinkingDropped(t *testing.T) {
 
 // A failure the provider says is about reasoning is classified so.
 func TestAnthropicClassifiesStaleReasoning(t *testing.T) {
-	harness.Spec(t, "PROV-010")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
@@ -409,8 +406,6 @@ func TestAnthropicClassifiesStaleReasoning(t *testing.T) {
 // OpenAI is asked to compact by a trigger at the end of what it is sent, with its reasoning kept
 // out of its store and sent back encrypted.
 func TestOpenAICompactionTriggerKeepsEncryptedReasoning(t *testing.T) {
-	harness.Spec(t, "PROV-011")
-	harness.Spec(t, "PROV-012")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")

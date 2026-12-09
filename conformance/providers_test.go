@@ -13,7 +13,6 @@ import (
 )
 
 func TestProvidersCatalog(t *testing.T) {
-	harness.Spec(t, "PROV-001")
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
@@ -33,7 +32,7 @@ func TestProvidersCatalog(t *testing.T) {
 	// Get single provider
 	var anth protocol.Provider
 	resp = rt.GetJSON(t, "/v1/providers/anthropic", &anth)
-	if resp.StatusCode != http.StatusOK || anth.ID != "anthropic" || !anth.Auth.CustomBaseURL || anth.Capabilities.Compaction != protocol.CompactionOlder {
+	if resp.StatusCode != http.StatusOK || anth.ID != "anthropic" || !anth.Auth.CustomBaseURL || !anth.WebSearch {
 		t.Fatalf("unexpected anthropic spec: %d %+v", resp.StatusCode, anth)
 	}
 
@@ -46,11 +45,6 @@ func TestProvidersCatalog(t *testing.T) {
 }
 
 func TestAccountsLifecycleDefaultsAndGuards(t *testing.T) {
-	harness.Spec(t, "PROV-002")
-	harness.Spec(t, "PROV-003")
-	harness.Spec(t, "PROV-004")
-	harness.Spec(t, "PROV-005")
-	harness.Spec(t, "PROV-006")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
@@ -181,8 +175,6 @@ func TestAccountsLifecycleDefaultsAndGuards(t *testing.T) {
 }
 
 func TestUnifiedSignInsAndExpirationAndRetry(t *testing.T) {
-	harness.Spec(t, "PROV-007")
-	harness.Spec(t, "PROV-008")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
@@ -261,7 +253,6 @@ func TestUnifiedSignInsAndExpirationAndRetry(t *testing.T) {
 }
 
 func TestAccountsAuthorizationScope(t *testing.T) {
-	harness.Spec(t, "PROV-009")
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
@@ -297,9 +288,6 @@ func TestAccountsAuthorizationScope(t *testing.T) {
 }
 
 func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
-	harness.Spec(t, "PROV-010")
-	harness.Spec(t, "PROV-011")
-	harness.Spec(t, "PROV-012")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")

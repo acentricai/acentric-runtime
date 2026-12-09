@@ -24,7 +24,7 @@ Specs are migrated one vertical slice at a time from design drafts into structur
 | --- | --- | --- | --- |
 | [protocol.md](./protocol.md) | `PROTO` | Wire envelope, errors, health, secret redaction invariant | Active |
 | [server.md](./server.md) | `SRV` | Single-owner auth, 3-scope API keys, secret sealing, search, usage, stats, audit, backups, updates | Active |
-| [providers.md](./providers.md) | `PROV` | Model providers, accounts, unified sign-ins, runtime contract | Active |
+| [providers/](./providers/README.md) | | Model providers, their models, accounts and sign-ins; specified by types, routes and generated values instead of clauses | Active |
 | [agent-sdk.md](./agent-sdk.md) | `SDK` | `@acentric/agent` TypeScript authoring SDK | Active |
 | [bundle-protocol.md](./bundle-protocol.md) | `BUND` | Engine ↔ `workerd` isolate contract | Active |
 | [actors.md](./actors.md) | `ACT` | Agents, deployments, actors, sealed sub-resources, inputs, SSE | Active |

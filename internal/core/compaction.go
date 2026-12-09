@@ -133,7 +133,7 @@ func (e *noSummaryError) Error() string { return e.reason }
 // compactionPlan is a compaction that can be asked for: what the model is sent, and how its
 // answer is read.
 type compactionPlan struct {
-	kind     protocol.CompactionMode
+	kind     protocol.CompactionKind
 	messages []ConversationMessage
 	// byProvider: the actor's own step, with its instructions and tools, asks the provider to
 	// compact. Otherwise a call with summaryInstructions and no tools asks for text.
@@ -194,7 +194,7 @@ func summaryIn(e sentEntry, reader ModelProvider) (string, bool) {
 		return text, true
 	case itemAssistant:
 		if e.msg.Assistant != nil {
-			return reader.Rules().SummaryOf(*e.msg.Assistant)
+			return summaryOf(reader, *e.msg.Assistant)
 		}
 	}
 	return "", false
@@ -576,20 +576,14 @@ func (c *chunkedSummary) finish(summary string) []storedItem {
 // compactionNumbers are the size a conversation may reach before it is compacted, how much of
 // its end is kept as it is, and the model's window.
 func compactionNumbers(dep *DeploymentRecord, prov ModelProvider, modelID string) (threshold, reserve, window int) {
-	spec, rules := prov.Spec(), prov.Rules()
+	desc := prov.Describe()
 	window = defaultContextWindow
 	dearer := 0
-	for _, m := range spec.Models {
-		if m.ID == modelID {
-			if m.ContextWindow > 0 {
-				window = m.ContextWindow
-			}
-			dearer = rules.DearerAbove(m)
-			break
-		}
+	if m, ok := desc.Model(modelID); ok && m.ContextWindow > 0 {
+		// What the model reads of its window, which can be less.
+		window = m.InputLimit()
+		dearer = desc.DearerAbove(m)
 	}
-	// What the model reads of its window, which can be less.
-	window = rules.Model(modelID).InputLimit(window)
 	threshold = int(math.Floor(float64(window) * defaultCompactionShare))
 	// Before the conversation reaches a size its every token costs more at, where there is one
 	// and its calls are charged by the token.
@@ -599,7 +593,7 @@ func compactionNumbers(dep *DeploymentRecord, prov ModelProvider, modelID string
 	reserve = defaultRetainRecentTokens
 	if dep != nil {
 		for _, p := range dep.Definition.Providers {
-			if p.ID != spec.ID || p.Compaction == nil {
+			if p.ID != desc.ID || p.Compaction == nil {
 				continue
 			}
 			if mc, ok := p.Compaction[modelID]; ok {

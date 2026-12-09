@@ -184,6 +184,16 @@ func TestActorCreationMutabilitySubResourcesLifecycleAndEpoch(t *testing.T) {
 	var box protocol.MachineTokenResponse
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "box", Agents: protocol.AllAgents()}, "", &box)
 
+	// A model its provider does not list -> 400 invalid_request ([ACT-004]).
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/support/actors", protocol.CreateActorRequest{
+		Model:         protocol.ActorModel{Provider: "fake", ID: "fake-unlisted", Reasoning: protocol.ReasoningMedium},
+		Configuration: map[string]any{"shop": "Acme"},
+		Machine:       &protocol.CreateActorMachine{ID: box.Machine.ID, Cwd: "/workspace"},
+	}, "", &env)
+	if resp.StatusCode != http.StatusBadRequest || env.Error.Code != protocol.ErrInvalidRequest {
+		t.Fatalf("expected 400 invalid_request for a model the provider does not list, got %d %+v", resp.StatusCode, env)
+	}
+
 	// Invalid configuration -> 400 invalid_configuration
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/support/actors", protocol.CreateActorRequest{
 		Model:         protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningMedium},
