@@ -177,10 +177,10 @@ func (r Rules) SummaryOf(msg protocol.AssistantMessage) (string, bool) {
 // DearerAbove is the input tokens over which a model's every token costs more, where its price
 // says so and its calls are charged by the token; zero otherwise.
 func (r Rules) DearerAbove(m protocol.ProviderModel) int {
-	if !r.ChargedPerToken || m.Price == nil || len(m.Price.Above) == 0 {
+	if !r.ChargedPerToken || m.Price == nil || len(m.Price.LongContext) == 0 {
 		return 0
 	}
-	return m.Price.Above[0].InputTokens
+	return m.Price.LongContext[0].Over
 }
 
 // Reads says whether a model reads the reasoning another model wrote.
@@ -189,44 +189,29 @@ func (m ModelRules) Reads(model string) bool {
 }
 
 // CacheRules is how a provider keeps what a call sent, so that a later call that starts the
-// same reads it at the cached price ([CacheRules]).
+// same reads it at the cached price ([CacheRules]). How long it keeps it, and what writing it
+// costs, are each model's, in its price's CacheWrites.
 type CacheRules struct {
-	// Retentions are how long it can be asked to keep what it caches, the default first.
-	Retentions []CacheRetention
 	// Marked says a call says where what it caches ends; otherwise the provider decides.
 	Marked bool
-	// Chosen says a call can ask for any of Retentions, by its name, with
+	// Chosen says a call can ask for any of its model's retentions, by its name, with
 	// GenerateRequest.CacheRetention; otherwise every call has the first.
 	Chosen bool
 }
 
-// CacheRetention is one length of time a provider keeps what it caches, and what writing to
-// the cache costs for it ([CacheRetention]).
-type CacheRetention struct {
-	// Name is how a call asks for it, such as "1h"; empty for one that cannot be asked for.
-	Name string
-	// TTL is how long an entry is kept after it was last written or read; zero when the
-	// provider says no time.
-	TTL time.Duration
-	// Write is what a token written to the cache costs, as a multiple of the model's input
-	// price at the call's size; 1 when writing costs no more than reading it uncached.
-	Write float64
-}
-
-// DefaultRetention is the retention a call has when it asks for none.
-func (c CacheRules) DefaultRetention() CacheRetention {
-	if len(c.Retentions) == 0 {
-		return CacheRetention{Write: 1}
+// Retention is the retention of a model's that a call asks for by name, or its first for
+// none; false when the model has no such retention, or no price that says.
+func Retention(m protocol.ProviderModel, name string) (protocol.CacheWritePrice, bool) {
+	if m.Price == nil || len(m.Price.CacheWrites) == 0 {
+		return protocol.CacheWritePrice{}, false
 	}
-	return c.Retentions[0]
-}
-
-// Retention is the retention a call asks for by name.
-func (c CacheRules) Retention(name string) (CacheRetention, bool) {
-	for _, r := range c.Retentions {
-		if r.Name == name {
+	if name == "" {
+		return m.Price.CacheWrites[0], true
+	}
+	for _, r := range m.Price.CacheWrites {
+		if r.Retention == name {
 			return r, true
 		}
 	}
-	return CacheRetention{}, false
+	return protocol.CacheWritePrice{}, false
 }

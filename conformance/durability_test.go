@@ -601,7 +601,8 @@ func TestAutoAndReactiveCompaction(t *testing.T) {
 	}
 }
 
-// A model the catalog says takes no images is sent none, though its provider takes them.
+// A model the catalog says takes no images is sent none, and so is a model the catalog does not
+// list.
 func TestImagesGoOnlyToModelsThatTakeThem(t *testing.T) {
 	t.Run("An image or file goes only to a model that takes it", func(t *testing.T) {
 		rt := setupHarnessRuntime(t)
@@ -619,38 +620,40 @@ func TestImagesGoOnlyToModelsThatTakeThem(t *testing.T) {
 		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 			Agent: "img", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// img-v1",
 		}, "", nil)
-		var created protocol.CreateActorResponse
-		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/img/actors", protocol.CreateActorRequest{
-			Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},
-		}, "", &created)
-		actorID := created.Actor.ID
-
-		// The provider takes images; this model, the catalog says, does not.
+		// This model, the catalog says, takes text only; the other the catalog does not list.
 		rt.SetFakeModelInput("fake", "fake-default", []string{"text"})
-		rt.EnqueueFakeReply("fake", "", protocol.ToolCall{ID: "tc_img", Name: "fetch_image", Arguments: json.RawMessage(`{}`)})
-		rt.EnqueueFakeReply("fake", "Noted.")
-		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{
-			Type: "msg", Payload: json.RawMessage(`{"text":"look"}`),
-		}, "", nil)
-		rt.WaitActorIdle(t, actorID)
+		for _, model := range []string{"fake-default", "fake-unlisted"} {
+			var created protocol.CreateActorResponse
+			rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/img/actors", protocol.CreateActorRequest{
+				Model: protocol.ActorModel{Provider: "fake", ID: model, Reasoning: protocol.ReasoningLow},
+			}, "", &created)
+			actorID := created.Actor.ID
+			before := len(rt.FakeProviderRequests("fake"))
+			rt.EnqueueFakeReply("fake", "", protocol.ToolCall{ID: "tc_img", Name: "fetch_image", Arguments: json.RawMessage(`{}`)})
+			rt.EnqueueFakeReply("fake", "Noted.")
+			rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{
+				Type: "msg", Payload: json.RawMessage(`{"text":"look"}`),
+			}, "", nil)
+			rt.WaitActorIdle(t, actorID)
 
-		reqs := rt.FakeProviderRequests("fake")
-		if len(reqs) < 2 {
-			t.Fatalf("expected 2 provider calls, got %d", len(reqs))
-		}
-		left := false
-		for _, m := range reqs[1].Messages {
-			for _, p := range m.Parts {
-				if p.Type == "image" {
-					t.Fatalf("expected no image sent to a model that takes none, got one in a %s message", m.Role)
-				}
-				if p.Type == "text" && strings.Contains(p.Text, "badge.png") && strings.Contains(p.Text, "does not support images") {
-					left = true
+			reqs := rt.FakeProviderRequests("fake")
+			if len(reqs) < before+2 {
+				t.Fatalf("%s: expected 2 provider calls, got %d", model, len(reqs)-before)
+			}
+			left := false
+			for _, m := range reqs[before+1].Messages {
+				for _, p := range m.Parts {
+					if p.Type == "image" {
+						t.Fatalf("%s: expected no image sent to a model that takes none, got one in a %s message", model, m.Role)
+					}
+					if p.Type == "text" && strings.Contains(p.Text, "badge.png") && strings.Contains(p.Text, "does not support images") {
+						left = true
+					}
 				}
 			}
-		}
-		if !left {
-			t.Fatal("expected the image to be sent as a line saying it was left out")
+			if !left {
+				t.Fatalf("%s: expected the image to be sent as a line saying it was left out", model)
+			}
 		}
 	})
 }

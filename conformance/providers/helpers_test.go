@@ -135,9 +135,11 @@ var (
 	providerFields = []string{"id", "name", "auth", "billing", "capabilities", "models"}
 	accountFields  = []string{"id", "provider", "name", "credential", "baseUrl", "signIn", "default", "actors", "createdAt"}
 	signInFields   = []string{"id", "provider", "flow", "url", "userCode", "account", "expiresAt"}
-	modelFields    = []string{"id", "name", "contextWindow?", "maxOutputTokens?", "input?", "price?"}
-	priceFields    = []string{"input", "output", "cacheRead?", "cacheWrite?", "cacheWrite1h?", "above?"}
-	tierFields     = []string{"inputTokens", "input", "output", "cacheRead?", "cacheWrite?", "cacheWrite1h?"}
+	modelFields    = []string{"id", "name", "contextWindow?", "maxOutputTokens?", "input", "price?"}
+	priceFields    = []string{"input", "output", "cacheRead?", "cacheWrites?", "longContext?", "multipliers?"}
+	tierFields     = []string{"over", "input", "output", "cacheRead?", "cacheWrites?"}
+	writeFields    = []string{"retention", "ttl", "price"}
+	multFields     = []string{"field", "value", "times", "from?"}
 )
 
 // account adds an account of the fake provider with a key it takes, a second later than the

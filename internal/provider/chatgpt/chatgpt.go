@@ -145,8 +145,6 @@ func (p *Provider) Spec() protocol.Provider {
 		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch:  true,
-			Images:     true,
-			Files:      true,
 			Compaction: protocol.CompactionAll,
 		},
 		Models: p.models,
@@ -510,15 +508,12 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 // profile is how ChatGPT's responses are read: as OpenAI's, at OpenAI's standard prices, with
 // the plan's own failures.
 var profile = responses.Profile{
-	ID:              "chatgpt",
-	Label:           "ChatGPT",
-	API:             apiFormat,
-	Pricing:         pricing.ByModel(openai.CatalogModels()),
-	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
-	SearchPrice:     webSearchPrice,
-	HasSearchPrice:  true,
-	// A token written to be kept 12 hours, should a plan's call be.
-	LongWriteOfInput: openai.Cache.Retentions[1].Write,
+	ID:             "chatgpt",
+	Label:          "ChatGPT",
+	API:            apiFormat,
+	Pricing:        pricing.ByModel(openai.CatalogModels()),
+	SearchPrice:    webSearchPrice,
+	HasSearchPrice: true,
 	Classify: func(f responses.Failure, message string) *core.ProviderError {
 		code := f.Code
 		if code == "" {

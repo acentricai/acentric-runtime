@@ -5,9 +5,11 @@ package responses
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -23,12 +25,9 @@ type Profile struct {
 	API string
 	// Pricing is each model's prices.
 	Pricing map[string]*protocol.ModelPrice
-	// PriceMultiplier is what standard prices are multiplied by for how a response was served;
-	// false when that is not known, and there is then no cost.
-	PriceMultiplier func(response map[string]any) (float64, bool)
-	// LongWriteOfInput is what a token written to the cache at the longer retention costs, as a
-	// multiple of the input price; zero when there is none, and such a write has then no cost.
-	LongWriteOfInput float64
+	// Served is what a response says of how it was served, by the field that says it, and
+	// when; nil for a provider whose prices are not multiplied by it.
+	Served func(response map[string]any) (map[string]string, time.Time)
 	// SearchPrice is what one search of the provider's own web search costs, in dollars, when
 	// HasSearchPrice.
 	SearchPrice    float64
@@ -68,11 +67,20 @@ func ReadUsage(raw map[string]any) protocol.Usage {
 	}
 }
 
-// LongWrites is how many of the tokens written to the cache were written to be kept 12 hours,
-// as usage splits them by retention.
-func LongWrites(raw map[string]any) int {
+// cacheWrite is how `cache_write_tokens_details` names the tokens written at a retention.
+var cacheWrite = regexp.MustCompile(`^ttl_(.+)_tokens$`)
+
+// Writes are the tokens written to the cache at each retention, from
+// `input_tokens_details.cache_write_tokens_details`.
+func Writes(raw map[string]any) map[string]int {
 	details := httpcall.Object(httpcall.Object(raw["input_tokens_details"])["cache_write_tokens_details"])
-	return httpcall.Tokens(details["ttl_12h_tokens"])
+	at := map[string]int{}
+	for k, v := range details {
+		if m := cacheWrite.FindStringSubmatch(k); m != nil {
+			at[m[1]] = httpcall.Tokens(v)
+		}
+	}
+	return at
 }
 
 // refused says the output holds a refusal.
@@ -170,15 +178,11 @@ func ReadAnswer(p Profile, model string, body any) (core.GenerateResult, error) 
 		if prices == nil {
 			prices = p.Pricing[httpcall.String(response["model"])]
 		}
-		if mult, ok := p.PriceMultiplier(response); ok {
-			result.Usage.Cost = pricing.Estimate(result.Usage, prices, pricing.Options{
-				Multiplier:       mult,
-				CacheWrite1h:     LongWrites(raw),
-				LongWriteOfInput: p.LongWriteOfInput,
-				WebSearchUSD:     p.SearchPrice,
-				HasWebSearchFee:  p.HasSearchPrice,
-			})
+		opts := pricing.Options{Writes: Writes(raw), WebSearchUSD: p.SearchPrice, HasWebSearchFee: p.HasSearchPrice}
+		if p.Served != nil {
+			opts.Served, opts.ServedAt = p.Served(response)
 		}
+		result.Usage.Cost = pricing.Estimate(result.Usage, prices, opts)
 	}
 	return result, nil
 }

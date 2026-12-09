@@ -86,9 +86,17 @@ func TestAPI(t *testing.T) {
 				wantFields(t, m, modelFields...)
 				price, _ := m["price"].(map[string]any)
 				wantFields(t, price, priceFields...)
-				above, _ := price["above"].([]any)
-				for _, tier := range above {
+				tiers, _ := price["longContext"].([]any)
+				for _, tier := range tiers {
 					wantFields(t, tier.(map[string]any), tierFields...)
+				}
+				writes, _ := price["cacheWrites"].([]any)
+				for _, w := range writes {
+					wantFields(t, w.(map[string]any), writeFields...)
+				}
+				mults, _ := price["multipliers"].([]any)
+				for _, m := range mults {
+					wantFields(t, m.(map[string]any), multFields...)
 				}
 			}
 			// Haiku is dearer for the whole of a call once its prompt is over 100,000 tokens.
@@ -96,8 +104,8 @@ func TestAPI(t *testing.T) {
 				if m.ID != "claude-haiku-5-5" {
 					continue
 				}
-				if m.Price == nil || m.Price.Input != 0.1 || m.Price.Output != 0.5 || len(m.Price.Above) != 1 ||
-					m.Price.Above[0].InputTokens != 100_000 || m.Price.Above[0].Input != 0.5 || m.Price.Above[0].Output != 2.5 {
+				if m.Price == nil || m.Price.Input != 0.1 || m.Price.Output != 0.5 || len(m.Price.LongContext) != 1 ||
+					m.Price.LongContext[0].Over != 100_000 || m.Price.LongContext[0].Input != 0.5 || m.Price.LongContext[0].Output != 2.5 {
 					t.Fatalf("Haiku's price is %+v", m.Price)
 				}
 				return

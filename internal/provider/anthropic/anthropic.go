@@ -13,6 +13,7 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
@@ -36,29 +37,26 @@ func CatalogModels() []protocol.ProviderModel {
 			ID: "claude-fable-5-2", Name: "Claude Fable 5.2",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 8, Output: 40, CacheRead: f(0.2), CacheWrite: f(10), CacheWrite1h: f(16)}},
+			Price: price(prices(8, 40, 0.2)),
 		},
 		{
 			ID: "claude-opus-5-5", Name: "Claude Opus 5.5",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 4, Output: 20, CacheRead: f(0.2), CacheWrite: f(5), CacheWrite1h: f(8)}},
+			Price: price(prices(4, 20, 0.2)),
 		},
 		{
 			ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: &protocol.ModelPrice{Prices: protocol.Prices{Input: 2, Output: 10, CacheRead: f(0.1), CacheWrite: f(2.5), CacheWrite1h: f(4)}},
+			Price: price(prices(2, 10, 0.1)),
 		},
 		{
 			ID: "claude-haiku-5-5", Name: "Claude Haiku 5.5",
 			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
 			// Its long-context price is for the whole request once the prompt is over 100,000 tokens.
-			Price: &protocol.ModelPrice{
-				Prices: protocol.Prices{Input: 0.1, Output: 0.5, CacheRead: f(0.01), CacheWrite: f(0.125), CacheWrite1h: f(0.2)},
-				Above:  []protocol.PriceTier{{InputTokens: 100_000, Prices: protocol.Prices{Input: 0.5, Output: 2.5, CacheRead: f(0.05), CacheWrite: f(0.625), CacheWrite1h: f(1)}}},
-			},
+			Price: price(prices(0.1, 0.5, 0.01), protocol.LongContextPrice{Over: 100_000, Prices: prices(0.5, 2.5, 0.05)}),
 		},
 	}
 	return models
@@ -67,7 +65,29 @@ func CatalogModels() []protocol.ProviderModel {
 // modelPricing is each model's price, from the catalog.
 var modelPricing = pricing.ByModel(CatalogModels())
 
-var f = pricing.FloatPtr
+// retentions are how long Anthropic keeps a cache entry, `5m` unless a call asks for `1h`, and
+// what writing one costs: 1.25 and 2 times the input price.
+var retentions = []pricing.Retention{{Name: "5m", TTL: 5 * time.Minute, OfInput: 1.25}, {Name: "1h", TTL: time.Hour, OfInput: 2}}
+
+// multipliers are what each model's price is multiplied by for how a call was served: a batch
+// half, kept in the US 1.1 times, fast mode twice. Another tier has no published price.
+var multipliers = []protocol.PriceMultiplier{
+	{Field: "service_tier", Value: "standard", Times: 1},
+	{Field: "service_tier", Value: "batch", Times: 0.5},
+	{Field: "inference_geo", Value: "global", Times: 1},
+	{Field: "inference_geo", Value: "us", Times: 1.1},
+	{Field: "speed", Value: "standard", Times: 1},
+	{Field: "speed", Value: "fast", Times: 2},
+}
+
+// prices are a model's prices from its input, output and cache read prices.
+func prices(input, output, read float64) protocol.Prices {
+	return protocol.Prices{Input: input, Output: output, CacheRead: pricing.FloatPtr(read), CacheWrites: pricing.Writes(input, retentions...)}
+}
+
+func price(base protocol.Prices, longContext ...protocol.LongContextPrice) *protocol.ModelPrice {
+	return &protocol.ModelPrice{Prices: base, LongContext: longContext, Multipliers: multipliers}
+}
 
 // Provider implements core.ModelProvider for the Anthropic Messages API.
 type Provider struct {
@@ -115,8 +135,6 @@ func (p *Provider) Spec() protocol.Provider {
 		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch:  true,
-			Images:     true,
-			Files:      true,
 			Compaction: protocol.CompactionOlder,
 		},
 		Models: p.models,
@@ -215,16 +233,24 @@ const (
 )
 
 // cacheMark marks what Anthropic is to keep of what it has read, to read again at a lower
-// price, for the retention the call asks for: five minutes unless it asks for an hour.
-func cacheMark(retention string) (map[string]any, error) {
-	switch retention {
-	case "", "5m":
+// price, for the retention the call asks for, one of its model's. Its model's first, which a
+// call that asks for none has, is Anthropic's own: the mark names no time.
+func cacheMark(retention, model string, models []protocol.ProviderModel) (map[string]any, error) {
+	if retention == "" {
 		return map[string]any{"type": "ephemeral"}, nil
-	case "1h":
-		return map[string]any{"type": "ephemeral", "ttl": "1h"}, nil
-	default:
-		return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Anthropic keeps a cache for 5m or 1h, not " + retention}
 	}
+	for _, m := range models {
+		if m.ID != model {
+			continue
+		}
+		if _, ok := provider.Retention(m, retention); ok {
+			if first, _ := provider.Retention(m, ""); first.Retention == retention {
+				return map[string]any{"type": "ephemeral"}, nil
+			}
+			return map[string]any{"type": "ephemeral", "ttl": retention}, nil
+		}
+	}
+	return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", model, retention)}
 }
 
 // buildBody is the Messages API request for a step, and the betas it has to name.
@@ -233,7 +259,7 @@ func cacheMark(retention string) (map[string]any, error) {
 // model wrote it: the API drops, unbilled, a block the model cannot read, and a model that can
 // read it reasons on from it. Which answers lose their reasoning is the engine's to decide.
 func buildBody(req core.GenerateRequest, model string, models []protocol.ProviderModel) (map[string]any, []string, error) {
-	ephemeral, err := cacheMark(req.CacheRetention)
+	ephemeral, err := cacheMark(req.CacheRetention, model, models)
 	if err != nil {
 		return nil, nil, err
 	}

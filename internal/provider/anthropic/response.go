@@ -74,21 +74,31 @@ func counts(raw map[string]any) protocol.Usage {
 type sampling struct {
 	model string
 	usage protocol.Usage
-	// hourWrites is what was written to the cache for an hour; known is false when the writes
-	// are not told apart.
-	hourWrites int
-	known      bool
+	// writes are what was written to the cache at each retention; known is false when the
+	// writes are not told apart.
+	writes map[string]int
+	known  bool
 }
 
-func hourWrites(raw map[string]any) (int, bool) {
+// cacheWrite is how `cache_creation` names the tokens written at a retention.
+var cacheWrite = regexp.MustCompile(`^ephemeral_(.+)_input_tokens$`)
+
+// writes are the tokens written to the cache at each retention, from `cache_creation`.
+func writes(raw map[string]any) (map[string]int, bool) {
 	if httpcall.Tokens(raw["cache_creation_input_tokens"]) == 0 {
-		return 0, true
+		return nil, true
 	}
 	split := httpcall.Object(raw["cache_creation"])
 	if split == nil {
-		return 0, false
+		return nil, false
 	}
-	return httpcall.Tokens(split["ephemeral_1h_input_tokens"]), true
+	at := map[string]int{}
+	for k, v := range split {
+		if m := cacheWrite.FindStringSubmatch(k); m != nil {
+			at[m[1]] = httpcall.Tokens(v)
+		}
+	}
+	return at, true
 }
 
 // samplings are a request's samplings, or nil when it sampled once.
@@ -100,12 +110,12 @@ func samplings(raw map[string]any) []sampling {
 		if iteration == nil {
 			continue
 		}
-		hours, known := hourWrites(iteration)
+		at, known := writes(iteration)
 		each = append(each, sampling{
-			model:      httpcall.String(iteration["model"]),
-			usage:      counts(iteration),
-			hourWrites: hours,
-			known:      known,
+			model:  httpcall.String(iteration["model"]),
+			usage:  counts(iteration),
+			writes: at,
+			known:  known,
 		})
 	}
 	return each
@@ -137,38 +147,21 @@ func readUsage(raw map[string]any) protocol.Usage {
 	return usage
 }
 
-// priceMultiplier is what standard prices are multiplied by for how a call was served: kept in
-// the US costs 1.1 times as much, fast mode twice, a batch half. Another tier has no published
-// price, and no cost.
-func priceMultiplier(raw map[string]any) (float64, bool) {
-	mult := 1.0
-	switch tier := raw["service_tier"]; tier {
-	case nil, "standard":
-	case "batch":
-		mult *= 0.5
-	default:
-		return 0, false
-	}
-	if raw["inference_geo"] == "us" {
-		mult *= 1.1
-	}
-	if raw["speed"] == "fast" {
-		mult *= 2
-	}
-	return mult, true
-}
+// servedFields are the fields of usage that say how a call was served, which a model's price
+// can be multiplied by.
+var servedFields = []string{"service_tier", "inference_geo", "speed"}
 
-// estimate is the cost at standard prices, each sampling at its own model's, with each search
-// of Anthropic's web search. It is nil when a part has no price.
+// estimate is the cost, each sampling at its own model's prices, with each search of
+// Anthropic's web search. It is nil when a part has no price.
 func estimate(raw map[string]any, served string, searches int) *protocol.Cost {
-	mult, ok := priceMultiplier(raw)
-	if !ok {
-		return nil
+	how := map[string]string{}
+	for _, f := range servedFields {
+		how[f] = httpcall.String(raw[f])
 	}
 	each := samplings(raw)
 	if len(each) == 0 {
-		hours, known := hourWrites(raw)
-		each = []sampling{{usage: counts(raw), hourWrites: hours, known: known}}
+		at, known := writes(raw)
+		each = []sampling{{usage: counts(raw), writes: at, known: known}}
 	}
 	total := 0.0
 	for _, one := range each {
@@ -179,7 +172,7 @@ func estimate(raw map[string]any, served string, searches int) *protocol.Cost {
 		if !one.known {
 			return nil
 		}
-		cost := pricing.Estimate(one.usage, modelPricing[model], pricing.Options{Multiplier: mult, CacheWrite1h: one.hourWrites})
+		cost := pricing.Estimate(one.usage, modelPricing[model], pricing.Options{Served: how, Writes: one.writes})
 		if cost == nil {
 			return nil
 		}

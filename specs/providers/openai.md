@@ -63,7 +63,7 @@ stands for everything before it.
 ### An answer is priced by the tier that served it
 
 The engine asks for no tier, but an organisation can have one set for it. The answer's
-`service_tier` multiplies the standard price:
+`service_tier` multiplies the standard price, by each model's `multipliers`:
 
 | `service_tier`        | Price                                          |
 | --------------------- | ---------------------------------------------- |
@@ -74,7 +74,8 @@ The engine asks for no tier, but an organisation can have one set for it. The an
 | any other             | no cost                                        |
 
 A call asked for as `priority` comes back as `fast`. Only Astra and Sol take `ultrafast`, and only
-Terra and Luna take `flex`. A background answer says `default`, not which of its two discounts
+Terra and Luna take `flex`, so each model's multipliers name only the tiers it takes, and an
+answer from another tier has no cost. A background answer says `default`, not which of its two discounts
 (0.7× and 0.6×) it had, so it is priced as `default`. The engine never asks for one.
 
 ## Cache
@@ -101,9 +102,9 @@ is priced at its own.
 
 ### A call can ask for its cache to be kept 12 hours
 
-A call that asks for `30m` or `12h` sends `prompt_cache_options: {ttl}` with it. One that asks
-for none sends no `prompt_cache_options`. Any other retention is `invalid_request`, and nothing
-is sent.
+A call that asks for `30m` or `12h`, its model's retentions, sends `prompt_cache_options: {ttl}`
+with it. One that asks for none sends no `prompt_cache_options`. A retention its model does not
+have is `invalid_request`, and nothing is sent.
 
 ## Failures
 

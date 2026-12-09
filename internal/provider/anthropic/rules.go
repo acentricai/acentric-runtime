@@ -1,8 +1,6 @@
 package anthropic
 
 import (
-	"time"
-
 	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
@@ -99,13 +97,7 @@ func CompactionSummary(content []map[string]any) (string, bool) {
 	return "", false
 }
 
-// Cache is how Anthropic caches: up to where a call marks with cache_control, for five
-// minutes, or an hour when the mark says ttl "1h". Each read keeps the entry for its time again.
-var Cache = provider.CacheRules{
-	Marked: true,
-	Chosen: true,
-	Retentions: []provider.CacheRetention{
-		{Name: "5m", TTL: 5 * time.Minute, Write: 1.25},
-		{Name: "1h", TTL: time.Hour, Write: 2},
-	},
-}
+// Cache is how Anthropic caches: up to where a call marks with cache_control, for as long as
+// the mark's ttl says, one of the model's retentions. Each read keeps the entry for its time
+// again.
+var Cache = provider.CacheRules{Marked: true, Chosen: true}

@@ -74,8 +74,6 @@ func (p *Provider) Spec() protocol.Provider {
 		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch:  false,
-			Images:     true,
-			Files:      false,
 			Compaction: protocol.CompactionSummary,
 		},
 		Models: p.models,
@@ -214,11 +212,10 @@ var tooLong = regexp.MustCompile(`(?i)prompt is too long|maximum context length`
 // profile is how Fireworks' responses are read. A response does not say which tier served it,
 // and a call here asks for no other.
 var profile = responses.Profile{
-	ID:              "fireworks",
-	Label:           "Fireworks",
-	API:             apiFormat,
-	Pricing:         pricing.ByModel(catalog),
-	PriceMultiplier: func(map[string]any) (float64, bool) { return 1, true },
+	ID:      "fireworks",
+	Label:   "Fireworks",
+	API:     apiFormat,
+	Pricing: pricing.ByModel(catalog),
 	Classify: func(f responses.Failure, message string) *core.ProviderError {
 		switch {
 		case tooLong.MatchString(message):
