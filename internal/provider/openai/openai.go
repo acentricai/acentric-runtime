@@ -4,6 +4,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 	"github.com/acentricai/acentric-runtime/internal/provider/responses"
@@ -35,37 +37,63 @@ func CatalogModels() []protocol.ProviderModel {
 			ID: "gpt-6.2-astra", Name: "GPT-6.2 Astra",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: longContext(protocol.Prices{Input: 8, Output: 40, CacheRead: f(0.4), CacheWrite: f(10)}, protocol.Prices{Input: 16, Output: 60, CacheRead: f(0.8), CacheWrite: f(20)}),
+			Price: price(prices(8, 40, 0.4), prices(16, 60, 0.8), fastTiers),
 		},
 		{
 			ID: "gpt-6.2-sol", Name: "GPT-6.2 Sol",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: longContext(protocol.Prices{Input: 2, Output: 10, CacheRead: f(0.1), CacheWrite: f(2.5)}, protocol.Prices{Input: 4, Output: 15, CacheRead: f(0.2), CacheWrite: f(5)}),
+			Price: price(prices(2, 10, 0.1), prices(4, 15, 0.2), fastTiers),
 		},
 		{
 			ID: "gpt-6.1-terra", Name: "GPT-6.1 Terra",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: longContext(protocol.Prices{Input: 1, Output: 5, CacheRead: f(0.05), CacheWrite: f(1.25)}, protocol.Prices{Input: 2, Output: 7.5, CacheRead: f(0.1), CacheWrite: f(2.5)}),
+			Price: price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers),
 		},
 		{
 			ID: "gpt-6-luna", Name: "GPT-6 Luna",
 			ContextWindow: 1_050_000, MaxOutputTokens: 128_000,
 			Input: []string{"text", "image", "file"},
-			Price: longContext(protocol.Prices{Input: 0.1, Output: 0.5, CacheRead: f(0.01), CacheWrite: f(0.125)}, protocol.Prices{Input: 0.2, Output: 0.75, CacheRead: f(0.02), CacheWrite: f(0.25)}),
+			Price: price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers),
 		},
 	}
 	return models
 }
 
-// longContext is a price that is dearer for the whole of a call once its prompt is over 272,000
-// tokens.
-func longContext(base, high protocol.Prices) *protocol.ModelPrice {
-	return &protocol.ModelPrice{Prices: base, Above: []protocol.PriceTier{{InputTokens: 272_000, Prices: high}}}
+// price is a model's price: dearer for the whole of a call once its prompt is over 272,000
+// tokens, and multiplied by the tier that served it.
+func price(base, high protocol.Prices, tiers []protocol.PriceMultiplier) *protocol.ModelPrice {
+	return &protocol.ModelPrice{Prices: base, LongContext: []protocol.LongContextPrice{{Over: 272_000, Prices: high}}, Multipliers: tiers}
 }
 
-var f = pricing.FloatPtr
+// retentions are how long OpenAI keeps a cache entry, `30m` unless a call asks for `12h`, and
+// what writing one costs: 1.25 and 2.5 times the input price.
+var retentions = []pricing.Retention{{Name: "30m", TTL: 30 * time.Minute, OfInput: 1.25}, {Name: "12h", TTL: 12 * time.Hour, OfInput: 2.5}}
+
+// prices are a model's prices from its input, output and cache read prices.
+func prices(input, output, read float64) protocol.Prices {
+	return protocol.Prices{Input: input, Output: output, CacheRead: pricing.FloatPtr(read), CacheWrites: pricing.Writes(input, retentions...)}
+}
+
+// The tiers a response's `service_tier` names, and what each multiplies the standard price by.
+// A call asked for as priority comes back as "fast". A background answer says "default", and
+// not which of its two discounts it had. Astra and Sol take ultrafast, which is three times the
+// price until 2027-03-01, Pacific time, and six from then; Terra and Luna take flex, at half.
+var (
+	standardTiers = []protocol.PriceMultiplier{
+		{Field: "service_tier", Value: "default", Times: 1},
+		{Field: "service_tier", Value: "priority", Times: 2},
+		{Field: "service_tier", Value: "fast", Times: 2},
+	}
+	fastTiers = append(slices.Clone(standardTiers),
+		protocol.PriceMultiplier{Field: "service_tier", Value: "ultrafast", Times: 3},
+		protocol.PriceMultiplier{Field: "service_tier", Value: "ultrafast", Times: 6, From: time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC).UnixMilli()},
+	)
+	flexTiers = append(slices.Clone(standardTiers),
+		protocol.PriceMultiplier{Field: "service_tier", Value: "flex", Times: 0.5},
+	)
+)
 
 // modelPricing is each model's price, from the catalog.
 var modelPricing = pricing.ByModel(CatalogModels())
@@ -97,8 +125,6 @@ func (p *Provider) Spec() protocol.Provider {
 		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch:  true,
-			Images:     true,
-			Files:      true,
 			Compaction: protocol.CompactionAll,
 		},
 		Models: p.models,
@@ -147,12 +173,12 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	if len(tools) > 0 {
 		payload["tools"] = tools
 	}
-	switch req.CacheRetention {
-	case "":
-	case "30m", "12h":
+	if req.CacheRetention != "" {
+		i := slices.IndexFunc(p.models, func(m protocol.ProviderModel) bool { return m.ID == model })
+		if i < 0 || !hasRetention(p.models[i], req.CacheRetention) {
+			return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", model, req.CacheRetention)}
+		}
 		payload["prompt_cache_options"] = map[string]any{"ttl": req.CacheRetention}
-	default:
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "OpenAI keeps a cache for 30m or 12h, not " + req.CacheRetention}
 	}
 	if req.AllowedTools != nil {
 		payload["tool_choice"] = allowedTools(req.AllowedTools, req.WebSearch)
@@ -184,19 +210,17 @@ var Profile = responses.Profile{
 	Label:   label,
 	API:     apiFormat,
 	Pricing: modelPricing,
-	PriceMultiplier: func(response map[string]any) (float64, bool) {
+	Served: func(response map[string]any) (map[string]string, time.Time) {
 		tier, _ := response["service_tier"].(string)
-		served := time.Now()
+		var served time.Time
 		if at, ok := response["created_at"].(float64); ok && at > 0 {
 			served = time.Unix(int64(at), 0)
 		}
-		return serviceTierMultiplier(tier, served)
+		return map[string]string{"service_tier": tier}, served
 	},
 	SearchPrice:    webSearchPrice,
 	HasSearchPrice: true,
-	// A token written to be kept 12 hours.
-	LongWriteOfInput: Cache.Retentions[1].Write,
-	Classify:         TooLong,
+	Classify:       TooLong,
 }
 
 var tooLongMessage = regexp.MustCompile(`(?i)exceeds the context window|maximum context length`)
@@ -465,30 +489,10 @@ func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.Assi
 	return msg
 }
 
-// ultrafastDoubles is when ultrafast goes from three times the standard price to six:
-// 2027-03-01, Pacific time.
-var ultrafastDoubles = time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC)
-
-// serviceTierMultiplier is what standard prices are multiplied by for the tier that served a
-// response, at the time it was served. A call asked for as priority comes back as "fast".
-// Another tier has no price here: a background answer says "default", and not which of its
-// two discounts it had.
-func serviceTierMultiplier(tier string, served time.Time) (float64, bool) {
-	switch tier {
-	case "", "default":
-		return 1.0, true
-	case "flex":
-		return 0.5, true
-	case "priority", "fast":
-		return 2.0, true
-	case "ultrafast":
-		if served.Before(ultrafastDoubles) {
-			return 3.0, true
-		}
-		return 6.0, true
-	default:
-		return 0, false
-	}
+// hasRetention says a model keeps a cache for the retention a call names.
+func hasRetention(m protocol.ProviderModel, name string) bool {
+	_, ok := provider.Retention(m, name)
+	return ok
 }
 
 func resolveBase(custom, fallback string) string {

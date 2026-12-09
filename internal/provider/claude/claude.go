@@ -112,8 +112,6 @@ func (p *Provider) Spec() protocol.Provider {
 		Billing: protocol.BillingMetered,
 		Capabilities: protocol.ProviderCapabilities{
 			WebSearch: true,
-			Images:    true,
-			Files:     true,
 			// Claude Code keeps its own copy of the conversation, and compacts that.
 			Compaction: protocol.CompactionInside,
 		},

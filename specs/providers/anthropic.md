@@ -19,7 +19,10 @@ The Messages API at `https://api.anthropic.com`, called with an API key.
 | `claude-sonnet-5-5` | high          | dropped        | yes           |              |
 | `claude-haiku-5-5`  | medium        | dropped        | yes           | 100,000      |
 
-Each reads 1,000,000 tokens and writes up to 128,000. Each takes text, images and files.
+Each reads 1,000,000 tokens and writes up to 128,000. Each takes text, images and files. Each
+model's price is multiplied by how its answer says it was served: `service_tier` `standard` 1×
+and `batch` 0.5×, `inference_geo` `global` 1× and `us` 1.1×, `speed` `standard` 1× and `fast` 2×.
+Another value has no published price, and the call no cost.
 
 ## Requests
 
@@ -78,16 +81,16 @@ time again.
 | `claude-haiku-5-5`  | 0.1    | 0.125     | 0.2       | 0.01  |
 | Haiku, above 100,000 | 0.5   | 0.625     | 1         | 0.05  |
 
-US dollars a million tokens. The engine marks the instructions and the newest block it can, at
-`5m` unless the call asks for `1h`. A mark with the longer time has to come before one with the
+US dollars a million tokens, each model's `cacheWrites`. The engine marks the instructions and
+the newest block it can, at `5m` unless the call asks for `1h`. A mark with the longer time has to come before one with the
 shorter. Usage says how many tokens were written at each, in `cache_creation`
 (`ephemeral_5m_input_tokens`, `ephemeral_1h_input_tokens`), and each is priced at its own.
 
 ### A call can ask for its cache to be kept an hour
 
 A call that asks for `1h` puts `ttl: "1h"` on every mark it makes, so all of them are kept as
-long. One that asks for `5m`, or for none, marks as before. Any other retention is
-`invalid_request`, and nothing is sent.
+long. One that asks for `5m`, its model's first, or for none, marks as before. A retention its
+model does not have is `invalid_request`, and nothing is sent.
 
 ## Failures
 

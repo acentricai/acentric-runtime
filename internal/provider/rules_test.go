@@ -30,7 +30,7 @@ func TestTakesCallID(t *testing.T) {
 }
 
 func TestDearerAboveOnlyWhenChargedPerToken(t *testing.T) {
-	m := protocol.ProviderModel{Price: &protocol.ModelPrice{Above: []protocol.PriceTier{{InputTokens: 100_000}}}}
+	m := protocol.ProviderModel{Price: &protocol.ModelPrice{LongContext: []protocol.LongContextPrice{{Over: 100_000}}}}
 	if got := (Rules{ChargedPerToken: true}).DearerAbove(m); got != 100_000 {
 		t.Fatalf("charged by the token: %d", got)
 	}

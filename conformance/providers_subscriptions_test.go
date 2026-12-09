@@ -108,11 +108,11 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 	// 3. Verify OpenAI long-context (>272k) + flex service tier (0.5x) + web search pricing.
 	oaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		// gpt-6.2-sol >272k tier: in=4, cr=0.2, out=15; flex=0.5x
-		// totalInput=300,000, cached=100,000 -> uncached=200,000 ($0.80), cached=100,000 ($0.02), out=10,000 ($0.15)
-		// token sum = $0.97 * 0.5 = $0.485 + 1 web search ($0.01) = $0.495
+		// gpt-6.1-terra >272k tier: in=2, cr=0.1, out=7.5; flex=0.5x
+		// totalInput=300,000, cached=100,000 -> uncached=200,000 ($0.40), cached=100,000 ($0.01), out=10,000 ($0.075)
+		// token sum = $0.485 * 0.5 = $0.2425 + 1 web search ($0.01) = $0.2525
 		_, _ = w.Write([]byte(`{
-			"object":"response","status":"completed","model":"gpt-6.2-sol","service_tier":"flex",
+			"object":"response","status":"completed","model":"gpt-6.1-terra","service_tier":"flex",
 			"output":[
 				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"flex ok"}]},
 				{"type":"web_search_call","id":"ws_1"}
@@ -126,14 +126,14 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 	defer oaiSrv.Close()
 
 	oaiRes, pe := rt.ProviderGenerate(t, harness.GenerateParams{
-		Provider: "openai", APIKey: "sk-oai", BaseURL: oaiSrv.URL, Model: "gpt-6.2-sol",
+		Provider: "openai", APIKey: "sk-oai", BaseURL: oaiSrv.URL, Model: "gpt-6.1-terra",
 		Messages: []harness.TurnMessage{{Role: "user", Text: "flex"}},
 	})
 	if pe != nil {
 		t.Fatalf("openai flex failed: %+v", pe)
 	}
-	if oaiRes.Usage.Cost == nil || math.Abs(oaiRes.Usage.Cost.USD-0.495) > 1e-9 {
-		t.Fatalf("expected openai long-context flex + search cost=$0.495, got %+v", oaiRes.Usage.Cost)
+	if oaiRes.Usage.Cost == nil || math.Abs(oaiRes.Usage.Cost.USD-0.2525) > 1e-9 {
+		t.Fatalf("expected openai long-context flex + search cost=$0.2525, got %+v", oaiRes.Usage.Cost)
 	}
 
 	t.Run("An answer is priced by the tier that served it", func(t *testing.T) {
@@ -145,32 +145,37 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 		defer srv.Close()
 		// gpt-6.2-sol: in=2, out=10 -> 1,000 in and 100 out is $0.003 at the standard price.
 		const standard = (1000*2.0 + 100*10.0) / 1e6
+		const luna = (1000*0.1 + 100*0.5) / 1e6
 		before := time.Date(2027, 2, 28, 12, 0, 0, 0, time.UTC).Unix()
 		after := time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC).Unix()
 		for _, c := range []struct {
-			tier    string
-			created int64
-			cost    float64 // -1 is none
+			model, tier string
+			created     int64
+			cost        float64 // -1 is none
 		}{
-			{"default", before, standard},
-			{"priority", before, 2 * standard},
-			{"fast", before, 2 * standard},
-			{"ultrafast", before, 3 * standard},
-			{"ultrafast", after, 6 * standard},
-			{"scale", before, -1},
+			{"gpt-6.2-sol", "default", before, standard},
+			{"gpt-6.2-sol", "priority", before, 2 * standard},
+			{"gpt-6.2-sol", "fast", before, 2 * standard},
+			{"gpt-6.2-sol", "ultrafast", before, 3 * standard},
+			{"gpt-6.2-sol", "ultrafast", after, 6 * standard},
+			{"gpt-6.2-sol", "scale", before, -1},
+			// Each model's price says the tiers it takes.
+			{"gpt-6.2-sol", "flex", before, -1},
+			{"gpt-6-luna", "flex", before, 0.5 * luna},
+			{"gpt-6-luna", "ultrafast", before, -1},
 		} {
-			answer = fmt.Sprintf(`{"object":"response","status":"completed","model":"gpt-6.2-sol","service_tier":%q,"created_at":%d,
+			answer = fmt.Sprintf(`{"object":"response","status":"completed","model":%q,"service_tier":%q,"created_at":%d,
 				"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],
-				"usage":{"input_tokens":1000,"output_tokens":100}}`, c.tier, c.created)
+				"usage":{"input_tokens":1000,"output_tokens":100}}`, c.model, c.tier, c.created)
 			res, pe := rt.ProviderGenerate(t, harness.GenerateParams{
-				Provider: "openai", APIKey: "sk-oai", BaseURL: srv.URL, Model: "gpt-6.2-sol",
+				Provider: "openai", APIKey: "sk-oai", BaseURL: srv.URL, Model: c.model,
 				Messages: []harness.TurnMessage{{Role: "user", Text: "tier"}},
 			})
 			if pe != nil {
 				t.Fatalf("%s: %+v", c.tier, pe)
 			}
 			if c.cost < 0 && res.Usage.Cost != nil || c.cost >= 0 && (res.Usage.Cost == nil || math.Abs(res.Usage.Cost.USD-c.cost) > 1e-12) {
-				t.Fatalf("%s at %d: expected cost %v, got %+v", c.tier, c.created, c.cost, res.Usage.Cost)
+				t.Fatalf("%s %s at %d: expected cost %v, got %+v", c.model, c.tier, c.created, c.cost, res.Usage.Cost)
 			}
 		}
 	})
@@ -187,7 +192,7 @@ func TestFireworksProviderContract(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected fireworks enabled by default, got %d", resp.StatusCode)
 	}
-	if fwProv.Billing != protocol.BillingMetered || fwProv.Auth.Type != protocol.ProviderAuthAPIKey || !fwProv.Auth.CustomBaseURL || !fwProv.Capabilities.Images || fwProv.Capabilities.Files || fwProv.Capabilities.WebSearch {
+	if fwProv.Billing != protocol.BillingMetered || fwProv.Auth.Type != protocol.ProviderAuthAPIKey || !fwProv.Auth.CustomBaseURL || fwProv.Capabilities.WebSearch {
 		t.Fatalf("unexpected fireworks metadata: %+v", fwProv)
 	}
 	if len(fwProv.Models) != 4 {

@@ -54,8 +54,6 @@ func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Pro
 			Billing: protocol.BillingMetered,
 			Capabilities: protocol.ProviderCapabilities{
 				WebSearch:  false,
-				Images:     true,
-				Files:      false,
 				Compaction: protocol.CompactionSummary,
 			},
 			Models: []protocol.ProviderModel{
@@ -81,8 +79,6 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 			Billing: protocol.BillingMetered,
 			Capabilities: protocol.ProviderCapabilities{
 				WebSearch:  true,
-				Images:     true,
-				Files:      true,
 				Compaction: protocol.CompactionAll,
 			},
 			Models: []protocol.ProviderModel{

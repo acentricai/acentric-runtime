@@ -45,18 +45,17 @@ const (
 // ProviderCapabilities advertises native provider capabilities.
 type ProviderCapabilities struct {
 	WebSearch  bool           `json:"webSearch"`
-	Images     bool           `json:"images"`
-	Files      bool           `json:"files"`
 	Compaction CompactionMode `json:"compaction"`
 }
 
 // ProviderModel describes a known model in a provider's catalog.
 type ProviderModel struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	ContextWindow   int      `json:"contextWindow,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
-	Input           []string `json:"input,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	ContextWindow   int    `json:"contextWindow,omitempty"`
+	MaxOutputTokens int    `json:"maxOutputTokens,omitempty"`
+	// Input is what it takes: "text", "image", "file".
+	Input []string `json:"input"`
 	// Price is what its calls cost; nil when it is not known. A call's cost is worked out from it.
 	Price *ModelPrice `json:"price,omitempty"`
 }
@@ -64,9 +63,12 @@ type ProviderModel struct {
 // ModelPrice is a model's prices, in US dollars a million tokens.
 type ModelPrice struct {
 	Prices
-	// Above are dearer prices, lowest first, each for the whole of a call whose prompt is over
-	// its size.
-	Above []PriceTier `json:"above,omitempty"`
+	// LongContext are dearer prices, lowest first, each for the whole of a call whose prompt is
+	// over its Over.
+	LongContext []LongContextPrice `json:"longContext,omitempty"`
+	// Multipliers multiply the whole of a call's cost, by what its answer says of how it was
+	// served.
+	Multipliers []PriceMultiplier `json:"multipliers,omitempty"`
 }
 
 // Prices are a million tokens' prices. A kind of token with no price makes a call that has
@@ -76,15 +78,36 @@ type Prices struct {
 	Output float64 `json:"output"`
 	// CacheRead is a token read from the cache.
 	CacheRead *float64 `json:"cacheRead,omitempty"`
-	// CacheWrite is a token written to the cache; CacheWrite1h one kept there for an hour.
-	CacheWrite   *float64 `json:"cacheWrite,omitempty"`
-	CacheWrite1h *float64 `json:"cacheWrite1h,omitempty"`
+	// CacheWrites are a token written to the cache, at each retention the model has; the first
+	// is the one a call has when it asks for none.
+	CacheWrites []CacheWritePrice `json:"cacheWrites,omitempty"`
 }
 
-// PriceTier is the prices of a call whose prompt is over InputTokens.
-type PriceTier struct {
-	InputTokens int `json:"inputTokens"`
+// CacheWritePrice is a token written to the cache to be kept for a retention.
+type CacheWritePrice struct {
+	// Retention is the retention's name, as a call asks for it: "5m", "1h", "30m", "12h".
+	Retention string `json:"retention"`
+	// TTL is how long, in milliseconds, an entry is kept after it was last written or read.
+	TTL   int64   `json:"ttl"`
+	Price float64 `json:"price"`
+}
+
+// LongContextPrice is the prices of the whole of a call whose prompt is over Over tokens.
+type LongContextPrice struct {
+	Over int `json:"over"`
 	Prices
+}
+
+// PriceMultiplier multiplies a call's cost when its answer's Field says Value, for an answer
+// served from From (Unix milliseconds; 0 for always). Of the multipliers for the same Field and
+// Value, the one with the latest From not after the answer applies. An answer whose Field says
+// a value none of the model's multipliers names has no cost; one that does not say it is
+// multiplied by 1.
+type PriceMultiplier struct {
+	Field string  `json:"field"`
+	Value string  `json:"value"`
+	Times float64 `json:"times"`
+	From  int64   `json:"from,omitempty"`
 }
 
 // Provider is the read-only metadata returned by GET /v1/providers.

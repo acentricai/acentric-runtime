@@ -64,25 +64,29 @@ func TestRulesWithoutDropBlock(t *testing.T) {
 	}
 }
 
-// The catalog's write prices are the declared retentions' multiples of the input price, at
-// every size of call.
-func TestCachePricesAreTheRetentions(t *testing.T) {
-	short, _ := Cache.Retention("5m")
-	long, _ := Cache.Retention("1h")
-	if Cache.DefaultRetention() != short || short.TTL != 5*time.Minute || long.TTL != time.Hour || !Cache.Marked {
-		t.Fatalf("Anthropic's cache: %+v", Cache)
-	}
+// Each model keeps a cache for 5m or 1h, the first unless a call asks, and a write costs
+// 1.25 or 2 times the input price, at every size of call.
+func TestEachModelKeepsItsCache(t *testing.T) {
+	want := []struct {
+		name string
+		ttl  time.Duration
+		of   float64
+	}{{"5m", 5 * time.Minute, 1.25}, {"1h", time.Hour, 2}}
 	for _, m := range CatalogModels() {
 		prices := []protocol.Prices{m.Price.Prices}
-		for _, tier := range m.Price.Above {
+		for _, tier := range m.Price.LongContext {
 			prices = append(prices, tier.Prices)
 		}
 		for _, p := range prices {
-			if p.CacheWrite == nil || p.CacheWrite1h == nil || !near(*p.CacheWrite, p.Input*short.Write) || !near(*p.CacheWrite1h, p.Input*long.Write) {
-				t.Errorf("%s: input %v, writes %v and %v", m.ID, p.Input, p.CacheWrite, p.CacheWrite1h)
+			if len(p.CacheWrites) != len(want) {
+				t.Fatalf("%s: writes %+v", m.ID, p.CacheWrites)
+			}
+			for i, w := range want {
+				got := p.CacheWrites[i]
+				if got.Retention != w.name || got.TTL != w.ttl.Milliseconds() || math.Abs(got.Price-p.Input*w.of) > 1e-9 {
+					t.Errorf("%s: input %v, write %+v", m.ID, p.Input, got)
+				}
 			}
 		}
 	}
 }
-
-func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }

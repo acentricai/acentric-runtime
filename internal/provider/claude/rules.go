@@ -16,7 +16,7 @@ func ProviderRules() provider.Rules {
 		NeedsSQLite:            true,
 		SignedOutOnAuthFailure: true,
 		// Anthropic's, though Claude Code marks what it caches, and for how long, itself.
-		Cache:  provider.CacheRules{Marked: true, Retentions: anthropic.Cache.Retentions},
+		Cache:  provider.CacheRules{Marked: true},
 		Models: anthropic.ModelRules(false, false),
 		Other:  anthropic.OtherModel(false, false),
 	}

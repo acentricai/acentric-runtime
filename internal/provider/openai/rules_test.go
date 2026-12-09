@@ -43,21 +43,28 @@ func TestRulesAreWhatCallsShowed(t *testing.T) {
 	}
 }
 
-// The catalog's write price is the default retention's multiple of the input price, at every
-// size of call.
-func TestCachePricesAreTheRetentions(t *testing.T) {
-	short, long := Cache.DefaultRetention(), Cache.Retentions[1]
-	if short.Name != "30m" || short.TTL != 30*time.Minute || short.Write != 1.25 || long.Name != "12h" || long.TTL != 12*time.Hour || long.Write != 2.5 {
-		t.Fatalf("OpenAI's cache: %+v", Cache)
-	}
+// Each model keeps a cache for 30m or 12h, the first unless a call asks, and a write costs
+// 1.25 or 2.5 times the input price, at every size of call.
+func TestEachModelKeepsItsCache(t *testing.T) {
+	want := []struct {
+		name string
+		ttl  time.Duration
+		of   float64
+	}{{"30m", 30 * time.Minute, 1.25}, {"12h", 12 * time.Hour, 2.5}}
 	for _, m := range CatalogModels() {
 		prices := []protocol.Prices{m.Price.Prices}
-		for _, tier := range m.Price.Above {
+		for _, tier := range m.Price.LongContext {
 			prices = append(prices, tier.Prices)
 		}
 		for _, p := range prices {
-			if p.CacheWrite == nil || math.Abs(*p.CacheWrite-p.Input*short.Write) > 1e-9 {
-				t.Errorf("%s: input %v, write %v", m.ID, p.Input, p.CacheWrite)
+			if len(p.CacheWrites) != len(want) {
+				t.Fatalf("%s: writes %+v", m.ID, p.CacheWrites)
+			}
+			for i, w := range want {
+				got := p.CacheWrites[i]
+				if got.Retention != w.name || got.TTL != w.ttl.Milliseconds() || math.Abs(got.Price-p.Input*w.of) > 1e-9 {
+					t.Errorf("%s: input %v, write %+v", m.ID, p.Input, got)
+				}
 			}
 		}
 	}

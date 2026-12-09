@@ -542,27 +542,16 @@ func computePromptFingerprint(systemPrompt string, tools []ToolSpec, webSearch b
 	return hex.EncodeToString(sum[:16])
 }
 
-// modelTakes says whether a provider's model takes a kind of input ("image" or "file"): the
-// provider has to, and the model too, as the catalog says. A model the catalog does not list, or
-// lists with nothing it takes, is taken to take what its provider does.
+// modelTakes says whether a provider's model takes a kind of input ("text", "image" or "file"),
+// as its catalog says. A model the catalog does not list takes text only.
 func modelTakes(prov ModelProvider, model, kind string) bool {
-	spec := prov.Spec()
-	switch kind {
-	case "image":
-		if !spec.Capabilities.Images {
-			return false
-		}
-	case "file":
-		if !spec.Capabilities.Files {
-			return false
-		}
-	default:
-		return kind == "text"
+	if kind == "text" {
+		return true
 	}
-	for _, m := range spec.Models {
-		if m.ID == model && len(m.Input) > 0 {
+	for _, m := range prov.Spec().Models {
+		if m.ID == model {
 			return slices.Contains(m.Input, kind)
 		}
 	}
-	return true
+	return false
 }
