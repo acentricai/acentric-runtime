@@ -119,11 +119,12 @@ var (
 	endpointRe   = regexp.MustCompile("^`?(GET|POST|PUT|PATCH|DELETE)\\s+(\\S+?)`?$")
 	columnsRe    = regexp.MustCompile(`\s{2,}`)
 	linkRe       = regexp.MustCompile(`^\s*-\s+(?:\[([^\]]+)\]\(([a-z0-9-]+)\.md\)|(.+))\s*$`)
-	readmeAreaRe = regexp.MustCompile(`\]\(\./([a-z0-9-]+)\.md\)`)
+	readmeAreaRe = regexp.MustCompile(`\]\(\./([a-z0-9-]+)(?:\.md|/README\.md|/)\)`)
 	blockKinds   = map[string]bool{"path": true, "query": true, "body": true, "request": true, "response": true, "errors": true, "shape": true}
 )
 
-// AreaNames lists every area specs/README.md names, in its order, by slug.
+// AreaNames lists every area specs/README.md names, in its order, by slug: a link to
+// `./<area>.md`, `./<area>/` or `./<area>/README.md`.
 func AreaNames(root string) []string {
 	raw, _ := os.ReadFile(filepath.Join(root, "specs", "README.md"))
 	var out []string
