@@ -243,7 +243,7 @@ func (s *Server) handleCancelUpdate(w http.ResponseWriter, r *http.Request, p pr
 }
 
 // handleInstallScript hands out the script that installs the machine program from this engine,
-// with the engine's address written in ([MACH-020]).
+// with the engine's address written in (machines/daemon.md).
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	if s.deps.InstallScript == nil {
 		writeError(w, http.StatusNotFound, protocol.ErrNotFound, "this engine hands out no install script", nil)

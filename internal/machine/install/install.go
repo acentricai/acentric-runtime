@@ -1,5 +1,5 @@
 // Package install is the script an engine hands out at /install.sh, which installs the machine
-// program from that engine, enrols the machine and connects it ([MACH-020]).
+// program from that engine, enrols the machine and connects it (machines/daemon.md).
 package install
 
 import (

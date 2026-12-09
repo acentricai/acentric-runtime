@@ -1,6 +1,6 @@
 package core
 
-// The lifecycle of sandboxes at their providers ([MACH-010], [MACH-011]): templates built in
+// The lifecycle of sandboxes at their providers (machines/engine.md): templates built in
 // the background, sandboxes woken before a command, kept awake while commands run, and put to
 // sleep once idle, and what a build or a create left at a provider found by its label.
 //
@@ -402,7 +402,7 @@ func (s *MachineService) due(idleSeconds int, k *keptSandbox, running bool, now 
 
 // SweepIdleSandboxes puts off the idle times that are due, of sandboxes commands run on or
 // ran on, and puts the sandboxes whose idle time has run out to sleep, where that is the
-// engine's to do ([MACH-011]). The server runs it every few seconds.
+// engine's to do (machines/engine.md). The server runs it every few seconds.
 func (s *MachineService) SweepIdleSandboxes(ctx context.Context) error {
 	machines, err := s.store.ListMachines(ctx, "", string(protocol.MachineSandbox), "")
 	if err != nil {
@@ -818,7 +818,7 @@ func (s *MachineService) removeTemplate(ctx context.Context, prov SandboxProvide
 }
 
 // ListAccountSandboxes is an account's sandboxes, each with how it stands at its provider now
-// ([MACH-011]): `starting` for one the provider has not answered the create of, `gone` for one
+// (machines/engine.md): `starting` for one the provider has not answered the create of, `gone` for one
 // it no longer has, and `unknown` for each when the provider could not be asked.
 func (s *MachineService) ListAccountSandboxes(ctx context.Context, p protocol.Principal, accountIDOrName string) (protocol.MachineListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {

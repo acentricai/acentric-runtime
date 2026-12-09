@@ -1,4 +1,4 @@
-package conformance_test
+package machines_test
 
 import (
 	"bytes"
@@ -34,18 +34,11 @@ var minimalValidPNG = []byte{
 }
 
 func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
-	harness.Spec(t, "MACH-001")
-	harness.Spec(t, "MACH-002")
-	harness.Spec(t, "MACH-003")
-	harness.Spec(t, "MACH-004")
-	harness.Spec(t, "MACH-005")
-	harness.Spec(t, "MACH-006")
-	harness.Spec(t, "MACH-012")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 
-	// [MACH-012] Authorization: create scoped engine keys (manage-only vs run-only vs neither).
+	// Authorization: create scoped engine keys (manage-only vs run-only vs neither).
 	var manageKeyRes, runKeyRes, emptyKeyRes protocol.CreateKeyResponse
 	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/keys", protocol.CreateKeyRequest{
 		Name: "manage-only", Scope: protocol.KeyScope{Kind: protocol.ScopeEngine}, Permissions: []protocol.Permission{protocol.PermMachinesManage},
@@ -80,7 +73,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("expected 403 for actors-only list machines, got %d", resp.StatusCode)
 	}
 
-	// [MACH-001] Create connected machine via manage-only key.
+	// Create connected machine via manage-only key.
 	var created protocol.MachineTokenResponse
 	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{Name: "dev-box", Agents: protocol.AllAgents()}, manageKeyRes.Token, &created)
 	if resp.StatusCode != http.StatusCreated {
@@ -119,7 +112,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("expected 403 for manage-only command, got %d", resp.StatusCode)
 	}
 
-	// [MACH-003][MACH-006] Boot real Go acentric-machine daemon: enrolls with Ed25519 key, persists identity, connects WS!
+	// Boot real Go acentric-machine daemon: enrolls with Ed25519 key, persists identity, connects WS!
 	ld := rt.StartLoopbackDaemon(t, created.Machine.ID, reissued.Token)
 
 	// Reusing the consumed one-time token MUST fail (401 unauthorized).
@@ -131,7 +124,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("expected 401 reusing consumed enrol token, got %d", resp.StatusCode)
 	}
 
-	// [MACH-006] Verify OS flock prevents a second daemon on the same StateDir & identity.json exists.
+	// Verify OS flock prevents a second daemon on the same StateDir & identity.json exists.
 	if _, err := os.Stat(filepath.Join(ld.StateDir, "identity.json")); err != nil {
 		t.Fatalf("expected persisted identity.json: %v", err)
 	}
@@ -139,7 +132,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("expected flock error when starting duplicate daemon on same StateDir")
 	}
 
-	// [MACH-002][MACH-003] Verify machine is now enrolled, online, and reports OS/Arch/Home/Hostname/Version/Current.
+	// Verify machine is now enrolled, online, and reports OS/Arch/Home/Hostname/Version/Current.
 	var got protocol.Machine
 	resp = rt.DoJSON(t, anon, http.MethodGet, "/v1/machines/dev-box", nil, runKeyRes.Token, &got)
 	if resp.StatusCode != http.StatusOK {
@@ -163,7 +156,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("expected 1 filtered machine, got %d %+v", resp.StatusCode, list)
 	}
 
-	// [MACH-004] Direct command execution, log file on disk, list, get, and stop.
+	// Direct command execution, log file on disk, list, get, and stop.
 	workDir := t.TempDir()
 	var cmdRes protocol.MachineCommand
 	resp = rt.DoJSON(t, anon, http.MethodPost, "/v1/machines/"+newName+"/commands", protocol.RunMachineCommandRequest{
@@ -220,7 +213,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 	}
 	stopDone.Wait()
 
-	// [MACH-005] Direct chunked file write & read (with offset + x-file-size header).
+	// Direct chunked file write & read (with offset + x-file-size header).
 	targetFile := filepath.Join(workDir, "nested", "hello.bin")
 	var wr protocol.MachineFileWriteResponse
 	resp = rt.PutRaw(t, anon, "/v1/machines/"+newName+"/files?path="+url.QueryEscape(targetFile)+"&from=0", []byte("hello "), runKeyRes.Token, &wr)
@@ -236,7 +229,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("GET file chunk: status=%d size=%q body=%q", resp.StatusCode, resp.Header.Get("x-file-size"), string(gotBytes))
 	}
 
-	// [MACH-003] Disconnect daemon -> machine transitions to online: false.
+	// Disconnect daemon -> machine transitions to online: false.
 	ld.Stop()
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -256,7 +249,7 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 		t.Fatalf("expected 409 stopping connected machine, got %d", resp.StatusCode)
 	}
 
-	// [MACH-002] Delete machine.
+	// Delete machine.
 	resp = rt.DoJSON(t, anon, http.MethodDelete, "/v1/machines/"+created.Machine.ID, nil, manageKeyRes.Token, nil)
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 delete machine, got %d", resp.StatusCode)
@@ -264,9 +257,6 @@ func TestConnectedMachinesLifecycleCommandsAndFiles(t *testing.T) {
 }
 
 func TestMachineActorBashShowToolsCLIAndIsolateFileBridge(t *testing.T) {
-	harness.Spec(t, "MACH-005")
-	harness.Spec(t, "MACH-007")
-	harness.Spec(t, "MACH-008")
 	harness.Spec(t, "HAR-015")
 	harness.Spec(t, "HAR-017")
 
@@ -525,7 +515,7 @@ func TestMachineActorBashShowToolsCLIAndIsolateFileBridge(t *testing.T) {
 		t.Fatalf("expected sealed MCP Authorization header, got %q", gotMCPAuth)
 	}
 
-	// [HAR-015][MACH-007] Verify tasks b1 and b2 exist and `show chart.png` persisted a downloadable actor blob!
+	// [HAR-015]Verify tasks b1 and b2 exist and `show chart.png` persisted a downloadable actor blob!
 	var taskDetail protocol.TaskDetail
 	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/actors/"+actorID+"/tasks/b1", nil, "", &taskDetail)
 	if resp.StatusCode != http.StatusOK || taskDetail.Kind != protocol.TaskBash || taskDetail.Status != protocol.TaskDone {
@@ -673,15 +663,12 @@ func TestScheduledBashChecksQuietWakeAndFailureCeiling(t *testing.T) {
 }
 
 func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
-	harness.Spec(t, "MACH-009")
-	harness.Spec(t, "MACH-010")
-	harness.Spec(t, "MACH-011")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 	rt.EnableAutoSandboxDaemons(t)
 
-	// [MACH-009] Sandbox provider catalog.
+	// Sandbox provider catalog.
 	var provList protocol.SandboxProviderListResponse
 	resp := rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-providers", nil, "", &provList)
 	if resp.StatusCode != http.StatusOK || len(provList.Items) < 2 {
@@ -712,7 +699,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		t.Fatalf("unexpected sandbox account: %d %+v", resp.StatusCode, sbAcc)
 	}
 
-	// [MACH-010] The base template is built in the background, and a custom script template is
+	// The base template is built in the background, and a custom script template is
 	// answered while it builds (202 Accepted).
 	if base := rt.WaitSandboxTemplate(t, "acme-cloud", "base"); base.Status != "ready" || !base.Base {
 		t.Fatalf("expected the base template to be built, got %+v", base)
@@ -742,13 +729,13 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		t.Fatalf("expected the custom template to be built, got %+v", built)
 	}
 
-	// [MACH-009] Account cannot be deleted while custom template exists (409 conflict).
+	// Account cannot be deleted while custom template exists (409 conflict).
 	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/acme-cloud", nil, "", &errEnv)
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 deleting account with custom template, got %d", resp.StatusCode)
 	}
 
-	// [MACH-011] Provision a sandbox using the custom template and wait for its daemon to come online.
+	// Provision a sandbox using the custom template and wait for its daemon to come online.
 	var sbMachine protocol.Machine
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
 		Agents:             protocol.AllAgents(),
@@ -775,7 +762,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		t.Fatalf("expected stopped offline sandbox, got %d %+v", resp.StatusCode, sbMachine)
 	}
 
-	// [MACH-011] Coalesced transparent auto-wake: 3 concurrent commands against the stopped sandbox
+	// Coalesced transparent auto-wake: 3 concurrent commands against the stopped sandbox
 	// MUST coalesce into a SINGLE provider Start() call and ALL 3 must succeed!
 	startsBefore, _, _ := rt.FakeSandboxStats()
 	var wg sync.WaitGroup
@@ -803,7 +790,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		t.Fatalf("expected exactly 1 coalesced provider Start call for 3 concurrent commands, got %d", startsAfter-startsBefore)
 	}
 
-	// [MACH-011] Idle sleep sweep for `idle: "engine"` sandbox after advancing clock past idleTimeoutSeconds (600s).
+	// Idle sleep sweep for `idle: "engine"` sandbox after advancing clock past idleTimeoutSeconds (600s).
 	rt.Advance(601 * time.Second)
 	rt.SweepIdleSandboxes(t)
 
@@ -813,7 +800,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 	}
 
 	// Explicit start wakes sandbox back up!
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/sb-alpha/start", protocol.StartSandboxRequest{Wait: 10}, "", &sbMachine)
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/sb-alpha/start", nil, "", &sbMachine)
 	if resp.StatusCode != http.StatusOK || !sbMachine.Online || sbMachine.Sandbox.State != protocol.SandboxRunning {
 		t.Fatalf("expected explicit start to wake sandbox, got %d %+v", resp.StatusCode, sbMachine)
 	}
@@ -847,7 +834,6 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 // what the daemon wrote of its machine, nor what the engine wrote once the provider answered, is
 // lost, and the sandbox stops and starts as any other.
 func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
-	harness.Spec(t, "MACH-011")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
@@ -881,7 +867,7 @@ func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || sb.Online || sb.Sandbox.State != protocol.SandboxStopped {
 		t.Fatalf("expected a stopped, offline sandbox, got %d %+v", resp.StatusCode, sb)
 	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/sb-early/start", protocol.StartSandboxRequest{Wait: 10}, "", &sb)
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/sb-early/start", nil, "", &sb)
 	if resp.StatusCode != http.StatusOK || sb.Sandbox.State != protocol.SandboxRunning {
 		t.Fatalf("expected the sandbox started again, got %d %+v", resp.StatusCode, sb)
 	}

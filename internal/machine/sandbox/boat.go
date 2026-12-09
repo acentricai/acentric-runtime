@@ -1,5 +1,5 @@
 // Package sandbox provides core.SandboxProvider implementations.
-// BoatProvider integrates with Boat (boat.dev) cloud sandboxes ([MACH-013]..[MACH-015]).
+// BoatProvider integrates with Boat (boat.dev) cloud sandboxes (machines/boat.md..machines/boat.md).
 package sandbox
 
 import (

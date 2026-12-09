@@ -1,7 +1,7 @@
 package daemon
 
 // The commands of a machine: started, watched and stopped here, and kept on disk so that
-// neither a restart of the daemon nor a lost connection loses one ([MACH-016]).
+// neither a restart of the daemon nor a lost connection loses one (machines/daemon.md).
 //
 // Each command has a folder, tasks/<actor>/<task>/:
 //

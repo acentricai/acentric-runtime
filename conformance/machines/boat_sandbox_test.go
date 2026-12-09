@@ -1,4 +1,4 @@
-package conformance_test
+package machines_test
 
 import (
 	"context"
@@ -448,8 +448,6 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestBoatSandboxProviderCatalogSizingAndStateMapping(t *testing.T) {
-	harness.Spec(t, "MACH-013")
-	harness.Spec(t, "MACH-014")
 
 	fb := newFakeBoatServer(t)
 	rt := harness.StartWithOptions(t, harness.RuntimeOptions{BoatURL: fb.URL()})
@@ -530,8 +528,6 @@ func TestBoatSandboxProviderCatalogSizingAndStateMapping(t *testing.T) {
 }
 
 func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
-	harness.Spec(t, "MACH-014")
-	harness.Spec(t, "MACH-015")
 
 	fb := newFakeBoatServer(t)
 	rt := harness.StartWithOptions(t, harness.RuntimeOptions{BoatURL: fb.URL()})
@@ -666,7 +662,7 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		rt.StartLoopbackDaemonInDir(t, ld.StateDir, nil)
 	}()
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/start", protocol.StartSandboxRequest{}, "", &m)
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/start", nil, "", &m)
 	<-restartedCh
 	if resp.StatusCode != http.StatusOK || m.Sandbox.State != protocol.SandboxRunning {
 		t.Fatalf("expected idempotent start on sandbox_resuming, got %d %+v", resp.StatusCode, m.Sandbox)

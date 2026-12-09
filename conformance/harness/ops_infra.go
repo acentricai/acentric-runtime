@@ -72,7 +72,7 @@ func ServerBinaryPath(t *testing.T) string {
 			return
 		}
 		out := filepath.Join(dir, "acentric-server")
-		cmd := exec.Command("go", "build", "-o", out, "../cmd/acentric-server")
+		cmd := exec.Command("go", "build", "-o", out, "github.com/acentricai/acentric-runtime/cmd/acentric-server")
 		if b, err := cmd.CombinedOutput(); err != nil {
 			serverBinErr = execError(string(b), err)
 			return

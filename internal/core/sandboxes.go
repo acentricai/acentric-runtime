@@ -1,6 +1,6 @@
 package core
 
-// Sandbox providers, their accounts, templates and sandboxes (MACH-009 to MACH-011).
+// Sandbox providers, their accounts, templates and sandboxes (specs/machines/api.md, engine.md).
 
 import (
 	"context"
@@ -72,7 +72,7 @@ func (s *MachineService) CreateSandboxAccount(ctx context.Context, p protocol.Pr
 		return protocol.SandboxAccount{}, err
 	}
 
-	// Its base, built in the background while it is new ([MACH-010]). One that cannot be built
+	// Its base, built in the background while it is new (machines/engine.md). One that cannot be built
 	// yet is built when a sandbox asks for it.
 	if s.hasLinuxBinary() {
 		if _, err := s.startTemplateBuild(ctx, prov, rec, baseTemplateName, true, ""); err != nil {
@@ -248,7 +248,7 @@ func (s *MachineService) CreateSandboxTemplate(ctx context.Context, p protocol.P
 	if !s.hasLinuxBinary() {
 		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
 	}
-	// Built after this call: it is answered with the template as it is building ([MACH-010]).
+	// Built after this call: it is answered with the template as it is building (machines/engine.md).
 	rec, err := s.startTemplateBuild(ctx, prov, *acc, name, false, req.Script)
 	if err != nil {
 		return protocol.SandboxTemplate{}, err
@@ -283,7 +283,7 @@ func (s *MachineService) DeleteSandboxTemplate(ctx context.Context, p protocol.P
 	if err != nil {
 		return err
 	}
-	// A build under way is stopped first ([MACH-010]).
+	// A build under way is stopped first (machines/engine.md).
 	if prov, ok := s.sandboxes.Get(acc.Provider); ok {
 		if err := s.removeTemplate(ctx, prov, *acc, tpl); err != nil {
 			return err
@@ -300,7 +300,7 @@ func (s *MachineService) DeleteSandboxTemplate(ctx context.Context, p protocol.P
 	return nil
 }
 
-// RebuildSandboxTemplate rebuilds an existing snapshot template with the server's current daemon ([SRV-024]).
+// RebuildSandboxTemplate rebuilds an existing snapshot template with the server's current daemon (machines/api.md).
 func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, tplIDOrName string) (protocol.SandboxTemplate, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
 		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
@@ -522,7 +522,8 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 	return s.toMachineDTO(rec), nil
 }
 
-func (s *MachineService) StartSandbox(ctx context.Context, p protocol.Principal, idOrName string, req protocol.StartSandboxRequest) (protocol.Machine, error) {
+// StartSandbox has a sandbox up, as a command would: started when it sleeps, and waited for.
+func (s *MachineService) StartSandbox(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
 		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
 	}

@@ -1689,7 +1689,7 @@ func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *Deploym
 }
 
 // resumeBashTask waits again, in the background, for a bash task whose command had not ended
-// when the engine stopped: the command went on on its machine ([MACH-016]).
+// when the engine stopped: the command went on on its machine (machines/daemon.md).
 func (h *Harness) resumeBashTask(ctx context.Context, t TaskRecord) error {
 	actor, err := h.store.GetActor(ctx, t.ActorID)
 	if err != nil {

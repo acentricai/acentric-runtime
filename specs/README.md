@@ -29,4 +29,4 @@ Specs are migrated one vertical slice at a time from design drafts into structur
 | [bundle-protocol.md](./bundle-protocol.md) | `BUND` | Engine ↔ `workerd` isolate contract | Active |
 | [actors.md](./actors.md) | `ACT` | Agents, deployments, actors, sealed sub-resources, inputs, SSE | Active |
 | [harness.md](./harness.md) | `HAR` | Turn loop, crash recovery, `code` / `bash` compute modes, `schedule`, subagents, compaction | Active |
-| [machines.md](./machines.md) | `MACH` | Machines, Go daemon (`show`, `$ACTOR_DIR`, `tools` CLI), sandboxes, templates | Active |
+| [machines/](./machines/README.md) | | Machines, the machine program, sandbox providers, accounts and templates; specified by types, routes and generated values instead of clauses | Active |

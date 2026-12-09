@@ -1,4 +1,4 @@
-package conformance_test
+package machines_test
 
 import (
 	"encoding/pem"
@@ -16,7 +16,6 @@ import (
 // A daemon reaches an engine whose certificate is of an authority the system does not trust
 // once SSL_CERT_FILE names that authority, on every system.
 func TestMachineTrustsTheAuthoritiesOfSSLCertFile(t *testing.T) {
-	harness.Spec(t, "MACH-022")
 	engine := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)

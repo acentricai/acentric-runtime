@@ -136,7 +136,7 @@ type CreateSandboxTemplateRequest struct {
 	Script string `json:"script"`
 }
 
-// MachineAgents are the agents whose actors may work on a machine ([MACH-021]): every agent
+// MachineAgents are the agents whose actors may work on a machine (machines/engine.md): every agent
 // (`"*"` in JSON), or these, by ID, which may be none.
 type MachineAgents struct {
 	All bool
@@ -274,7 +274,7 @@ type CreateSandboxRequest struct {
 	Wait *int `json:"wait,omitempty"`
 }
 
-// A sandbox's idle time, and how long its create waits, in seconds ([MACH-011]).
+// A sandbox's idle time, and how long its create waits, in seconds (machines/engine.md).
 const (
 	SandboxIdleDefault = 3600
 	SandboxIdleMin     = 60
@@ -282,11 +282,6 @@ const (
 	SandboxWaitDefault = 60
 	SandboxWaitMax     = 120
 )
-
-// StartSandboxRequest is the body of POST /v1/machines/{machine}/start.
-type StartSandboxRequest struct {
-	Wait int `json:"wait,omitempty"`
-}
 
 // ShownImage represents one image captured by the `show` CLI helper during a bash command.
 type ShownImage struct {
@@ -336,7 +331,7 @@ type RunMachineCommandRequest struct {
 	Wait *int `json:"wait,omitempty"`
 }
 
-// How long a call waits for a direct command, in seconds ([MACH-004]).
+// How long a call waits for a direct command, in seconds (machines/api.md).
 const (
 	CommandWaitDefault = 30
 	CommandWaitMax     = 300
@@ -391,7 +386,7 @@ type DaemonRunning struct {
 	Log     string `json:"log"`
 }
 
-// How a command ended, as its daemon says it ([MACH-016]).
+// How a command ended, as its daemon says it (machines/daemon.md).
 const (
 	// CommandExited is a command that ended by itself.
 	CommandExited = "exited"
@@ -408,7 +403,7 @@ const (
 // whose ending the engine has not acknowledged, and then each such `ended`. The engine asks for
 // a command with `exec`, which is answered `exec_started` once it runs, and acknowledges each
 // `ended` with `ack`: the daemon sends an ending again on every connection until it is
-// acknowledged ([MACH-016]).
+// acknowledged (machines/daemon.md).
 type DaemonFrame struct {
 	Type string `json:"t"`
 	ID   string `json:"id,omitempty"`

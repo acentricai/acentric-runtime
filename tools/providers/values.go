@@ -1,6 +1,7 @@
 // Command providers writes each provider's values, as its adapter describes it, into its page
-// of specs/providers/, between `<!-- values -->` and `<!-- /values -->`. The pages are never
-// behind the code: a test fails while one is.
+// of specs/providers/, and each sandbox provider's into its page of specs/machines/, between
+// `<!-- values -->` and `<!-- /values -->`. The pages are never behind the code: a test fails
+// while one is.
 //
 //	go run ./tools/providers
 package main
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
@@ -37,24 +39,46 @@ func Providers() []protocol.Provider {
 	}
 }
 
+// SandboxProviders are every sandbox provider, as its adapter describes it.
+func SandboxProviders() []protocol.SandboxProvider {
+	return []protocol.SandboxProvider{sandbox.BoatDescription()}
+}
+
+// A page is a page of the specs and the values it is to have.
+type pageValues struct {
+	path   string
+	values string
+}
+
+// Pages are every page that has values, with them.
+func Pages(root string) []pageValues {
+	var out []pageValues
+	for _, p := range Providers() {
+		out = append(out, pageValues{Page(root, p), Values(p)})
+	}
+	for _, p := range SandboxProviders() {
+		out = append(out, pageValues{SandboxPage(root, p), SandboxValues(p)})
+	}
+	return out
+}
+
 func main() {
 	root := flag.String("root", ".", "the repository's root")
 	flag.Parse()
-	for _, p := range Providers() {
-		path := Page(*root, p)
-		page, err := os.ReadFile(path)
+	for _, pv := range Pages(*root) {
+		page, err := os.ReadFile(pv.path)
 		if err != nil {
 			log.Fatal(err)
 		}
-		updated, err := WithValues(page, p)
+		updated, err := WithValues(page, pv.values)
 		if err != nil {
-			log.Fatalf("%s: %v", path, err)
+			log.Fatalf("%s: %v", pv.path, err)
 		}
 		if !bytes.Equal(page, updated) {
-			if err := os.WriteFile(path, updated, 0o644); err != nil {
+			if err := os.WriteFile(pv.path, updated, 0o644); err != nil {
 				log.Fatal(err)
 			}
-			fmt.Println("wrote", path)
+			fmt.Println("wrote", pv.path)
 		}
 	}
 }
@@ -66,12 +90,17 @@ func Page(root string, p protocol.Provider) string {
 
 var valuesRe = regexp.MustCompile(`(?s)<!-- values -->\n.*?<!-- /values -->`)
 
-// WithValues is a page with its values written as the provider's description has them.
-func WithValues(page []byte, p protocol.Provider) ([]byte, error) {
+// SandboxPage is the sandbox provider's page of the specs.
+func SandboxPage(root string, p protocol.SandboxProvider) string {
+	return filepath.Join(root, "specs", "machines", p.ID+".md")
+}
+
+// WithValues is a page with its values written in.
+func WithValues(page []byte, values string) ([]byte, error) {
 	if !valuesRe.Match(page) {
 		return nil, fmt.Errorf("no <!-- values --> … <!-- /values --> on the page")
 	}
-	block := "<!-- values -->\n" + Values(p) + "<!-- /values -->"
+	block := "<!-- values -->\n" + values + "<!-- /values -->"
 	return valuesRe.ReplaceAllLiteral(page, []byte(block)), nil
 }
 
@@ -271,4 +300,26 @@ func number(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
+}
+
+// SandboxValues is the Markdown of a sandbox provider's values: its own, and its sizes.
+func SandboxValues(p protocol.SandboxProvider) string {
+	var b strings.Builder
+	table(&b, []string{"Field", "Value"}, [][]string{
+		{"`id`", code(p.ID)},
+		{"`name`", p.Name},
+		{"`idle`", code(string(p.Idle))},
+		{"`defaultSize`", code(p.DefaultSize)},
+	})
+	b.WriteString("\n")
+	rows := make([][]string, 0, len(p.Sizes))
+	for _, size := range p.Sizes {
+		disk := "not said"
+		if size.DiskGB > 0 {
+			disk = strconv.Itoa(size.DiskGB) + " GB"
+		}
+		rows = append(rows, []string{code(size.ID), size.Name, strconv.Itoa(size.VCPU), strconv.Itoa(size.MemoryGB) + " GB", disk})
+	}
+	table(&b, []string{"Size", "Name", "vCPU", "Memory", "Disk"}, rows)
+	return b.String()
 }

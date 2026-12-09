@@ -1,4 +1,4 @@
-package conformance_test
+package machines_test
 
 import (
 	"bytes"
@@ -89,8 +89,6 @@ exec /bin/sh -c "$2"
 }
 
 func TestMachineCommandsOutliveTheDaemonAndItsConnection(t *testing.T) {
-	harness.Spec(t, "MACH-016")
-	harness.Spec(t, "MACH-017")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
@@ -105,7 +103,7 @@ func TestMachineCommandsOutliveTheDaemonAndItsConnection(t *testing.T) {
 	ld := start(token)
 	workDir := t.TempDir()
 
-	// [MACH-017] Commands run in what the user's shell sets up, with what keeps them from waiting
+	// Commands run in what the user's shell sets up, with what keeps them from waiting
 	// on a person, and nothing the shell's files print.
 	var envRes protocol.MachineCommand
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+machineID+"/commands", protocol.RunMachineCommandRequest{
@@ -129,7 +127,7 @@ func TestMachineCommandsOutliveTheDaemonAndItsConnection(t *testing.T) {
 		t.Fatalf("what the shell's files print reached a command: %q", envRes.Tail)
 	}
 
-	// [MACH-016] Output is on disk as it is made, and the command goes on with no daemon.
+	// Output is on disk as it is made, and the command goes on with no daemon.
 	first := runningCommand(t, rt, machineID, `echo first; while [ ! -f mark1 ]; do sleep 0.05; done; echo second; exit 3`, workDir)
 	taskDir := filepath.Join(stateDir, "tasks", protocol.DaemonOwnActor, first.ID)
 	if first.Log != filepath.Join(taskDir, "output.log") {
@@ -222,7 +220,6 @@ func TestMachineCommandsOutliveTheDaemonAndItsConnection(t *testing.T) {
 }
 
 func TestBashTaskOutlivesAnEngineRestart(t *testing.T) {
-	harness.Spec(t, "MACH-016")
 
 	dataDir := t.TempDir()
 	opts := harness.RuntimeOptions{DBPath: filepath.Join(dataDir, "acentric.db"), BlobDir: filepath.Join(dataDir, "blobs")}
@@ -327,9 +324,6 @@ func fakeServiceManagers(t *testing.T, log string) string {
 }
 
 func TestMachineInstallServiceAndUpgrade(t *testing.T) {
-	harness.Spec(t, "MACH-018")
-	harness.Spec(t, "MACH-019")
-	harness.Spec(t, "MACH-020")
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("install.sh needs curl")
 	}
@@ -344,7 +338,7 @@ func TestMachineInstallServiceAndUpgrade(t *testing.T) {
 	}
 	rt.BundleMachineBinary(goos, goarch, oldBytes)
 
-	// [MACH-020] The engine serves the script with its own address in it.
+	// The engine serves the script with its own address in it.
 	resp, script := rt.GetRaw(t, rt.NewClient(t), "/install.sh", "")
 	if resp.StatusCode != http.StatusOK || !bytes.Contains(script, []byte("SERVER='"+rt.BaseURL+"'")) || bytes.Contains(script, []byte("__SERVER__")) {
 		t.Fatalf("install.sh: %d\n%s", resp.StatusCode, script)
@@ -398,7 +392,7 @@ func TestMachineInstallServiceAndUpgrade(t *testing.T) {
 		t.Fatalf("expected the machine enrolled, got %+v", m)
 	}
 
-	// [MACH-018] The service runs the program, connected with its folder.
+	// The service runs the program, connected with its folder.
 	var serviceFile string
 	var wantCalls []string
 	if runtime.GOOS == "darwin" {
@@ -452,7 +446,7 @@ func TestMachineInstallServiceAndUpgrade(t *testing.T) {
 		t.Fatalf("expected the old version, not current, got %+v", m)
 	}
 
-	// [MACH-019] An upgrade puts the engine's build in place of the program, and the same process
+	// An upgrade puts the engine's build in place of the program, and the same process
 	// becomes it.
 	newBytes, err := os.ReadFile(harness.MachineBinaryPath(t))
 	if err != nil {
@@ -511,14 +505,13 @@ func TestMachineInstallServiceAndUpgrade(t *testing.T) {
 }
 
 func TestAMachineIsOnlineOnceItsDaemonIsReady(t *testing.T) {
-	harness.Spec(t, "MACH-003")
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 	machineID, token := enrolledMachine(t, rt, "ready-box")
 	stateDir := t.TempDir()
 
-	// [MACH-003] Each time the daemon says it is connected, a command asked for at once is run:
+	// Each time the daemon says it is connected, a command asked for at once is run:
 	// the server had the machine online before it told the daemon it was ready.
 	for round := 0; round < 5; round++ {
 		ld := rt.StartLoopbackDaemonAs(t, harness.DaemonSetup{StateDir: stateDir, Home: t.TempDir(), MachineID: machineID, Token: token})

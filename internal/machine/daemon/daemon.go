@@ -102,7 +102,7 @@ type Options struct {
 	// Home is what `~` is for a command: the user's home without it.
 	Home string
 	// Shell is the shell whose environment commands run in, asked once when the daemon starts
-	// ([MACH-017]). Empty leaves commands the daemon's own environment.
+	// (machines/daemon.md). Empty leaves commands the daemon's own environment.
 	Shell string
 	// StopGrace is how long a command asked to end has before it is killed (5 s).
 	StopGrace time.Duration
@@ -113,7 +113,7 @@ type Options struct {
 	// Program is the daemon's program, which an upgrade replaces: its own without it.
 	Program string
 	// OnReplaced is called once the program was replaced by an upgrade and the engine told:
-	// the daemon is to become the new program ([MACH-019]).
+	// the daemon is to become the new program (machines/daemon.md).
 	OnReplaced func()
 }
 
@@ -148,7 +148,7 @@ type Daemon struct {
 
 // Start enrolls (if needed), acquires OS flock, finds the commands on its folder, launches
 // local IPC, and connects outbound WS. Commands it finds keep running, and those it starts
-// outlive it ([MACH-016]).
+// outlive it (machines/daemon.md).
 func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	if opts.StateDir == "" {
 		opts.StateDir = DefaultStateDir()
@@ -676,7 +676,7 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 	}
 
 	// What the machine has is said first: the commands that run, and each ending the engine
-	// has not acknowledged, which it is sent again ([MACH-016]).
+	// has not acknowledged, which it is sent again (machines/daemon.md).
 	d.announceMu.Lock()
 	hello := protocol.DaemonFrame{Type: "hello", Running: d.commands.runningRefs()}
 	unacked := d.commands.unackedEndings()
@@ -781,7 +781,7 @@ func (d *Daemon) watchConnection(ctx context.Context, ws *websocket.Conn, heard 
 }
 
 // handleUpgrade takes the engine's build in place of this one, answers, and has the daemon
-// become it ([MACH-019]).
+// become it (machines/daemon.md).
 func (d *Daemon) handleUpgrade(ctx context.Context, f protocol.DaemonFrame) {
 	answer := func(frame protocol.DaemonFrame) {
 		frame.Type, frame.ID = "upgrade_result", f.ID
@@ -852,7 +852,7 @@ func (d *Daemon) sendWS(ctx context.Context, frame protocol.DaemonFrame) error {
 }
 
 // handleExec starts a command, and answers once it runs, with where its output goes. Its
-// ending is sent when it ends ([MACH-016]).
+// ending is sent when it ends (machines/daemon.md).
 func (d *Daemon) handleExec(ctx context.Context, f protocol.DaemonFrame) {
 	logPath, err := d.commands.run(f)
 	if err != nil {

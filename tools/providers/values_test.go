@@ -14,21 +14,20 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/provider/openai"
 )
 
-// Each provider's page has the values its adapter describes: `go run ./tools/providers` writes
-// them.
+// Each provider's page, and each sandbox provider's, has the values its adapter describes:
+// `go run ./tools/providers` writes them.
 func TestPagesHaveTheValues(t *testing.T) {
-	for _, p := range Providers() {
-		path := Page("../..", p)
-		page, err := os.ReadFile(path)
+	for _, pv := range Pages("../..") {
+		page, err := os.ReadFile(pv.path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, err := WithValues(page, p)
+		want, err := WithValues(page, pv.values)
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s: %v", pv.path, err)
 		}
 		if string(want) != string(page) {
-			t.Errorf("%s is behind its adapter: go run ./tools/providers", path)
+			t.Errorf("%s is behind its adapter: go run ./tools/providers", pv.path)
 		}
 	}
 }

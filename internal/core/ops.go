@@ -394,7 +394,7 @@ func addActorStatus(c *protocol.ActorCounts, st protocol.ActorStatus) {
 	}
 }
 
-// --- Self-Updates ([SRV-021], [SRV-022]) ---
+// --- Self-Updates ([SRV-021]; downloads: machines/api.md) ---
 
 func (s *OpsService) GetUpdates(ctx context.Context, p protocol.Principal, refresh bool) (protocol.UpdatesResponse, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {

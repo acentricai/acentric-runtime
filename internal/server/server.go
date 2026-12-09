@@ -41,7 +41,7 @@ type Deps struct {
 	// request says it came to.
 	PublicURL string
 	// InstallScript is the script that installs the machine program from the engine at server,
-	// or false when server is not an address it can carry ([MACH-020]). Without it, the engine
+	// or false when server is not an address it can carry (machines/daemon.md). Without it, the engine
 	// serves none.
 	InstallScript func(server string) (string, bool)
 }

@@ -26,7 +26,7 @@ var (
 	ErrMachineOffline       = errors.New("machine offline")
 	ErrMachineRefused       = errors.New("machine refused")
 	// ErrCommandLost is a command its machine no longer has, nor an ending of: the machine
-	// restarted, the command was killed from outside, or the machine was removed ([MACH-016]).
+	// restarted, the command was killed from outside, or the machine was removed (machines/daemon.md).
 	ErrCommandLost          = errors.New("command lost")
 	ErrSandboxProviderError = errors.New("sandbox provider failed")
 	ErrTooLarge             = errors.New("payload too large")

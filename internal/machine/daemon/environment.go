@@ -1,6 +1,6 @@
 package daemon
 
-// The environment commands run in ([MACH-017]). A daemon that was started from a terminal has its
+// The environment commands run in (machines/daemon.md). A daemon that was started from a terminal has its
 // user's whole setup, and one that was started as a service, at boot or in a sandbox has next to
 // nothing: no `node`, no Homebrew, whatever the user's shell files set up.
 //
