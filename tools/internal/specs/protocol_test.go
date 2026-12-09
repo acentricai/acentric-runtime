@@ -27,3 +27,20 @@ func TestLowerFirst(t *testing.T) {
 		}
 	}
 }
+
+// An area is found from the specs' README, whether it links the area's file or its folder.
+func TestAreaNamesFindTheProviders(t *testing.T) {
+	names := AreaNames("../../..")
+	for _, want := range []string{"providers", "server"} {
+		found := false
+		for _, n := range names {
+			found = found || n == want
+		}
+		if !found {
+			t.Errorf("%s is not among the areas %v", want, names)
+		}
+	}
+	if a, ok := ReadArea("../../..", "providers"); !ok || len(a.Pages) == 0 {
+		t.Fatalf("the providers area has no pages: %+v", a)
+	}
+}
