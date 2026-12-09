@@ -315,7 +315,7 @@ type SandboxTemplateRecord struct {
 	Name               string
 	Base               bool
 	ProviderTemplateID *string
-	Source             protocol.SandboxTemplateSource
+	Script             string
 	Status             string
 	Output             string
 	Error              *string

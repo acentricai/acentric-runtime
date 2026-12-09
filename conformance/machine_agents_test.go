@@ -231,6 +231,7 @@ func TestSandboxCreateDefaultsAndAccountSandboxes(t *testing.T) {
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 	rt.EnableAutoSandboxDaemons(t)
+	rt.HandOutLinuxProgram()
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
 		Provider: "fake-cloud", Name: "cloud", APIKey: "sb-valid-key",
 	}, "", nil)

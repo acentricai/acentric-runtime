@@ -436,6 +436,7 @@ func TestServerUpdatesMachineUpgradesAndTemplateRebuild(t *testing.T) {
 	}
 
 	// [SRV-024] Sandbox template rebuild -> 202 Accepted with new providerTemplateId!
+	rt.HandOutLinuxProgram()
 	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
 		Provider: "fake-cloud", Name: "sb-rebuild-acct", APIKey: "sb-valid-key",
 	}, "", nil)

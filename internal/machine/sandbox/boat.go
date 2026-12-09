@@ -25,22 +25,6 @@ const (
 	BoatProvisionPath = "/home/user/.acentric-provision.json"
 )
 
-// BoatSize describes one of Boat's four fixed (vCPU, memoryGB) presets.
-type BoatSize struct {
-	Type     string
-	Label    string
-	VCPU     int
-	MemoryGB int
-}
-
-// BoatSizes lists the only (vCPU, memoryGB) pairs Boat supports.
-var BoatSizes = []BoatSize{
-	{Type: "small", Label: "Small", VCPU: 2, MemoryGB: 4},
-	{Type: "default", Label: "Default", VCPU: 4, MemoryGB: 8},
-	{Type: "large", Label: "Large", VCPU: 8, MemoryGB: 16},
-	{Type: "xlarge", Label: "XLarge", VCPU: 16, MemoryGB: 32},
-}
-
 // BoatOptions configures the Boat cloud sandbox provider.
 type BoatOptions struct {
 	BaseURL       string
@@ -51,7 +35,7 @@ type BoatOptions struct {
 	ScriptTimeout time.Duration
 }
 
-// BoatProvider implements core.SandboxProvider, core.SizeValidator, and core.RichTemplateBuilder for Boat (boat.dev).
+// BoatProvider is Boat's adapter (boat.dev).
 type BoatProvider struct {
 	baseURL       string
 	httpClient    *http.Client
@@ -62,12 +46,7 @@ type BoatProvider struct {
 	scriptTimeout time.Duration
 }
 
-var (
-	_ core.SandboxProvider     = (*BoatProvider)(nil)
-	_ core.SizeValidator       = (*BoatProvider)(nil)
-	_ core.RichTemplateBuilder = (*BoatProvider)(nil)
-	_ core.SandboxLister       = (*BoatProvider)(nil)
-)
+var _ core.SandboxProvider = (*BoatProvider)(nil)
 
 // NewBoatProvider constructs a Boat cloud sandbox provider.
 func NewBoatProvider(opts BoatOptions) *BoatProvider {
@@ -113,56 +92,6 @@ func NewBoatProvider(opts BoatOptions) *BoatProvider {
 		saveTimeout:   saveT,
 		scriptTimeout: scriptT,
 	}
-}
-
-func (b *BoatProvider) Spec() protocol.SandboxProvider {
-	presets := make([]protocol.SandboxSizePreset, 0, len(BoatSizes))
-	for _, s := range BoatSizes {
-		presets = append(presets, protocol.SandboxSizePreset{
-			ID:       s.Type,
-			Label:    s.Label,
-			VCPU:     s.VCPU,
-			MemoryGB: s.MemoryGB,
-		})
-	}
-	return protocol.SandboxProvider{
-		ID:          "boat",
-		Name:        "Boat",
-		Auth:        "api_key",
-		Idle:        "provider",
-		Persistence: "persistent",
-		Templates:   "snapshot",
-		Sizing: protocol.SandboxSizing{
-			Mode:    "presets",
-			Presets: presets,
-		},
-	}
-}
-
-// ValidateSize verifies that size matches one of Boat's four presets (or is empty, defaulting to "default").
-func (b *BoatProvider) ValidateSize(size protocol.SandboxSizeSpec) error {
-	_, err := resolveBoatSizeType(size)
-	return err
-}
-
-func resolveBoatSizeType(size protocol.SandboxSizeSpec) (string, error) {
-	if size.Preset != "" {
-		for _, s := range BoatSizes {
-			if s.Type == size.Preset {
-				return s.Type, nil
-			}
-		}
-		return "", fmt.Errorf("Boat has no %q size preset (valid: small, default, large, xlarge)", size.Preset)
-	}
-	if size.VCPU == 0 && size.MemoryGB == 0 {
-		return "default", nil
-	}
-	for _, s := range BoatSizes {
-		if s.VCPU == size.VCPU && s.MemoryGB == size.MemoryGB {
-			return s.Type, nil
-		}
-	}
-	return "", fmt.Errorf("Boat has no %d vCPU / %d GB size. Its sizes: 2 vCPU / 4 GB, 4 vCPU / 8 GB, 8 vCPU / 16 GB, 16 vCPU / 32 GB", size.VCPU, size.MemoryGB)
 }
 
 // MapBoatState converts Boat API sandbox states into canonical protocol.SandboxState values.
@@ -344,10 +273,6 @@ func (b *BoatProvider) Create(ctx context.Context, params core.SandboxCreatePara
 	if strings.TrimSpace(params.TemplateID) == "" {
 		return "", errors.New("A sandbox at Boat is made from a template of its account")
 	}
-	sizeType, err := resolveBoatSizeType(params.Size)
-	if err != nil {
-		return "", err
-	}
 	provJSON, err := json.Marshal(params.Provision)
 	if err != nil {
 		return "", err
@@ -364,7 +289,7 @@ func (b *BoatProvider) Create(ctx context.Context, params core.SandboxCreatePara
 	}
 	err = b.call(ctx, params.APIKey, params.Config, http.MethodPost, "/sandboxes", map[string]any{
 		"from":       params.TemplateID,
-		"type":       sizeType,
+		"type":       params.Size,
 		"name":       "acentric " + params.Name,
 		"ttlSeconds": params.IdleTimeoutSeconds,
 		"labels":     params.Labels,
@@ -482,14 +407,4 @@ func (b *BoatProvider) DeleteTemplate(ctx context.Context, apiKey protocol.Secre
 		return nil
 	}
 	return err
-}
-
-func (b *BoatProvider) BuildTemplate(ctx context.Context, apiKey protocol.Secret, cfg map[string]string, name string, src protocol.SandboxTemplateSource) (string, string, error) {
-	return b.BuildTemplateWithParams(ctx, core.TemplateBuildParams{
-		APIKey:       apiKey,
-		Config:       cfg,
-		Name:         name,
-		SnapshotName: "acentric-" + name,
-		Source:       src,
-	})
 }

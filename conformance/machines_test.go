@@ -689,7 +689,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 	}
 	var fakeSpec protocol.SandboxProvider
 	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-providers/fake-cloud", nil, "", &fakeSpec)
-	if resp.StatusCode != http.StatusOK || fakeSpec.Templates != "snapshot" || fakeSpec.Idle != "engine" {
+	if resp.StatusCode != http.StatusOK || fakeSpec.Idle != protocol.SandboxIdleEngine || fakeSpec.DefaultSize != "small" {
 		t.Fatalf("unexpected fake-cloud provider spec: %d %+v", resp.StatusCode, fakeSpec)
 	}
 
@@ -704,6 +704,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 
 	// Valid account created: WhoAmI label populated, API key sealed (never returned), base template auto-built!
 	var sbAcc protocol.SandboxAccount
+	rt.HandOutLinuxProgram()
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
 		Provider: "fake-cloud", Name: "acme-cloud", APIKey: "sb-valid-key",
 	}, "", &sbAcc)
@@ -721,6 +722,14 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || len(tplList.Items) != 1 || !tplList.Items[0].Base || tplList.Items[0].Status != "ready" {
 		t.Fatalf("expected auto-built ready base template, got %d %+v", resp.StatusCode, tplList)
 	}
+	// A template is made by its script: one without is refused.
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/acme-cloud/templates", map[string]any{"name": "no-script"}, "", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a template without a script, got %d", resp.StatusCode)
+	}
+	if got := rt.WaitSandboxTemplate(t, "acme-cloud", "base"); got.Script != "" {
+		t.Fatalf("expected the base template to have no script, got %+v", got)
+	}
 	var customTpl protocol.SandboxTemplate
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/acme-cloud/templates", protocol.CreateSandboxTemplateRequest{
 		Name:   "python-ml",
@@ -729,7 +738,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted || customTpl.Status != "building" || customTpl.Base {
 		t.Fatalf("expected 202 custom template building, got %d %+v", resp.StatusCode, customTpl)
 	}
-	if built := rt.WaitSandboxTemplate(t, "acme-cloud", "python-ml"); built.Status != "ready" || built.ProviderTemplateID == nil {
+	if built := rt.WaitSandboxTemplate(t, "acme-cloud", "python-ml"); built.Status != "ready" || built.ProviderTemplateID == nil || built.Script != "apt-get install -y python3" {
 		t.Fatalf("expected the custom template to be built, got %+v", built)
 	}
 
@@ -746,7 +755,7 @@ func TestSandboxProvidersAccountsTemplatesAutoWakeAndIdleSleep(t *testing.T) {
 		Account:            "acme-cloud",
 		Name:               "sb-alpha",
 		Template:           "python-ml",
-		Size:               protocol.SandboxSizeSpec{Preset: "small"},
+		Size:               "small",
 		IdleTimeoutSeconds: 600,
 		Wait:               seconds(10),
 	}, "", &sbMachine)
@@ -844,6 +853,7 @@ func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
 	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
 	rt.EnableAutoSandboxDaemonsConnectedAtCreate(t)
 
+	rt.HandOutLinuxProgram()
 	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
 		Provider: "fake-cloud", Name: "early-cloud", APIKey: "sb-valid-key",
 	}, "", nil)
@@ -857,7 +867,7 @@ func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
 	var sb protocol.Machine
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
 		Agents:  protocol.AllAgents(),
-		Account: "early-cloud", Name: "sb-early", Size: protocol.SandboxSizeSpec{Preset: "small"}, Wait: seconds(10),
+		Account: "early-cloud", Name: "sb-early", Size: "small", Wait: seconds(10),
 	}, "", &sb)
 	if resp.StatusCode != http.StatusCreated || !sb.Enrolled || !sb.Online || sb.Sandbox == nil || sb.Sandbox.State != protocol.SandboxRunning {
 		t.Fatalf("expected an enrolled, online, running sandbox, got %d %+v", resp.StatusCode, sb)

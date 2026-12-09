@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -233,7 +234,7 @@ func (s *MachineService) sandboxAccount(ctx context.Context, accountID string) (
 // sandboxes itself, its timer is set again.
 func (s *MachineService) touchSandbox(ctx context.Context, prov SandboxProvider, acc *SandboxAccountRecord, key protocol.Secret, rec *MachineRecord) error {
 	asked := s.now()
-	if prov.Spec().Idle == "provider" {
+	if prov.Describe().Idle == protocol.SandboxIdleProvider {
 		if err := prov.KeepFor(ctx, key, acc.Config, *rec.Sandbox.ProviderSandboxID, rec.Sandbox.IdleTimeoutSeconds); err != nil {
 			return err
 		}
@@ -420,11 +421,11 @@ func (s *MachineService) SweepIdleSandboxes(ctx context.Context) error {
 			continue
 		}
 		running := s.running(m.ID)
-		switch prov.Spec().Idle {
-		case "provider":
+		switch prov.Describe().Idle {
+		case protocol.SandboxIdleProvider:
 			// Its provider's timer is set again while commands run, and once more after.
 			s.putOff(ctx, prov, acc, key, m, running)
-		case "engine":
+		case protocol.SandboxIdleEngine:
 			// Its idle time counts from when a command last started or ended.
 			if !running {
 				s.sleepIfIdle(ctx, prov, acc, key, m)
@@ -538,13 +539,8 @@ func (s *MachineService) stopSandboxLocked(ctx context.Context, prov SandboxProv
 
 // --- Templates ---
 
-// buildsTemplates says whether the engine builds templates at a provider.
-func buildsTemplates(prov SandboxProvider) bool {
-	return prov.Spec().Templates == "snapshot"
-}
-
-// hasLinuxBinary says whether there is a daemon for some Linux: which one a builder needs is
-// known once it is up.
+// hasLinuxBinary says whether there is a daemon for some Linux, which every template has put in:
+// which one a builder needs is known once it is up.
 func (s *MachineService) hasLinuxBinary() bool {
 	if s.binaries == nil {
 		return false
@@ -555,15 +551,6 @@ func (s *MachineService) hasLinuxBinary() bool {
 		}
 	}
 	return false
-}
-
-// canBuild says whether a template can be built at a provider now: one that puts the server's
-// Linux daemon in its templates needs the server to have one.
-func (s *MachineService) canBuild(prov SandboxProvider) bool {
-	if _, rich := prov.(RichTemplateBuilder); rich {
-		return s.hasLinuxBinary()
-	}
-	return true
 }
 
 const noLinuxBinary = "this server hands out no machine program for Linux, which a template has put in"
@@ -586,14 +573,14 @@ func rebuildSnapshotName(first string, current *string) string {
 
 // startTemplateBuild stores a template as building, and builds it in the background. It is
 // answered with the template as it is building.
-func (s *MachineService) startTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, name string, base bool, src protocol.SandboxTemplateSource) (SandboxTemplateRecord, error) {
+func (s *MachineService) startTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, name string, base bool, script string) (SandboxTemplateRecord, error) {
 	idHex, _ := randomHex(13)
 	rec := SandboxTemplateRecord{
 		ID:        "tpl_" + idHex,
 		AccountID: acc.ID,
 		Name:      name,
 		Base:      base,
-		Source:    src,
+		Script:    script,
 		Status:    "building",
 		CreatedAt: s.now().UnixMilli(),
 	}
@@ -660,9 +647,7 @@ func (s *MachineService) buildTemplate(ctx context.Context, prov SandboxProvider
 	if rebuild {
 		snapName = rebuildSnapshotName(snapName, oldProvID)
 		// Never the snapshot in use: what an earlier rebuild left under its name goes first.
-		if _, rich := prov.(RichTemplateBuilder); rich {
-			_ = prov.DeleteTemplate(cleanCtx, key, acc.Config, snapName)
-		}
+		_ = prov.DeleteTemplate(cleanCtx, key, acc.Config, snapName)
 	}
 	provID, output, err := s.runTemplateBuild(ctx, prov, acc, rec, snapName, onOutput)
 	// A builder the provider could not delete, or whose answer was lost, is found by its label.
@@ -704,11 +689,7 @@ func (s *MachineService) buildTemplate(ctx context.Context, prov SandboxProvider
 // deleteLeftovers deletes what the engine made at a provider and lost track of: builders of a
 // template, or a sandbox whose create was never answered, found by their label.
 func (s *MachineService) deleteLeftovers(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, key protocol.Secret, label, value string) {
-	lister, ok := prov.(SandboxLister)
-	if !ok {
-		return
-	}
-	found, err := lister.List(ctx, key, acc.Config, label, value)
+	found, err := prov.List(ctx, key, acc.Config, label, value)
 	if err != nil {
 		slog.Warn("what the engine left at a sandbox provider could not be listed", "label", label, "value", value, "error", err)
 		return
@@ -775,9 +756,7 @@ func (s *MachineService) RecoverSandboxes(ctx context.Context) error {
 			key := s.openSandboxKey(acc.SealedAPIKey)
 			s.deleteLeftovers(ctx, prov, acc, key, LabelTemplate, tpl.ID)
 			// What it was saving, which is never the snapshot a rebuild's template uses.
-			if _, rich := prov.(RichTemplateBuilder); rich {
-				_ = prov.DeleteTemplate(ctx, key, acc.Config, rebuildSnapshotName(snapshotName(acc.ID, tpl.ID), tpl.ProviderTemplateID))
-			}
+			_ = prov.DeleteTemplate(ctx, key, acc.Config, rebuildSnapshotName(snapshotName(acc.ID, tpl.ID), tpl.ProviderTemplateID))
 		}
 	}
 	return nil
@@ -803,7 +782,7 @@ func (s *MachineService) baseTemplate(ctx context.Context, prov SandboxProvider,
 		return found, nil
 	}
 	if found == nil || found.Status != "building" {
-		if !s.canBuild(prov) {
+		if !s.hasLinuxBinary() {
 			return nil, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
 		}
 		if found != nil {
@@ -811,7 +790,7 @@ func (s *MachineService) baseTemplate(ctx context.Context, prov SandboxProvider,
 				return nil, err
 			}
 		}
-		if _, err := s.startTemplateBuild(ctx, prov, acc, baseTemplateName, true, protocol.SandboxTemplateSource{Type: "script"}); err != nil && !errors.Is(err, ErrNameTaken) {
+		if _, err := s.startTemplateBuild(ctx, prov, acc, baseTemplateName, true, ""); err != nil && !errors.Is(err, ErrNameTaken) {
 			return nil, err
 		}
 	}
@@ -830,7 +809,7 @@ func (s *MachineService) removeTemplate(ctx context.Context, prov SandboxProvide
 		key := s.openSandboxKey(acc.SealedAPIKey)
 		if err := prov.DeleteTemplate(ctx, key, acc.Config, *tpl.ProviderTemplateID); err != nil {
 			if !errors.Is(err, ErrSandboxCredential) {
-				return fmt.Errorf("%w: the template could not be deleted at %s, and was kept: try again (%v)", ErrSandboxProviderError, prov.Spec().Name, err)
+				return fmt.Errorf("%w: the template could not be deleted at %s, and was kept: try again (%v)", ErrSandboxProviderError, prov.Describe().Name, err)
 			}
 			slog.Warn("a sandbox template was left at its provider: it refused the account's credential", "template", tpl.Name)
 		}
@@ -888,11 +867,7 @@ func (s *MachineService) sandboxStates(ctx context.Context, acc *SandboxAccountR
 	if !ok {
 		return nil
 	}
-	lister, ok := prov.(SandboxLister)
-	if !ok {
-		return nil
-	}
-	found, err := lister.List(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, LabelAccount, acc.ID)
+	found, err := prov.List(ctx, s.openSandboxKey(acc.SealedAPIKey), acc.Config, LabelAccount, acc.ID)
 	if err != nil {
 		return nil
 	}
@@ -901,4 +876,21 @@ func (s *MachineService) sandboxStates(ctx context.Context, acc *SandboxAccountR
 		states[sb.ID] = sb.State
 	}
 	return states
+}
+
+// sizeOf is the size a sandbox is made in: the one asked for, by its ID, or the provider's
+// default without one. Another is refused, with the provider's sizes.
+func sizeOf(desc protocol.SandboxProvider, asked string) (string, error) {
+	id := strings.TrimSpace(asked)
+	if id == "" {
+		id = desc.DefaultSize
+	}
+	if _, ok := desc.Size(id); ok {
+		return id, nil
+	}
+	sizes := make([]string, len(desc.Sizes))
+	for i, size := range desc.Sizes {
+		sizes[i] = fmt.Sprintf("%s (%d vCPU, %d GB)", size.ID, size.VCPU, size.MemoryGB)
+	}
+	return "", fmt.Errorf("%w: %s has no size %q. Its sizes: %s", ErrInvalidRequest, desc.Name, id, strings.Join(sizes, ", "))
 }

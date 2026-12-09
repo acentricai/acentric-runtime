@@ -27,39 +27,50 @@ const (
 	SandboxUnknown  SandboxState = "unknown"
 )
 
-// SandboxSizePreset defines one fixed compute tier on a preset-sized sandbox provider.
-type SandboxSizePreset struct {
+// SandboxProvider is a sandbox provider as its adapter describes it, and as GET
+// /v1/sandbox-providers shows it: the engine acts on it and nothing else about a provider.
+// Every provider takes an API key for an account, keeps a sandbox's disk while it sleeps, and
+// makes sandboxes from templates the engine builds there.
+type SandboxProvider struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Idle is who puts a sandbox to sleep once its idle time runs out.
+	Idle SandboxIdle `json:"idle"`
+	// Sizes are the only sizes a sandbox can be, by ID.
+	Sizes []SandboxSize `json:"sizes"`
+	// DefaultSize is the ID of the size of a sandbox made without one.
+	DefaultSize string `json:"defaultSize"`
+}
+
+// SandboxIdle is who puts a sandbox to sleep once its idle time runs out.
+type SandboxIdle string
+
+const (
+	// SandboxIdleProvider is the provider, by a timer the engine sets and puts off: a sandbox
+	// sleeps even while the engine is not there.
+	SandboxIdleProvider SandboxIdle = "provider"
+	// SandboxIdleEngine is the engine, which stops it at the provider.
+	SandboxIdleEngine SandboxIdle = "engine"
+)
+
+// SandboxSize is one size a provider makes sandboxes in.
+type SandboxSize struct {
 	ID       string `json:"id"`
-	Label    string `json:"label"`
+	Name     string `json:"name"`
 	VCPU     int    `json:"vcpu"`
 	MemoryGB int    `json:"memoryGB"`
-	DiskGB   int    `json:"diskGB,omitempty"`
+	// DiskGB is its disk; 0 when the provider does not say.
+	DiskGB int `json:"diskGB"`
 }
 
-// SandboxSizeRange defines min/max limits for custom-sized sandbox providers.
-type SandboxSizeRange struct {
-	Min int `json:"min"`
-	Max int `json:"max"`
-}
-
-// SandboxSizing advertises how a sandbox provider sizes compute.
-type SandboxSizing struct {
-	Mode     string              `json:"mode"` // "presets" | "custom"
-	Presets  []SandboxSizePreset `json:"presets,omitempty"`
-	VCPU     *SandboxSizeRange   `json:"vcpu,omitempty"`
-	MemoryGB *SandboxSizeRange   `json:"memoryGB,omitempty"`
-	DiskGB   *SandboxSizeRange   `json:"diskGB,omitempty"`
-}
-
-// SandboxProvider is the read-only catalog entry returned by GET /v1/sandbox-providers.
-type SandboxProvider struct {
-	ID          string        `json:"id"`
-	Name        string        `json:"name"`
-	Auth        string        `json:"auth"`        // "api_key" | "none"
-	Idle        string        `json:"idle"`        // "provider" | "engine" | "none"
-	Persistence string        `json:"persistence"` // "persistent" | "ephemeral"
-	Templates   string        `json:"templates"`   // "snapshot" | "image" | "none"
-	Sizing      SandboxSizing `json:"sizing"`
+// Size is one of the provider's sizes, by its ID; false when it has none of that ID.
+func (p SandboxProvider) Size(id string) (SandboxSize, bool) {
+	for _, size := range p.Sizes {
+		if size.ID == id {
+			return size, true
+		}
+	}
+	return SandboxSize{}, false
 }
 
 // SandboxProviderListResponse is returned by GET /v1/sandbox-providers.
@@ -98,26 +109,20 @@ type UpdateSandboxAccountRequest struct {
 	Config map[string]string `json:"config,omitempty"`
 }
 
-// SandboxTemplateSource defines either a build script or container image source.
-type SandboxTemplateSource struct {
-	Type   string `json:"type"` // "script" | "image"
-	Script string `json:"script,omitempty"`
-	Image  string `json:"image,omitempty"`
-}
-
 // SandboxTemplate is a reusable snapshot or image stored under a sandbox account.
 type SandboxTemplate struct {
-	ID                 string                `json:"id"`
-	Account            string                `json:"account"`
-	Name               string                `json:"name"`
-	Base               bool                  `json:"base"`
-	ProviderTemplateID *string               `json:"providerTemplateId"`
-	Source             SandboxTemplateSource `json:"source"`
-	Status             string                `json:"status"` // "building" | "ready" | "failed"
-	Output             string                `json:"output"`
-	Error              *string               `json:"error"`
-	CreatedAt          int64                 `json:"createdAt"`
-	FinishedAt         *int64                `json:"finishedAt"`
+	ID                 string  `json:"id"`
+	Account            string  `json:"account"`
+	Name               string  `json:"name"`
+	Base               bool    `json:"base"`
+	ProviderTemplateID *string `json:"providerTemplateId"`
+	// Script is what is run on a fresh sandbox before it is saved; empty for the base.
+	Script     string  `json:"script"`
+	Status     string  `json:"status"` // "building" | "ready" | "failed"
+	Output     string  `json:"output"`
+	Error      *string `json:"error"`
+	CreatedAt  int64   `json:"createdAt"`
+	FinishedAt *int64  `json:"finishedAt"`
 }
 
 // SandboxTemplateListResponse is returned by GET /v1/sandbox-accounts/{account}/templates.
@@ -128,8 +133,7 @@ type SandboxTemplateListResponse struct {
 // CreateSandboxTemplateRequest is the body of POST /v1/sandbox-accounts/{account}/templates.
 type CreateSandboxTemplateRequest struct {
 	Name   string `json:"name"`
-	Script string `json:"script,omitempty"`
-	Image  string `json:"image,omitempty"`
+	Script string `json:"script"`
 }
 
 // MachineAgents are the agents whose actors may work on a machine ([MACH-021]): every agent
@@ -183,23 +187,16 @@ func (a *MachineAgents) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// SandboxSizeSpec specifies compute size when provisioning a sandbox.
-type SandboxSizeSpec struct {
-	Preset   string `json:"preset,omitempty"`
-	VCPU     int    `json:"vcpu,omitempty"`
-	MemoryGB int    `json:"memoryGB,omitempty"`
-	DiskGB   int    `json:"diskGB,omitempty"`
-}
-
 // SandboxDetails is attached to Machine when kind == "sandbox".
 type SandboxDetails struct {
-	Account            string          `json:"account"`
-	Provider           string          `json:"provider"`
-	ProviderSandboxID  *string         `json:"providerSandboxId"`
-	Template           *string         `json:"template"`
-	Size               SandboxSizeSpec `json:"size"`
-	IdleTimeoutSeconds int             `json:"idleTimeoutSeconds"`
-	State              SandboxState    `json:"state"`
+	Account           string  `json:"account"`
+	Provider          string  `json:"provider"`
+	ProviderSandboxID *string `json:"providerSandboxId"`
+	Template          *string `json:"template"`
+	// Size is the ID of one of its provider's sizes.
+	Size               string       `json:"size"`
+	IdleTimeoutSeconds int          `json:"idleTimeoutSeconds"`
+	State              SandboxState `json:"state"`
 }
 
 // Machine is the unified runtime view for both connected hosts and sandboxes.
@@ -263,10 +260,11 @@ type EnrolMachineResponse struct {
 
 // CreateSandboxRequest is the body of POST /v1/sandboxes.
 type CreateSandboxRequest struct {
-	Account  string          `json:"account"`
-	Name     string          `json:"name,omitempty"`
-	Template string          `json:"template,omitempty"`
-	Size     SandboxSizeSpec `json:"size"`
+	Account  string `json:"account"`
+	Name     string `json:"name,omitempty"`
+	Template string `json:"template,omitempty"`
+	// Size is the ID of one of the provider's sizes: its default without it.
+	Size string `json:"size,omitempty"`
 	// Agents are the agents whose actors may work on it: none without it.
 	Agents *MachineAgents `json:"agents,omitempty"`
 	// IdleTimeoutSeconds is how long it may be idle before it sleeps: SandboxIdleDefault without it.

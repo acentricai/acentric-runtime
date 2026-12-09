@@ -80,13 +80,15 @@ type SandboxProvisionPayload struct {
 	Token     string `json:"token"`
 }
 
-// SandboxCreateParams specifies inputs to SandboxProvider.Create.
+// SandboxCreateParams is what a sandbox is made with.
 type SandboxCreateParams struct {
-	MachineID          string
-	AccountID          string
-	Name               string
-	TemplateID         string
-	Size               protocol.SandboxSizeSpec
+	MachineID string
+	AccountID string
+	Name      string
+	// TemplateID is the provider's ID of the template it is made from.
+	TemplateID string
+	// Size is the ID of one of the provider's sizes, as its description has them.
+	Size               string
 	IdleTimeoutSeconds int
 	IdempotencyKey     string
 	Labels             map[string]string
@@ -95,51 +97,45 @@ type SandboxCreateParams struct {
 	Config             map[string]string
 }
 
-// TemplateBuildParams carries full context for providers that build snapshot templates remotely
-// (such as Boat, which uploads the Linux acentric-machine binary and saves a disk snapshot).
+// TemplateBuildParams is what a template is built with: a fresh sandbox, the server's Linux
+// machine program put in it, its script run, and its disk saved as SnapshotName.
 type TemplateBuildParams struct {
-	APIKey         protocol.Secret
-	Config         map[string]string
-	AccountID      string
-	TemplateID     string
-	Name           string
-	SnapshotName   string
-	Source         protocol.SandboxTemplateSource
+	APIKey       protocol.Secret
+	Config       map[string]string
+	AccountID    string
+	TemplateID   string
+	Name         string
+	SnapshotName string
+	// Script is run before the disk is saved; empty for the base.
+	Script         string
 	IdempotencyKey string
-	Labels         map[string]string
-	Binaries       MachineBinaryProvider
-	OnOutput       func(output string)
+	// Labels are given to the builder, to find it by when it is lost track of.
+	Labels map[string]string
+	// Binaries are the machine programs the server hands out: the builder's Linux one is put in.
+	Binaries MachineBinaryProvider
+	// OnOutput is given what the build has written so far, as it writes it.
+	OnOutput func(output string)
 }
 
-// SizeValidator is optionally implemented by SandboxProviders that enforce discrete size presets.
-type SizeValidator interface {
-	ValidateSize(size protocol.SandboxSizeSpec) error
-}
-
-// RichTemplateBuilder is optionally implemented by SandboxProviders that need binary access,
-// unique snapshot names, labels, and streaming build output.
-type RichTemplateBuilder interface {
-	BuildTemplateWithParams(ctx context.Context, params TemplateBuildParams) (providerTemplateID string, output string, err error)
-}
-
-// SandboxProvider is the uniform backend interface implemented by every sandbox provider.
+// SandboxProvider is a sandbox provider's adapter. It describes itself once, and does what the
+// engine asks of the provider; what to ask, and when, is the engine's
+// (specs/machines/engine.md).
 type SandboxProvider interface {
-	Spec() protocol.SandboxProvider
+	Describe() protocol.SandboxProvider
+	// WhoAmI is who an API key is at the provider, to show; an error when it is refused.
 	WhoAmI(ctx context.Context, apiKey protocol.Secret, config map[string]string) (accountLabel string, err error)
 	Create(ctx context.Context, params SandboxCreateParams) (providerSandboxID string, err error)
 	State(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) (protocol.SandboxState, error)
 	Start(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string, idleSeconds int) error
 	Stop(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) error
+	// KeepFor sets the idle timer of a provider whose idle is its own (SandboxIdleProvider).
 	KeepFor(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string, idleSeconds int) error
 	Delete(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerSandboxID string) error
-	BuildTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, name string, src protocol.SandboxTemplateSource) (providerTemplateID string, output string, err error)
-	DeleteTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerTemplateID string) error
-}
-
-// SandboxLister is implemented by SandboxProviders that can list the sandboxes of an account by
-// a label the engine gave them: what a build or a create that was never answered left there.
-type SandboxLister interface {
+	// List is the account's sandboxes with a label the engine gave them: what a build or a
+	// create that was never answered left there.
 	List(ctx context.Context, apiKey protocol.Secret, config map[string]string, label, value string) ([]ProviderSandbox, error)
+	BuildTemplate(ctx context.Context, params TemplateBuildParams) (providerTemplateID string, output string, err error)
+	DeleteTemplate(ctx context.Context, apiKey protocol.Secret, config map[string]string, providerTemplateID string) error
 }
 
 // SandboxProviderRegistry holds enabled SandboxProviders indexed by ID.
@@ -160,7 +156,7 @@ func NewSandboxProviderRegistry(providers ...SandboxProvider) *SandboxProviderRe
 func (r *SandboxProviderRegistry) Register(p SandboxProvider) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.providers[p.Spec().ID] = p
+	r.providers[p.Describe().ID] = p
 }
 
 func (r *SandboxProviderRegistry) Get(id string) (SandboxProvider, bool) {
@@ -175,7 +171,7 @@ func (r *SandboxProviderRegistry) ListSpecs() []protocol.SandboxProvider {
 	defer r.mu.RUnlock()
 	out := make([]protocol.SandboxProvider, 0, len(r.providers))
 	for _, p := range r.providers {
-		out = append(out, p.Spec())
+		out = append(out, p.Describe())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out

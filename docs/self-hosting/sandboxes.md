@@ -8,7 +8,8 @@ are created on it, and commands go to it. What a machine is for an agent is in
 ## Boat
 
 The server makes sandboxes at [Boat](https://boat.dev). It needs no setting of its own:
-`GET /v1/sandbox-providers` lists it, with the sizes it has.
+`GET /v1/sandbox-providers` lists it, with the sizes it has. A sandbox is made in `default`
+unless it asks for another by its name.
 
 | Size      | CPUs | Memory |
 | --------- | ---- | ------ |
@@ -26,7 +27,7 @@ checked with Boat and kept sealed.
 curl -sS "$URL/v1/sandbox-accounts" -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
   -d '{"provider": "boat", "name": "main", "apiKey": "..."}'
 curl -sS "$URL/v1/sandboxes" -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
-  -d '{"account": "sba_...", "size": {"preset": "small"}, "agents": ["coder"]}'
+  -d '{"account": "sba_...", "size": "small", "agents": ["coder"]}'
 ```
 
 A sandbox is for the agents it is made for, as a machine is. It is named `sandbox-<8 hex>`

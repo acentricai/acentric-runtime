@@ -800,6 +800,7 @@ func TestEngineIdleSandboxIsNotStoppedWhileACommandRuns(t *testing.T) {
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 	rt.EnableAutoSandboxDaemons(t)
+	rt.HandOutLinuxProgram()
 	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
 		Provider: "fake-cloud", Name: "idle-acct", APIKey: "sb-valid-key",
 	}, "", nil)
