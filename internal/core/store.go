@@ -213,7 +213,7 @@ type CompactionRecord struct {
 	ID          string
 	ActorID     string
 	AtSeq       int64
-	Kind        protocol.CompactionMode
+	Kind        protocol.CompactionKind
 	Replacement []json.RawMessage
 	KeepFromSeq int64
 	CreatedAt   int64

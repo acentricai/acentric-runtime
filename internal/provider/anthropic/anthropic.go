@@ -27,72 +27,12 @@ const (
 	label = "Anthropic"
 )
 
-// CatalogModels returns Anthropic's canonical model catalog (shared with the Claude plan provider).
-//
-// Each keeps its thinking from one turn to the next and ties it to what came before it: the
-// instructions, the tools and every earlier message (Anthropic's preserved thinking).
-func CatalogModels() []protocol.ProviderModel {
-	models := []protocol.ProviderModel{
-		{
-			ID: "claude-fable-5-2", Name: "Claude Fable 5.2",
-			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(8, 40, 0.2)),
-		},
-		{
-			ID: "claude-opus-5-5", Name: "Claude Opus 5.5",
-			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(4, 20, 0.2)),
-		},
-		{
-			ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5",
-			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			Price: price(prices(2, 10, 0.1)),
-		},
-		{
-			ID: "claude-haiku-5-5", Name: "Claude Haiku 5.5",
-			ContextWindow: 1_000_000, MaxOutputTokens: 128_000,
-			Input: []string{"text", "image", "file"},
-			// Its long-context price is for the whole request once the prompt is over 100,000 tokens.
-			Price: price(prices(0.1, 0.5, 0.01), protocol.LongContextPrice{Over: 100_000, Prices: prices(0.5, 2.5, 0.05)}),
-		},
-	}
-	return models
-}
-
-// modelPricing is each model's price, from the catalog.
-var modelPricing = pricing.ByModel(CatalogModels())
-
-// retentions are how long Anthropic keeps a cache entry, `5m` unless a call asks for `1h`, and
-// what writing one costs: 1.25 and 2 times the input price.
-var retentions = []pricing.Retention{{Name: "5m", TTL: 5 * time.Minute, OfInput: 1.25}, {Name: "1h", TTL: time.Hour, OfInput: 2}}
-
-// multipliers are what each model's price is multiplied by for how a call was served: a batch
-// half, kept in the US 1.1 times, fast mode twice. Another tier has no published price.
-var multipliers = []protocol.PriceMultiplier{
-	{Field: "service_tier", Value: "standard", Times: 1},
-	{Field: "service_tier", Value: "batch", Times: 0.5},
-	{Field: "inference_geo", Value: "global", Times: 1},
-	{Field: "inference_geo", Value: "us", Times: 1.1},
-	{Field: "speed", Value: "standard", Times: 1},
-	{Field: "speed", Value: "fast", Times: 2},
-}
-
-// prices are a model's prices from its input, output and cache read prices.
-func prices(input, output, read float64) protocol.Prices {
-	return protocol.Prices{Input: input, Output: output, CacheRead: pricing.FloatPtr(read), CacheWrites: pricing.Writes(input, retentions...)}
-}
-
-func price(base protocol.Prices, longContext ...protocol.LongContextPrice) *protocol.ModelPrice {
-	return &protocol.ModelPrice{Prices: base, LongContext: longContext, Multipliers: multipliers}
-}
+// modelPricing is each model's price.
+var modelPricing = pricing.ByModel(description.Models)
 
 // Provider implements core.ModelProvider for the Anthropic Messages API.
 type Provider struct {
 	httpClient *http.Client
-	models     []protocol.ProviderModel
 	// base is where Anthropic's API is for accounts that do not say: its own, without a server's
 	// ACENTRIC_ANTHROPIC_API_URL.
 	base string
@@ -121,24 +61,7 @@ func New(httpClient *http.Client) *Provider {
 	if httpClient == nil {
 		httpClient = httpcall.Client()
 	}
-	return &Provider{
-		httpClient: httpClient,
-		models:     CatalogModels(),
-	}
-}
-
-func (p *Provider) Spec() protocol.Provider {
-	return protocol.Provider{
-		ID:      "anthropic",
-		Name:    "Anthropic",
-		Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
-		Billing: protocol.BillingMetered,
-		Capabilities: protocol.ProviderCapabilities{
-			WebSearch:  true,
-			Compaction: protocol.CompactionOlder,
-		},
-		Models: p.models,
-	}
+	return &Provider{httpClient: httpClient}
 }
 
 func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error {
@@ -161,11 +84,12 @@ func (p *Provider) EndAccount(_ context.Context, _ []byte) error    { return nil
 
 func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
 	start := time.Now()
-	model := req.Model
-	if model == "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+	m, ok := description.Model(req.Model)
+	if !ok {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Anthropic's models", req.Model)}
 	}
-	payload, betas, err := buildBody(req, model, p.models)
+	model := m.ID
+	payload, betas, err := buildBody(req, m)
 	if err != nil {
 		return core.GenerateResult{}, err
 	}
@@ -217,10 +141,6 @@ var stopReasons = map[string]core.StopReason{
 }
 
 const (
-	// defaultMaxTokens is what a call may write when the request does not say and its model
-	// is not known, thinking included: the most the models known here write. The call is
-	// streamed, so a long answer is not lost.
-	defaultMaxTokens = 128_000
 	// webSearchTool is Anthropic's web search, in the version sent.
 	webSearchTool = "web_search_20260318"
 	// compactionBeta is the beta a summary is asked for under (compaction on demand), and that
@@ -235,22 +155,17 @@ const (
 // cacheMark marks what Anthropic is to keep of what it has read, to read again at a lower
 // price, for the retention the call asks for, one of its model's. Its model's first, which a
 // call that asks for none has, is Anthropic's own: the mark names no time.
-func cacheMark(retention, model string, models []protocol.ProviderModel) (map[string]any, error) {
+func cacheMark(retention string, m provider.Model) (map[string]any, error) {
 	if retention == "" {
 		return map[string]any{"type": "ephemeral"}, nil
 	}
-	for _, m := range models {
-		if m.ID != model {
-			continue
+	if _, ok := m.Retention(retention); ok {
+		if first, _ := m.Retention(""); first.Retention == retention {
+			return map[string]any{"type": "ephemeral"}, nil
 		}
-		if _, ok := provider.Retention(m, retention); ok {
-			if first, _ := provider.Retention(m, ""); first.Retention == retention {
-				return map[string]any{"type": "ephemeral"}, nil
-			}
-			return map[string]any{"type": "ephemeral", "ttl": retention}, nil
-		}
+		return map[string]any{"type": "ephemeral", "ttl": retention}, nil
 	}
-	return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", model, retention)}
+	return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", m.ID, retention)}
 }
 
 // buildBody is the Messages API request for a step, and the betas it has to name.
@@ -258,8 +173,8 @@ func cacheMark(retention, model string, models []protocol.ProviderModel) (map[st
 // Each stored answer is sent back exactly as it came, its thinking blocks included, whatever
 // model wrote it: the API drops, unbilled, a block the model cannot read, and a model that can
 // read it reasons on from it. Which answers lose their reasoning is the engine's to decide.
-func buildBody(req core.GenerateRequest, model string, models []protocol.ProviderModel) (map[string]any, []string, error) {
-	ephemeral, err := cacheMark(req.CacheRetention, model, models)
+func buildBody(req core.GenerateRequest, m provider.Model) (map[string]any, []string, error) {
+	ephemeral, err := cacheMark(req.CacheRetention, m)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -310,18 +225,14 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 		}
 	}
 
-	// As much as the model may write, unless the request says less.
+	// As much as the model may write, unless the request says less. The call is streamed, so a
+	// long answer is not lost.
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = defaultMaxTokens
-		for _, known := range models {
-			if known.ID == model && known.MaxOutputTokens > 0 {
-				maxTokens = known.MaxOutputTokens
-			}
-		}
+		maxTokens = m.MaxOutput
 	}
 	payload := map[string]any{
-		"model":      model,
+		"model":      m.ID,
 		"stream":     true,
 		"max_tokens": maxTokens,
 		"messages":   messages,
@@ -337,7 +248,7 @@ func buildBody(req core.GenerateRequest, model string, models []protocol.Provide
 		// One mark on the last block that can be kept, moved along by each call.
 		"cache_control": ephemeral,
 	}
-	if effort := rules.Model(model).Level(req.Reasoning); effort != "" {
+	if effort := m.Level(req.Reasoning); effort != "" {
 		payload["output_config"] = map[string]any{"effort": effort}
 	}
 	if req.SystemPrompt != "" {
@@ -393,10 +304,11 @@ func setsEffort(messages []map[string]any) bool {
 // then stays what it was, and what Anthropic keeps of the conversation stays good. Every model
 // known here takes it, with thinking on, as it always is.
 func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[string]any {
+	m, _ := description.Model(model)
 	return map[string]any{
 		"role":          "system",
 		"content":       []any{},
-		"output_config": map[string]any{"effort": rules.Model(model).Level(level)},
+		"output_config": map[string]any{"effort": m.Level(level)},
 	}
 }
 

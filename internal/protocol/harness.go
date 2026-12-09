@@ -70,12 +70,22 @@ type AbortResponse struct {
 	Agents      int   `json:"agents"`
 }
 
+// CompactionKind is what made a compaction: the provider's own compaction of what comes before
+// the recent part, or of the whole conversation, or a summary the engine had the model write.
+type CompactionKind string
+
+const (
+	CompactionOlder   CompactionKind = "older"
+	CompactionAll     CompactionKind = "all"
+	CompactionSummary CompactionKind = "summary"
+)
+
 // Compaction describes one non-destructive conversation compaction overlay.
 type Compaction struct {
 	ID          string            `json:"id"`
 	Actor       string            `json:"actor"`
 	AtSeq       int64             `json:"atSeq"`
-	Kind        CompactionMode    `json:"kind"`
+	Kind        CompactionKind    `json:"kind"`
 	Replacement []json.RawMessage `json:"replacement"`
 	KeepFromSeq int64             `json:"keepFromSeq"`
 	CreatedAt   int64             `json:"createdAt"`

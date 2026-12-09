@@ -189,7 +189,7 @@ func (h *Harness) projectHistory(ctx context.Context, actorID string, target Mod
 	if len(comps) > 0 {
 		view.hasLatest, view.latestAtSeq = true, comps[0].AtSeq
 	}
-	replacement, keepFromSeq, adapted := selectCompaction(comps, target.Spec().ID, account, h.registry.SummaryOf)
+	replacement, keepFromSeq, adapted := selectCompaction(comps, target.Describe().ID, account, h.registry.SummaryOf)
 	stored, err := h.listMessagesAfter(ctx, actorID, keepFromSeq-1)
 	if err != nil {
 		return view, err
@@ -236,7 +236,7 @@ func (p *projector) push(seq int64, item storedItem, msg ConversationMessage) {
 }
 
 func (p *projector) mapCallID(id string) string {
-	if p.target.Rules().TakesCallID(id) {
+	if p.target.Describe().TakesCallID(id) {
 		return id
 	}
 	if mapped, ok := p.idMap[id]; ok {
@@ -268,7 +268,7 @@ func (p *projector) add(seq int64, item storedItem) {
 			Provider string         `json:"provider"`
 			Message  map[string]any `json:"message"`
 		}
-		if json.Unmarshal(item.Data, &m) != nil || m.Provider != p.target.Spec().ID || m.Message == nil {
+		if json.Unmarshal(item.Data, &m) != nil || m.Provider != p.target.Describe().ID || m.Message == nil {
 			return
 		}
 		p.push(seq, item, ConversationMessage{Role: "native", Native: m.Message})
@@ -305,7 +305,7 @@ func (p *projector) add(seq int64, item storedItem) {
 		if json.Unmarshal(item.Data, &am) != nil {
 			return
 		}
-		targetID := p.target.Spec().ID
+		targetID := p.target.Describe().ID
 		if am.Provider == "" || am.Provider == targetID {
 			if seq > 0 && seq < p.reasoningFrom {
 				am = p.target.WithoutReasoning(am)

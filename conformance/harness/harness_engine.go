@@ -14,6 +14,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
 )
 
@@ -375,9 +376,10 @@ func (r *Runtime) fakeByID(id string) *fake.Provider {
 	return r.fakeAPI
 }
 
-// SetFakeCompaction sets how a fake provider compacts a conversation.
-func (r *Runtime) SetFakeCompaction(providerID string, mode protocol.CompactionMode) {
-	r.fakeByID(providerID).SetCompaction(mode)
+// SetFakeCompaction sets how a fake provider compacts a conversation: by its own compaction of
+// the whole conversation or of its older part, or by a summary the engine writes.
+func (r *Runtime) SetFakeCompaction(providerID string, kind protocol.CompactionKind) {
+	r.fakeByID(providerID).SetCompaction(provider.CompactionMode(kind))
 }
 
 // SetFakeBindsReasoning sets whether a fake provider's reasoning is bound to what came before it.
@@ -396,8 +398,8 @@ func (r *Runtime) SetFakeMaxInput(providerID string, tokens int) {
 	r.fakeByID(providerID).SetMaxInput(tokens)
 }
 
-// SetFakeModelInput sets what a fake provider's catalog says one of its models takes.
-func (r *Runtime) SetFakeModelInput(providerID, model string, input []string) {
+// SetFakeModelInput sets what one of a fake provider's models takes.
+func (r *Runtime) SetFakeModelInput(providerID, model string, input []protocol.InputKind) {
 	r.fakeByID(providerID).SetModelInput(model, input)
 }
 

@@ -2,24 +2,49 @@
 
 Fireworks' Responses API at `https://api.fireworks.ai/inference/v1`, called with an API key.
 
-| Property          | Value                                  |
-| ----------------- | -------------------------------------- |
-| format            | `fireworks-responses`                  |
-| callIds           | `^[A-Za-z0-9_-]{1,64}$`                |
-| chargedPerToken   | yes                                    |
-| needsSQLite       | no                                     |
-| compaction        | `summary`                              |
+## Values
 
-## Models
+Written from the adapter's description by `go run ./tools/providers`; see [Types](types.md#inside-the-engine).
 
-| Model                                              | Takes          |
-| -------------------------------------------------- | -------------- |
-| `accounts/fireworks/models/kimi-k3p1-pro`          | text, images   |
-| `accounts/fireworks/models/deepseek-v4p1-flash-1017` | text, images |
-| `accounts/fireworks/models/glm-5p3-flash`          | text, images   |
-| `accounts/fireworks/models/glm-5p3`                | text           |
+<!-- values -->
+| Provider | Value |
+| --- | --- |
+| `id` | `fireworks` |
+| `auth` | `api_key`, `customBaseUrl` |
+| `plan` | no |
+| `webSearch` | no |
+| `format` | `fireworks-responses` |
+| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSQLite` | no |
+| `renewBefore` | — |
+| `signedOutOnAuthFailure` | no |
+| `compaction.mode` | `summary` |
+| `compaction.readable` | no |
+| `compaction.keptAtTurnChange` | no |
+| `cache.marked` | no |
+| `cache.chosen` | no |
 
-Each reads 1,048,576 tokens. None is dearer above a size. None takes files.
+| Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
+| --- | --- | --- | --- | --- | --- | --- |
+| `accounts/fireworks/models/kimi-k3p1-pro` | Kimi K3.1 Pro | 1,048,576 | 1,048,576 | not said | text, image | low, high, high, max, max |
+| `accounts/fireworks/models/deepseek-v4p1-flash-1017` | DeepSeek V4.1 Flash 1017 | 1,048,576 | 1,048,576 | not said | text, image | low, high, high, high, max |
+| `accounts/fireworks/models/glm-5p3-flash` | GLM 5.3 Flash | 1,048,576 | 1,048,576 | not said | text, image | low, high, high, max, max |
+| `accounts/fireworks/models/glm-5p3` | GLM 5.3 | 1,048,576 | 1,048,576 | not said | text | low, high, high, max, max |
+
+| Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `accounts/fireworks/models/kimi-k3p1-pro` | yes | nothing | — | any | no | no |
+| `accounts/fireworks/models/deepseek-v4p1-flash-1017` | yes | nothing | — | any | no | no |
+| `accounts/fireworks/models/glm-5p3-flash` | yes | nothing | — | any | no | no |
+| `accounts/fireworks/models/glm-5p3` | yes | nothing | — | any | no | no |
+
+| Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
+| --- | --- | --- | --- | --- | --- |
+| `accounts/fireworks/models/kimi-k3p1-pro` | any | $2 | $10 | $0.2 | — |
+| `accounts/fireworks/models/deepseek-v4p1-flash-1017` | any | $0.3 | $1.2 | $0.006 | — |
+| `accounts/fireworks/models/glm-5p3-flash` | any | $0.15 | $0.5 | $0.03 | — |
+| `accounts/fireworks/models/glm-5p3` | any | $1.4 | $4.4 | $0.26 | — |
+<!-- /values -->
 
 ## Requests
 
@@ -36,8 +61,8 @@ Every call says `store: false`. Fireworks would otherwise keep each call and its
 
 ### Levels collapse to what each model has
 
-DeepSeek V4.1 has low, high and max. Kimi K3 and GLM have fewer. The engine's levels are sent as
-the nearest that each model has (see [Reasoning](reasoning.md#levels)).
+Each model has fewer levels than the engine. Each of the engine's is sent as the nearest the
+model has.
 
 ### Fireworks does not compact
 

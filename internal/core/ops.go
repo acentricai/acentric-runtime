@@ -749,8 +749,8 @@ func aggregateUsage(calls []UsageCallRecord, by, split string, loc *time.Locatio
 	return rep
 }
 
-// EstimateModelCost is a call's cost as its provider worked it out from its catalog's prices
-// ([PROV-013]), and where it came from. Nil when the provider could not price it. A plan's
+// EstimateModelCost is a call's cost as its provider worked it out from its model's price, and
+// where it came from. Nil when the provider could not price it. A plan's
 // call has a cost too: what the same call through the API would.
 func EstimateModelCost(u protocol.Usage) (*float64, *string) {
 	if u.Cost == nil {

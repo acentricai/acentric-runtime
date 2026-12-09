@@ -86,11 +86,11 @@ type GenerateRequest struct {
 	// AllowedTools, when not nil, names the only tools the model may call, of Tools and those
 	// added in the conversation: none when it is empty. Web search stays as WebSearch says.
 	AllowedTools []string
-	// CacheRetention names how long the provider is to keep what the call caches, of its
-	// Rules().Cache.Retentions, where Cache.Chosen; empty is the first.
+	// CacheRetention names how long the provider is to keep what the call caches: one of its
+	// model's retentions, where its Cache.Chosen; empty is the model's first.
 	CacheRetention string
 	MaxTokens      int
-	// Compact asks a provider whose Capabilities.Compaction is "older" or "all" to compact the
+	// Compact asks a provider that compacts "older" or "all" to compact the
 	// messages it is sent instead of answering them. Its answer is read with
 	// NativeCompactor.Compacted. The rest of the request is the actor's own step, the same
 	// instructions and tools, so that the reasoning of the turns around it stays good.
@@ -180,13 +180,20 @@ type GenerateResult struct {
 }
 
 // NativeCompactor is implemented by a provider that compacts a conversation itself when asked
-// with GenerateRequest.Compact (Capabilities.Compaction "older" or "all"). A provider that
-// says so and does not implement it is compacted with a written summary instead.
+// with GenerateRequest.Compact: one whose Compaction.Mode is "older" or "all".
 type NativeCompactor interface {
 	// Compacted returns an answer to a Compact request with only what stands for the
 	// conversation in it, exactly as it came. False when the answer has no such thing, or more
 	// than one.
 	Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool)
+}
+
+// SummaryReader is implemented by a provider whose own compaction leaves what can be read as
+// text (Compaction.Readable), so that another provider can be sent it as a summary.
+type SummaryReader interface {
+	// Summary is the text of what the provider's compaction left in one of its answers; false
+	// when the answer has none.
+	Summary(msg protocol.AssistantMessage) (string, bool)
 }
 
 // PendingSignInData holds provider-returned interactive sign-in state.
@@ -207,10 +214,8 @@ type SignInCredential struct {
 
 // ModelProvider is the uniform runtime contract implemented by every LLM backend.
 type ModelProvider interface {
-	Spec() protocol.Provider
-	// Rules is what the provider declares of itself and its models, which the harness acts on
-	// and decides nothing beyond.
-	Rules() provider.Rules
+	// Describe is the provider and its models: everything the engine knows of it, and acts on.
+	Describe() provider.Provider
 
 	// Verification & Sign-In lifecycle
 	VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error
@@ -264,7 +269,7 @@ func NewProviderRegistry(providers ...ModelProvider) *ProviderRegistry {
 func (r *ProviderRegistry) Register(p ModelProvider) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.providers[p.Spec().ID] = p
+	r.providers[p.Describe().ID] = p
 }
 
 // Close stops what each provider holds of its own (see ProviderCloser).
@@ -297,7 +302,17 @@ func (r *ProviderRegistry) SummaryOf(msg protocol.AssistantMessage) (string, boo
 	if !ok {
 		return "", false
 	}
-	return p.Rules().SummaryOf(msg)
+	return summaryOf(p, msg)
+}
+
+// summaryOf is the text of what a provider's compaction left in one of its answers, where it
+// can be read.
+func summaryOf(p ModelProvider, msg protocol.AssistantMessage) (string, bool) {
+	reader, ok := p.(SummaryReader)
+	if !ok || !p.Describe().Compaction.Readable {
+		return "", false
+	}
+	return reader.Summary(msg)
 }
 
 // ListSpecs returns sorted read-only metadata for all enabled providers.
@@ -306,7 +321,7 @@ func (r *ProviderRegistry) ListSpecs() []protocol.Provider {
 	defer r.mu.RUnlock()
 	out := make([]protocol.Provider, 0, len(r.providers))
 	for _, p := range r.providers {
-		out = append(out, p.Spec())
+		out = append(out, p.Describe().API())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -379,7 +394,7 @@ func (s *AccountService) GetProvider(id string) (protocol.Provider, error) {
 	if !ok {
 		return protocol.Provider{}, fmt.Errorf("%w: provider %q not found", ErrNotFound, id)
 	}
-	return p.Spec(), nil
+	return p.Describe().API(), nil
 }
 
 // CreateAccount verifies and creates a new api_key account.
@@ -391,7 +406,7 @@ func (s *AccountService) CreateAccount(ctx context.Context, principal protocol.P
 	if !ok {
 		return protocol.Account{}, fmt.Errorf("%w: provider %q not found", ErrNotFound, req.Provider)
 	}
-	spec := prov.Spec()
+	spec := prov.Describe()
 	if spec.Auth.Type != protocol.ProviderAuthAPIKey {
 		return protocol.Account{}, fmt.Errorf("%w: provider %q uses sign_in; use POST /v1/sign-ins", ErrInvalidRequest, req.Provider)
 	}
@@ -497,7 +512,7 @@ func (s *AccountService) UpdateAccount(ctx context.Context, principal protocol.P
 	if !ok {
 		return protocol.Account{}, fmt.Errorf("%w: provider %q not available", ErrUnavailable, existing.Provider)
 	}
-	spec := prov.Spec()
+	spec := prov.Describe()
 
 	updated := *existing
 	if req.Name != nil {
@@ -647,7 +662,7 @@ func (s *AccountService) StartSignIn(ctx context.Context, principal protocol.Pri
 	if !ok {
 		return protocol.SignIn{}, fmt.Errorf("%w: provider %q not found", ErrNotFound, providerID)
 	}
-	spec := prov.Spec()
+	spec := prov.Describe()
 	if spec.Auth.Type != protocol.ProviderAuthSignIn {
 		return protocol.SignIn{}, fmt.Errorf("%w: provider %q does not use sign_in auth", ErrInvalidRequest, providerID)
 	}

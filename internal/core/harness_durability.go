@@ -7,13 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 const (
@@ -433,7 +433,7 @@ func (h *Harness) hasUserMail(actorID string) bool {
 // compactAtFor is, for a provider that compacts inside, the size past which it is to compact
 // the conversation it keeps: the actor's threshold.
 func compactAtFor(prov ModelProvider, threshold int) int {
-	if prov.Spec().Capabilities.Compaction != protocol.CompactionInside {
+	if prov.Describe().Compaction.Mode != provider.CompactsInside {
 		return 0
 	}
 	return threshold
@@ -489,7 +489,7 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 		case "text":
 			out = append(out, p)
 		case "image":
-			if !modelTakes(target, model, "image") {
+			if !modelTakes(target, model, protocol.InputImage) {
 				out = append(out, protocol.ContentPart{
 					Type: "text",
 					Text: fmt.Sprintf("[image %s omitted: %s does not support images]", p.Filename, model),
@@ -504,7 +504,7 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 			}
 			out = append(out, hydrated)
 		case "file":
-			if !modelTakes(target, model, "file") {
+			if !modelTakes(target, model, protocol.InputFile) {
 				out = append(out, protocol.ContentPart{
 					Type: "text",
 					Text: fmt.Sprintf("[file %s omitted: %s does not support files]", p.Filename, model),
@@ -542,16 +542,11 @@ func computePromptFingerprint(systemPrompt string, tools []ToolSpec, webSearch b
 	return hex.EncodeToString(sum[:16])
 }
 
-// modelTakes says whether a provider's model takes a kind of input ("text", "image" or "file"),
-// as its catalog says. A model the catalog does not list takes text only.
-func modelTakes(prov ModelProvider, model, kind string) bool {
-	if kind == "text" {
+// modelTakes says whether a provider's model takes a kind of input. Every model takes text.
+func modelTakes(prov ModelProvider, model string, kind protocol.InputKind) bool {
+	if kind == protocol.InputText {
 		return true
 	}
-	for _, m := range prov.Spec().Models {
-		if m.ID == model {
-			return slices.Contains(m.Input, kind)
-		}
-	}
-	return false
+	m, ok := prov.Describe().Model(model)
+	return ok && m.Takes(kind)
 }

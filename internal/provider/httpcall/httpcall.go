@@ -1,4 +1,4 @@
-// Package httpcall is one call of a provider over HTTP ([PROV-024]): the request is sent and
+// Package httpcall is one call of a provider over HTTP: the request is sent and
 // the answer is read whole. A provider that answers as a stream of events is read to the end of
 // the stream; nothing is given of it meanwhile.
 //

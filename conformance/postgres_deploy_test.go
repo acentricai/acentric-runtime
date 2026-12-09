@@ -285,7 +285,7 @@ func TestServerPostgresFlagsAndSubscriptionGuard(t *testing.T) {
 
 	serverBin := harness.ServerBinaryPath(t)
 
-	// 1. --storage-backend=postgres + --enable-chatgpt must fail fast ([PROV-015] + [SRV-032]).
+	// 1. --storage-backend=postgres + --enable-chatgpt must fail fast ([SRV-032]).
 	cmd := exec.Command(serverBin,
 		"serve",
 		"--storage-backend=postgres",

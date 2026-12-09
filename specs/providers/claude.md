@@ -4,13 +4,57 @@ A Claude plan, signed in to through Claude Code, and called through the Claude A
 Code keeps the conversation as a session, and the engine sends it only what is new. Its models
 are Anthropic's, at Anthropic's prices.
 
-| Property          | Value                                  |
-| ----------------- | -------------------------------------- |
-| format            | `anthropic-messages`                   |
-| callIds           | `^[A-Za-z0-9_-]{1,64}$`                |
-| chargedPerToken   | no                                     |
-| needsSQLite       | yes                                    |
-| compaction        | `inside`                               |
+## Values
+
+Written from the adapter's description by `go run ./tools/providers`; see [Types](types.md#inside-the-engine).
+
+<!-- values -->
+| Provider | Value |
+| --- | --- |
+| `id` | `claude` |
+| `auth` | `sign_in`, `code` |
+| `plan` | yes |
+| `webSearch` | yes |
+| `format` | `anthropic-messages` |
+| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSQLite` | yes |
+| `renewBefore` | — |
+| `signedOutOnAuthFailure` | yes |
+| `compaction.mode` | `inside` |
+| `compaction.readable` | no |
+| `compaction.keptAtTurnChange` | no |
+| `cache.marked` | yes |
+| `cache.chosen` | no |
+
+| Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
+| --- | --- | --- | --- | --- | --- | --- |
+| `claude-fable-5-2` | Claude Fable 5.2 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `claude-opus-5-5` | Claude Opus 5.5 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `claude-sonnet-5-5` | Claude Sonnet 5.5 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `claude-haiku-5-5` | Claude Haiku 5.5 | 1,000,000 | 1,000,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+
+| Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `claude-fable-5-2` | yes | instructions, tools, webSearch, account | refused | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | no | no |
+| `claude-opus-5-5` | yes | instructions, tools, webSearch, account | stale | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | no | no |
+| `claude-sonnet-5-5` | yes | instructions, tools, webSearch, account | stale | `claude-sonnet-5-5`, `claude-haiku-5-5` | no | no |
+| `claude-haiku-5-5` | yes | instructions, tools, webSearch, account | stale | `claude-haiku-5-5` | no | no |
+
+| Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
+| --- | --- | --- | --- | --- | --- |
+| `claude-fable-5-2` | any | $8 | $40 | $0.2 | `5m` $10, `1h` $16 |
+| `claude-opus-5-5` | any | $4 | $20 | $0.2 | `5m` $5, `1h` $8 |
+| `claude-sonnet-5-5` | any | $2 | $10 | $0.1 | `5m` $2.5, `1h` $4 |
+| `claude-haiku-5-5` | up to 100,000 | $0.1 | $0.5 | $0.01 | `5m` $0.125, `1h` $0.2 |
+| `claude-haiku-5-5` | over 100,000 | $0.5 | $2.5 | $0.05 | `5m` $0.625, `1h` $1 |
+
+| Models | `multipliers` |
+| --- | --- |
+| `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | `service_tier` `standard` 1×; `service_tier` `batch` 0.5×; `inference_geo` `global` 1×; `inference_geo` `us` 1.1×; `speed` `standard` 1×; `speed` `fast` 2× |
+<!-- /values -->
+
+Without `drop_block`, which Claude Code does not send, Fable 5.2 refuses thinking sent after a
+change, and the others may read it.
 
 ## Requests
 

@@ -191,7 +191,6 @@ func ended(t *testing.T, actor protocol.Actor, want string) {
 }
 
 func TestClaudePlanFirstCallInASessionOfItsOwn(t *testing.T) {
-	harness.Spec(t, "PROV-018")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-of-the-host")
 	t.Setenv("TZ", "UTC")
 	env := startClaude(t, claudeSetup{})
@@ -329,7 +328,6 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 }
 
 func TestClaudePlanToolCallsAndTheirResults(t *testing.T) {
-	harness.Spec(t, "PROV-020")
 	env := startClaude(t, claudeSetup{})
 	env.fake.Script(t, harness.ClaudeCall("t1", "lookup_order", map[string]any{"id": 7}), harness.ClaudeText("It shipped."))
 	actorID := env.actor(t, "claude", "claude-opus-5-5")
@@ -351,7 +349,6 @@ func TestClaudePlanToolCallsAndTheirResults(t *testing.T) {
 }
 
 func TestClaudePlanMessageWhileToolsRunIsHeardAfterTheirResults(t *testing.T) {
-	harness.Spec(t, "PROV-020")
 	release := make(chan struct{})
 	running := make(chan struct{}, 1)
 	env := startClaude(t, claudeSetup{tool: func(json.RawMessage) protocol.CallOutcome {
@@ -380,7 +377,6 @@ func TestClaudePlanMessageWhileToolsRunIsHeardAfterTheirResults(t *testing.T) {
 }
 
 func TestClaudePlanResumesAfterARestartFromTheLog(t *testing.T) {
-	harness.Spec(t, "PROV-020")
 	before := startClaude(t, claudeSetup{})
 	before.fake.Script(t, harness.ClaudeCall("t1", "lookup_order", map[string]any{"id": 7}), harness.ClaudeText("It shipped."))
 	actorID := before.actor(t, "claude", "claude-opus-5-5")
@@ -413,7 +409,6 @@ func TestClaudePlanResumesAfterARestartFromTheLog(t *testing.T) {
 }
 
 func TestClaudePlanResumesFromClaudeCodesFileWhenTheLogLacksTheAnswer(t *testing.T) {
-	harness.Spec(t, "PROV-020")
 	before := startClaude(t, claudeSetup{})
 	before.fake.Script(t, harness.ClaudeText("Hello."))
 	actorID := before.actor(t, "claude", "claude-opus-5-5")
@@ -454,7 +449,6 @@ func TestClaudePlanResumesFromClaudeCodesFileWhenTheLogLacksTheAnswer(t *testing
 }
 
 func TestClaudePlanStartsAgainOnTheSameTranscriptWhenWhatItWasStartedWithChanges(t *testing.T) {
-	harness.Spec(t, "PROV-020")
 	env := startClaude(t, claudeSetup{})
 	env.fake.Script(t, harness.ClaudeText("Hello."), harness.ClaudeText("Hello again."))
 	actorID := env.actor(t, "claude", "claude-opus-5-5")
@@ -481,8 +475,6 @@ func TestClaudePlanStartsAgainOnTheSameTranscriptWhenWhatItWasStartedWithChanges
 }
 
 func TestClaudePlanWritesTheResultsAStoppedSessionWaitedForIntoItsTranscript(t *testing.T) {
-	harness.Spec(t, "PROV-020")
-	harness.Spec(t, "PROV-021")
 	// The session has nothing to do while the tool runs, longer than it is kept.
 	env := startClaude(t, claudeSetup{idle: 50 * time.Millisecond, tool: func(json.RawMessage) protocol.CallOutcome {
 		time.Sleep(400 * time.Millisecond)
@@ -515,7 +507,6 @@ func TestClaudePlanWritesTheResultsAStoppedSessionWaitedForIntoItsTranscript(t *
 }
 
 func TestClaudePlanStopsAnIdleSessionAndResumesItAtTheNextCall(t *testing.T) {
-	harness.Spec(t, "PROV-021")
 	env := startClaude(t, claudeSetup{idle: 50 * time.Millisecond})
 	env.fake.Script(t, harness.ClaudeText("One."), harness.ClaudeText("Two."))
 	actorID := env.actor(t, "claude", "claude-opus-5-5")
@@ -529,7 +520,6 @@ func TestClaudePlanStopsAnIdleSessionAndResumesItAtTheNextCall(t *testing.T) {
 }
 
 func TestClaudePlanKeepsOnlySoManySessions(t *testing.T) {
-	harness.Spec(t, "PROV-021")
 	env := startClaude(t, claudeSetup{maxSessions: 1})
 	env.fake.Script(t, harness.ClaudeText("A."), harness.ClaudeText("B."))
 	one := env.actor(t, "claude", "claude-opus-5-5")
@@ -543,8 +533,6 @@ func TestClaudePlanKeepsOnlySoManySessions(t *testing.T) {
 }
 
 func TestClaudePlanHandoffFromAnotherProviderAndBack(t *testing.T) {
-	harness.Spec(t, "PROV-020")
-	harness.Spec(t, "PROV-021")
 	env := startClaude(t, claudeSetup{providers: []protocol.AgentProviderDef{{ID: "fake"}, {ID: "claude"}}})
 	env.rt.DoJSON(t, env.rt.Client, http.MethodPost, "/v1/accounts", protocol.CreateAccountRequest{Provider: "fake", Name: "fake-default", APIKey: "valid-key"}, "", nil)
 	actorID := env.actor(t, "fake", "fake-default")
@@ -585,7 +573,6 @@ func TestClaudePlanHandoffFromAnotherProviderAndBack(t *testing.T) {
 }
 
 func TestClaudePlanDeletingAnActorStopsItsSession(t *testing.T) {
-	harness.Spec(t, "PROV-021")
 	env := startClaude(t, claudeSetup{})
 	env.fake.Script(t, harness.ClaudeText("Hi."))
 	actorID := env.actor(t, "claude", "claude-opus-5-5")
@@ -597,7 +584,6 @@ func TestClaudePlanDeletingAnActorStopsItsSession(t *testing.T) {
 }
 
 func TestClaudePlanSearchOfClaudeCodesOwnGoesOnWithoutTheEngine(t *testing.T) {
-	harness.Spec(t, "PROV-020")
 	harness.Spec(t, "HAR-028")
 	env := startClaude(t, claudeSetup{webSearch: true})
 	env.fake.Script(t,
@@ -622,7 +608,6 @@ func TestClaudePlanSearchOfClaudeCodesOwnGoesOnWithoutTheEngine(t *testing.T) {
 }
 
 func TestClaudePlanFailedCalls(t *testing.T) {
-	harness.Spec(t, "PROV-023")
 	harness.Spec(t, "HAR-028")
 	t.Run("signed out", func(t *testing.T) {
 		env := startClaude(t, claudeSetup{})
@@ -740,7 +725,6 @@ func TestClaudePlanFailedCalls(t *testing.T) {
 }
 
 func TestClaudePlanInstallsTheSDKFromItsLockfile(t *testing.T) {
-	harness.Spec(t, "PROV-018")
 	fake := harness.NewFakeClaude(t)
 	dataDir := filepath.Join(t.TempDir(), "data")
 	opts := *fake.Options(dataDir)
@@ -781,15 +765,12 @@ func TestClaudePlanInstallsTheSDKFromItsLockfile(t *testing.T) {
 }
 
 func TestClaudePlanSignIn(t *testing.T) {
-	harness.Spec(t, "PROV-018")
-	harness.Spec(t, "PROV-019")
-	harness.Spec(t, "PROV-022")
 	env := startClaude(t, claudeSetup{})
 	rt := env.rt
 	accounts := filepath.Join(env.dataDir, "claude", "accounts")
 	var p protocol.Provider
 	rt.GetJSON(t, "/v1/providers/claude", &p)
-	if p.Billing != protocol.BillingMetered || p.Auth.Flow != protocol.SignInFlowCode || p.Capabilities.Compaction != protocol.CompactionInside {
+	if p.Auth.Flow != protocol.SignInFlowCode || !p.WebSearch {
 		t.Fatalf("unexpected claude spec: %+v", p)
 	}
 	// The account signed in at the start: Claude's own sign-in, in a folder of its own.
@@ -842,7 +823,7 @@ func TestClaudePlanSignIn(t *testing.T) {
 		return len(entries) == 2
 	})
 
-	// [PROV-019] Signed in again in the account's own folder, which giving it up leaves.
+	// Signed in again in the account's own folder, which giving it up leaves.
 	again := start(protocol.StartSignInRequest{Account: env.account.ID})
 	if resp := rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sign-ins/"+again.ID, nil, "", nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("abandon re-auth: %d", resp.StatusCode)

@@ -1,7 +1,7 @@
 // Package providers_test proves specs/providers/. A test is named after what it proves: an
 // endpoint (`POST /v1/accounts`), and within it `who may`, a response's status, an error
 // (`409 name_taken`, or `400 invalid_request: <when>`), or a behaviour's title; or, at the top,
-// a behaviour of specs/providers/behaviour.md by its title.
+// a behaviour of a group of the API, or what a field of the types says, by its title.
 package providers_test
 
 import (
@@ -132,10 +132,10 @@ func keys(m map[string]any) []string {
 }
 
 var (
-	providerFields = []string{"id", "name", "auth", "billing", "capabilities", "models"}
+	providerFields = []string{"id", "name", "auth", "webSearch", "models"}
 	accountFields  = []string{"id", "provider", "name", "credential", "baseUrl", "signIn", "default", "actors", "createdAt"}
 	signInFields   = []string{"id", "provider", "flow", "url", "userCode", "account", "expiresAt"}
-	modelFields    = []string{"id", "name", "contextWindow?", "maxOutputTokens?", "input", "price?"}
+	modelFields    = []string{"id", "name", "contextWindow", "maxOutputTokens?", "input", "price?"}
 	priceFields    = []string{"input", "output", "cacheRead?", "cacheWrites?", "longContext?", "multipliers?"}
 	tierFields     = []string{"over", "input", "output", "cacheRead?", "cacheWrites?"}
 	writeFields    = []string{"retention", "ttl", "price"}

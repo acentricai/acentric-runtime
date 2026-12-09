@@ -22,9 +22,4 @@ func TestToolsInPlace(t *testing.T) {
 	if allowedTools(nil, false) != "none" {
 		t.Fatal("no tools allowed is a choice of none")
 	}
-	for _, m := range CatalogModels() {
-		if !rules.Model(m.ID).Reasoning.ToolsInPlace {
-			t.Errorf("%s takes tools in place", m.ID)
-		}
-	}
 }

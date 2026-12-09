@@ -24,7 +24,7 @@ type stepContext struct {
 	toolsInPlace ToolsChanger
 	webSearch    bool
 	// model is what the actor's model is declared to do.
-	model provider.ModelRules
+	model provider.Model
 	// reasoning is what is stored once the call is answered: the provider, account and prompt
 	// fingerprint it was made with, and the watermark it sent reasoning from.
 	reasoning ReasoningRecord
@@ -42,13 +42,17 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	if err != nil {
 		return nil, err
 	}
-	spec := prov.Spec()
+	desc := prov.Describe()
+	model, ok := desc.Model(actor.Model.ID)
+	if !ok {
+		return nil, &ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s is no longer one of %s's models", actor.Model.ID, desc.Name)}
+	}
 	st := &stepContext{
 		rc:           rc,
 		systemPrompt: h.buildSystemPrompt(actor, dep, prov),
 		tools:        h.buildOfferedTools(dep, prov, actor),
-		webSearch:    dep.Definition.WebSearch && spec.Capabilities.WebSearch,
-		model:        prov.Rules().Model(actor.Model.ID),
+		webSearch:    dep.Definition.WebSearch && desc.WebSearch,
+		model:        model,
 	}
 	state, err := h.loadReasoning(ctx, actor.ID)
 	if err != nil {
@@ -60,7 +64,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	if changer, ok := prov.(ToolsChanger); ok && st.model.Reasoning.ToolsInPlace {
 		st.toolsInPlace = changer
 		var sent []ToolSpec
-		if state.Provider == spec.ID && state.Tools != "" && json.Unmarshal([]byte(state.Tools), &sent) == nil &&
+		if state.Provider == desc.ID && state.Tools != "" && json.Unmarshal([]byte(state.Tools), &sent) == nil &&
 			computePromptFingerprint(st.systemPrompt, sent, st.webSearch) == state.Fingerprint {
 			st.sendTools = sent
 		}
@@ -71,7 +75,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 		return nil, err
 	}
 	from := state.ReasoningFrom
-	if state.Provider != "" && state.Provider != spec.ID {
+	if state.Provider != "" && state.Provider != desc.ID {
 		from = nextSeq
 	} else {
 		if st.bindsPrompt() && state.Fingerprint != "" && state.Fingerprint != fingerprint {
@@ -83,7 +87,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	}
 	st.reasoning = ReasoningRecord{
 		ActorID:       actor.ID,
-		Provider:      spec.ID,
+		Provider:      desc.ID,
 		Account:       rc.AccountID,
 		Fingerprint:   fingerprint,
 		ReasoningFrom: max(from, state.ReasoningFrom),
@@ -137,7 +141,7 @@ func (h *Harness) reproject(ctx context.Context, actor *ActorRecord, prov ModelP
 // was not given: the call's own tools and those its conversation added are what it has. Those
 // of them it may no longer call are left out of what the call allows.
 func (h *Harness) changeToolsInPlace(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
-	providerID := prov.Spec().ID
+	providerID := prov.Describe().ID
 	given := map[string]string{}
 	give := func(tools []ToolSpec) {
 		for _, t := range tools {
@@ -230,8 +234,7 @@ func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningR
 // compactWhenDue compacts the conversation before a call once it has grown past the model's
 // threshold ([HAR-021]). A provider that compacts inside keeps what it sends small itself.
 func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) error {
-	spec := prov.Spec()
-	if spec.Capabilities.Compaction == protocol.CompactionInside {
+	if prov.Describe().Compaction.Mode == provider.CompactsInside {
 		return nil
 	}
 	threshold, _, _ := compactionNumbers(dep, prov, actor.Model.ID)
@@ -261,9 +264,8 @@ func (h *Harness) afterCompaction(ctx context.Context, actor *ActorRecord, prov 
 // provider's came back with nothing. Nil when there was nothing to compact. Nothing is stored
 // unless all of it is: a compaction that fails leaves the conversation as it was.
 func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) (*CompactionRecord, error) {
-	spec := prov.Spec()
-	mode := spec.Capabilities.Compaction
-	if mode == protocol.CompactionInside {
+	compaction := prov.Describe().Compaction
+	if compaction.Mode == provider.CompactsInside {
 		return nil, nil
 	}
 	view := st.view
@@ -301,10 +303,10 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 	}
 	var plan *compactionPlan
 	if compactor, ok := prov.(NativeCompactor); ok {
-		switch mode {
-		case protocol.CompactionOlder:
-			plan = planOlder(view.entries, reserve, view.nextSeq, compactor, prov.Rules().Compaction.KeptAtTurnChange)
-		case protocol.CompactionAll:
+		switch compaction.Mode {
+		case provider.CompactsOlder:
+			plan = planOlder(view.entries, reserve, view.nextSeq, compactor, compaction.KeptAtTurnChange)
+		case provider.CompactsAll:
 			plan = planAll(view.entries, reserve, view.nextSeq, compactor)
 		}
 	}
@@ -392,7 +394,7 @@ func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov Mo
 // has where each was started), and, after a summary the provider did not write on a model
 // whose reasoning is bound to what came before it, moves the watermark past the turns that
 // were there before it: the provider would refuse their reasoning.
-func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, kind protocol.CompactionMode, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
+func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, kind protocol.CompactionKind, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
 	idHex, err := randomHex(13)
 	if err != nil {
 		return nil, err
@@ -405,7 +407,7 @@ func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov 
 		Replacement: encodeReplacement(items),
 		KeepFromSeq: keepFromSeq,
 		CreatedAt:   h.now().UnixMilli(),
-		Provider:    prov.Spec().ID,
+		Provider:    prov.Describe().ID,
 		Account:     st.rc.AccountID,
 	}
 	if err := h.store.CreateCompaction(ctx, rec); err != nil {

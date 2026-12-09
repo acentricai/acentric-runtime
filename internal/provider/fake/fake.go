@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ import (
 
 // Provider is a programmable ModelProvider for deterministic conformance tests.
 type Provider struct {
-	spec protocol.Provider
+	desc provider.Provider
 	now  func() time.Time
 
 	mu          sync.Mutex
@@ -31,7 +32,6 @@ type Provider struct {
 	scripted    []scriptedStep
 	requests    []core.GenerateRequest
 	onGenerate  func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error)
-	rules       provider.Rules
 }
 
 type scriptedStep struct {
@@ -41,26 +41,18 @@ type scriptedStep struct {
 
 var _ core.ModelProvider = (*Provider)(nil)
 
-// NewAPIKeyProvider creates a deterministic metered api_key provider.
+// NewAPIKeyProvider creates a deterministic api_key provider, charged by the token.
 func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Provider {
 	if now == nil {
 		now = time.Now
 	}
 	return &Provider{
-		spec: protocol.Provider{
-			ID:      id,
-			Name:    "Fake " + id,
-			Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: customBaseURL},
-			Billing: protocol.BillingMetered,
-			Capabilities: protocol.ProviderCapabilities{
-				WebSearch:  false,
-				Compaction: protocol.CompactionSummary,
-			},
-			Models: []protocol.ProviderModel{
-				{ID: id + "-default", Name: "Fake Default", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image"}, Price: fakePrices[id]},
-			},
-		},
-		rules:     fakeRules(true),
+		desc: description(provider.Provider{
+			ID:         id,
+			Name:       "Fake " + id,
+			Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: customBaseURL},
+			Compaction: provider.Compaction{Mode: provider.Summarized, Readable: true, KeptAtTurnChange: true},
+		}, model(id+"-default", "Fake Default", fakePrices[id], protocol.InputImage)),
 		now:       now,
 		validKeys: map[string]bool{"valid-key": true, "valid-key-2": true},
 	}
@@ -72,23 +64,43 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 		now = time.Now
 	}
 	return &Provider{
-		spec: protocol.Provider{
-			ID:      id,
-			Name:    "Fake Plan " + id,
-			Auth:    protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: flow},
-			Billing: protocol.BillingMetered,
-			Capabilities: protocol.ProviderCapabilities{
-				WebSearch:  true,
-				Compaction: protocol.CompactionAll,
-			},
-			Models: []protocol.ProviderModel{
-				{ID: id + "-plan", Name: "Fake Plan Model", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image", "file"}},
-			},
-		},
-		rules:       fakeRules(false),
+		desc: description(provider.Provider{
+			ID:         id,
+			Name:       "Fake Plan " + id,
+			Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: flow},
+			Plan:       true,
+			WebSearch:  true,
+			Compaction: provider.Compaction{Mode: provider.CompactsAll, Readable: true, KeptAtTurnChange: true},
+		}, model(id+"-plan", "Fake Plan Model", nil, protocol.InputImage, protocol.InputFile)),
 		now:         now,
 		validCode:   "good-code-123",
 		signInEmail: "plan-user@example.com",
+	}
+}
+
+// description is a fake's: it takes Anthropic's tool call IDs, its compaction blocks are read as
+// Anthropic's are, and its access tokens are renewed a minute before they end.
+func description(p provider.Provider, models ...provider.Model) provider.Provider {
+	p.Format = "fake-v1"
+	p.RenewBefore = time.Minute
+	p.Models = models
+	return p
+}
+
+// model is a fake's model: its reasoning is tied to everything, and refused after a change,
+// unless told otherwise.
+func model(id, name string, price *protocol.ModelPrice, takes ...protocol.InputKind) provider.Model {
+	return provider.Model{
+		ID: id, Name: name,
+		ContextWindow: 128_000, MaxOutput: 16_384,
+		Input:  append([]protocol.InputKind{protocol.InputText}, takes...),
+		Price:  price,
+		Levels: provider.Each(),
+		Reasoning: provider.Reasoning{
+			Kept:       true,
+			BoundTo:    provider.BoundToAll,
+			OnMismatch: provider.MismatchRefused,
+		},
 	}
 }
 
@@ -113,31 +125,40 @@ func (p *Provider) EndedCount() int {
 	return p.ended
 }
 
-// SetCompaction changes how the provider says it compacts a conversation ("older", "all",
-// "inside" or "summary"). Its native compaction keeps the answer's "compaction" items.
-func (p *Provider) SetCompaction(mode protocol.CompactionMode) {
+// SetCompaction changes how the provider compacts a conversation. Its own compaction keeps the
+// answer's "compaction" items.
+func (p *Provider) SetCompaction(mode provider.CompactionMode) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.spec.Capabilities.Compaction = mode
+	p.desc.Compaction.Mode = mode
+}
+
+// eachModel changes each of the provider's models.
+func (p *Provider) eachModel(change func(m *provider.Model)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	models := slices.Clone(p.desc.Models)
+	for i := range models {
+		change(&models[i])
+	}
+	p.desc.Models = models
 }
 
 // SetBindsReasoning changes whether the provider's models tie their reasoning to what came
 // before it.
 func (p *Provider) SetBindsReasoning(binds bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rules.Other.Reasoning.BoundTo = nil
-	if binds {
-		p.rules.Other.Reasoning.BoundTo = provider.BoundToAll
-	}
+	p.eachModel(func(m *provider.Model) {
+		m.Reasoning.BoundTo = nil
+		if binds {
+			m.Reasoning.BoundTo = provider.BoundToAll
+		}
+	})
 }
 
 // SetToolsInPlace sets whether the provider's models are given tools in their conversation, by
 // a message of its own, keeping their reasoning.
 func (p *Provider) SetToolsInPlace(inPlace bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rules.Other.Reasoning.ToolsInPlace = inPlace
+	p.eachModel(func(m *provider.Model) { m.Reasoning.ToolsInPlace = inPlace })
 }
 
 // ToolsChange is the fake's message that gives a model tools: the names of those it gives.
@@ -151,50 +172,28 @@ func (p *Provider) ToolsChange(_ string, tools []core.ToolSpec) map[string]any {
 
 // SetMaxInput sets the most tokens the provider's models read; zero is their whole window.
 func (p *Provider) SetMaxInput(tokens int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.rules.Other.MaxInput = tokens
+	p.eachModel(func(m *provider.Model) { m.MaxInput = tokens })
 }
 
-// SetModelInput sets what the provider's catalog says one of its models takes.
-func (p *Provider) SetModelInput(model string, input []string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	models := make([]protocol.ProviderModel, len(p.spec.Models))
-	copy(models, p.spec.Models)
-	for i := range models {
-		if models[i].ID == model {
-			models[i].Input = input
+// SetModelInput sets what one of the provider's models takes.
+func (p *Provider) SetModelInput(model string, input []protocol.InputKind) {
+	p.eachModel(func(m *provider.Model) {
+		if m.ID == model {
+			m.Input = input
 		}
-	}
-	p.spec.Models = models
+	})
 }
 
-// Rules is what the fake is declared to do: its models bind their reasoning to everything
-// unless told otherwise, it takes Anthropic's tool call IDs, and its compaction blocks are read
-// as Anthropic's are.
-func (p *Provider) Rules() provider.Rules {
+// Describe is the fake, as it is now set.
+func (p *Provider) Describe() provider.Provider {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.rules
+	return p.desc
 }
 
-func fakeRules(chargedPerToken bool) provider.Rules {
-	return provider.Rules{
-		Format:          "fake-v1",
-		CallIDs:         provider.AnyCallID,
-		ChargedPerToken: chargedPerToken,
-		RenewBefore:     time.Minute,
-		Compaction:      provider.CompactionRules{Summary: anthropic.CompactionSummary, KeptAtTurnChange: true},
-		Other: provider.ModelRules{
-			Levels: provider.Each(),
-			Reasoning: provider.ReasoningRules{
-				Kept:       true,
-				BoundTo:    provider.BoundToAll,
-				OnMismatch: provider.MismatchRefused,
-			},
-		},
-	}
+// Summary is the text of a compaction block, read as Anthropic's are.
+func (p *Provider) Summary(msg protocol.AssistantMessage) (string, bool) {
+	return anthropic.CompactionSummary(msg.Content)
 }
 
 // fakePrices are the fakes' models' prices, a million tokens: "fake" and "fake-alt" are priced,
@@ -210,7 +209,7 @@ func (p *Provider) priced(res core.GenerateResult, model string) core.GenerateRe
 	if res.Usage.Cost != nil {
 		return res
 	}
-	for _, m := range p.spec.Models {
+	for _, m := range p.desc.Models {
 		if m.ID == model && m.Price != nil {
 			usd := float64(res.Usage.Input)/1_000_000*m.Price.Input + float64(res.Usage.Output)/1_000_000*m.Price.Output
 			res.Usage.Cost = &protocol.Cost{USD: usd, Source: protocol.CostEstimated}
@@ -272,12 +271,6 @@ func (p *Provider) ResetRequests() {
 	p.requests = nil
 }
 
-func (p *Provider) Spec() protocol.Provider {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.spec
-}
-
 func (p *Provider) VerifyAPIKey(_ context.Context, apiKey protocol.Secret, _ string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -295,17 +288,17 @@ func (p *Provider) VerifyAPIKey(_ context.Context, apiKey protocol.Secret, _ str
 func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.spec.Auth.Type != protocol.ProviderAuthSignIn {
+	if p.desc.Auth.Type != protocol.ProviderAuthSignIn {
 		return core.PendingSignInData{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "not a sign_in provider"}
 	}
 	state := fmt.Sprintf("state_%d", p.now().UnixNano())
 	var userCode *string
-	if p.spec.Auth.Flow == protocol.SignInFlowDeviceCode {
+	if p.desc.Auth.Flow == protocol.SignInFlowDeviceCode {
 		uc := "ABCD-1234"
 		userCode = &uc
 	}
 	return core.PendingSignInData{
-		Flow:      p.spec.Auth.Flow,
+		Flow:      p.desc.Auth.Flow,
 		URL:       "https://auth.fake.example/authorize?state=" + state,
 		UserCode:  userCode,
 		ExpiresAt: p.now().Add(10 * time.Minute).UnixMilli(),
@@ -378,7 +371,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	return p.priced(core.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
-			Provider: p.spec.ID,
+			Provider: p.desc.ID,
 			API:      "fake-v1",
 			Model:    model,
 			Content: []map[string]any{
@@ -438,7 +431,7 @@ func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.As
 	}
 	return protocol.AssistantMessage{
 		Role:     "assistant",
-		Provider: p.spec.ID,
+		Provider: p.desc.ID,
 		API:      "fake-v1",
 		Model:    model,
 		Content:  content,

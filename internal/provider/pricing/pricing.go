@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 // Options is what one answer says beyond its usage.
@@ -26,7 +27,7 @@ type Options struct {
 func FloatPtr(v float64) *float64 { return &v }
 
 // ByModel is each model's price, by its ID, for those that have one.
-func ByModel(models []protocol.ProviderModel) map[string]*protocol.ModelPrice {
+func ByModel(models []provider.Model) map[string]*protocol.ModelPrice {
 	out := make(map[string]*protocol.ModelPrice, len(models))
 	for _, m := range models {
 		if m.Price != nil {
