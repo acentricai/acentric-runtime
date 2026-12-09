@@ -34,8 +34,9 @@ on every connection until it is acknowledged.
 ### A stop is kept until its machine connects
 
 A stop asked for while the machine is not connected is sent when it connects. Until then the
-command still runs. One asked for before the machine has said it has the command is sent again
-once it has.
+command still runs. A command whose stop was asked for before the engine sent it is `stopped`
+without being run; one whose stop was asked for before its machine said it had it is sent the
+stop again once it has.
 
 ## Sandboxes
 
