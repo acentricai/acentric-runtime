@@ -143,7 +143,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	downloadsDir := fs.String("downloads-dir", s.Downloads, "Directory holding bundled acentric-machine binaries (<dir>/<os>/<arch>/acentric-machine)")
 	releaseFeedURL := fs.String("release-feed", "", "A JSON release feed URL for /v1/updates in place of GitHub's releases")
 	updaterDir := fs.String("updater-dir", s.UpdaterDir, "Shared updater sidecar directory")
-	storageBackend := fs.String("storage-backend", s.StorageBackend, "Storage backend mode (sqlite or postgres; subscription providers require sqlite)")
+	storageBackend := fs.String("storage-backend", s.StorageBackend, "Storage backend mode (sqlite or postgres; plans require sqlite)")
 	databaseURL := fs.String("database-url", s.DatabaseURL, "PostgreSQL connection URL (enables postgres backend when postgres:// or postgresql://)")
 	enableChatGPT := fs.Bool("enable-chatgpt", s.ChatGPT, "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
 	enableClaude := fs.Bool("enable-claude", s.Claude != nil, "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")

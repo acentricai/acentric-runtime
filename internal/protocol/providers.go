@@ -96,7 +96,8 @@ type Provider struct {
 	Auth ProviderAuth `json:"auth"`
 	// Plan says its calls are paid by a subscription, not by the token. They are still priced as
 	// the API would price them, and recorded in usage; a dearer long-context price does not make
-	// it compact earlier (DearerAbove).
+	// it compact earlier (DearerAbove). Only a server on SQLite turns one on
+	// (core.ValidateProviderStorage).
 	Plan bool `json:"plan"`
 	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
 	// server's search.
@@ -104,8 +105,6 @@ type Provider struct {
 	// Format is the JSON shape its answers are stored in, and each stored answer's. Two
 	// providers can share one.
 	Format Format `json:"format"`
-	// NeedsSQLite says it keeps sign-ins or sessions that only a server on SQLite can hold.
-	NeedsSQLite bool `json:"needsSqlite"`
 	// RenewBefore is how many milliseconds before an account's access token ends it is renewed;
 	// zero when its accounts have none to renew.
 	RenewBefore int64 `json:"renewBefore"`

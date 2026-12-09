@@ -11,10 +11,9 @@ is inside the model. The engine acts on it and nothing else about a provider, an
 id                      string                `anthropic`, `openai`, `chatgpt`, `fireworks`, `claude`
 name                    string                To show
 auth                    ProviderAuth          How an account gets in
-plan                    boolean               Its calls are paid by a subscription, not by the token. They are still priced as the API would price them, and recorded in usage; a dearer `longContext` price does not make it compact earlier
+plan                    boolean               Its calls are paid by a subscription, not by the token. They are still priced as the API would price them, and recorded in usage; a dearer `longContext` price does not make it compact earlier. Only a server on SQLite turns one on (`[SRV-032]`)
 webSearch               boolean               It searches the web itself. An agent that searches, on a provider that does not, is given the server's search, and is refused while the server has none
 format                  "anthropic-messages" | "openai-responses" | "fireworks-responses"  The JSON shape its answers are stored in, and each stored answer's `format`. Two providers can share one: Anthropic and Claude, OpenAI and ChatGPT. An answer's content is read by its shape, not by who wrote it
-needsSqlite             boolean               It keeps sign-ins or sessions only one SQLite server holds: a server on Postgres that turns it on does not start
 renewBefore             ms                    How long before an access token ends it is renewed; 0 when its accounts have none
 signedOutOnAuthFailure  boolean               A call refused as unauthorised signs the account out, until it is signed in again
 compaction              ProviderCompaction    How its conversations are made shorter

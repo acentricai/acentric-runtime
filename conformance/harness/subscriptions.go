@@ -9,7 +9,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
 )
 
-// ValidateSubscriptionConfig exposes the single-node SQLite subscription gate to black-box conformance tests.
+// ValidateSubscriptionConfig exposes the rule that plans run only on SQLite to black-box conformance tests.
 func ValidateSubscriptionConfig(storageBackend string, enableChatGPT, enableClaude bool) error {
 	var enabled []protocol.Provider
 	if enableChatGPT {

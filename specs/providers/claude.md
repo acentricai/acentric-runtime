@@ -16,7 +16,6 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 | `plan` | yes |
 | `webSearch` | yes |
 | `format` | `anthropic-messages` |
-| `needsSqlite` | yes |
 | `renewBefore` | — |
 | `signedOutOnAuthFailure` | yes |
 | `compaction.mode` | `inside` |
