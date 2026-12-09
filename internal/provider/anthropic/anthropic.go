@@ -13,7 +13,6 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
@@ -155,7 +154,7 @@ const (
 // cacheMark marks what Anthropic is to keep of what it has read, to read again at a lower
 // price, for the retention the call asks for, one of its model's. Its model's first, which a
 // call that asks for none has, is Anthropic's own: the mark names no time.
-func cacheMark(retention string, m provider.Model) (map[string]any, error) {
+func cacheMark(retention string, m protocol.ProviderModel) (map[string]any, error) {
 	if retention == "" {
 		return map[string]any{"type": "ephemeral"}, nil
 	}
@@ -173,7 +172,7 @@ func cacheMark(retention string, m provider.Model) (map[string]any, error) {
 // Each stored answer is sent back exactly as it came, its thinking blocks included, whatever
 // model wrote it: the API drops, unbilled, a block the model cannot read, and a model that can
 // read it reasons on from it. Which answers lose their reasoning is the engine's to decide.
-func buildBody(req core.GenerateRequest, m provider.Model) (map[string]any, []string, error) {
+func buildBody(req core.GenerateRequest, m protocol.ProviderModel) (map[string]any, []string, error) {
 	ephemeral, err := cacheMark(req.CacheRetention, m)
 	if err != nil {
 		return nil, nil, err

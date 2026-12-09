@@ -2441,7 +2441,7 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 			// An access token is renewed when it has ended, or ends within the time its provider
 			// renews before.
 			prov, known := h.registry.Get(rec.Provider)
-			if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(prov.Describe().RenewBefore).UnixMilli() {
+			if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(time.Duration(prov.Describe().RenewBefore)*time.Millisecond).UnixMilli() {
 				if renewer, ok := prov.(CredentialRenewer); ok {
 					renewed, rErr := renewer.RenewAccount(ctx, raw)
 					if rErr != nil {

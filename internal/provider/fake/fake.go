@@ -13,13 +13,12 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 )
 
 // Provider is a programmable ModelProvider for deterministic conformance tests.
 type Provider struct {
-	desc provider.Provider
+	desc protocol.Provider
 	now  func() time.Time
 
 	mu          sync.Mutex
@@ -47,11 +46,11 @@ func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Pro
 		now = time.Now
 	}
 	return &Provider{
-		desc: description(provider.Provider{
+		desc: description(protocol.Provider{
 			ID:         id,
 			Name:       "Fake " + id,
 			Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: customBaseURL},
-			Compaction: provider.Compaction{Mode: provider.Summarized, Readable: true, KeptAtTurnChange: true},
+			Compaction: protocol.ProviderCompaction{Mode: protocol.CompactionSummary, Readable: true, KeptAtTurnChange: true},
 		}, model(id+"-default", "Fake Default", fakePrices[id], protocol.InputImage)),
 		now:       now,
 		validKeys: map[string]bool{"valid-key": true, "valid-key-2": true},
@@ -64,13 +63,13 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 		now = time.Now
 	}
 	return &Provider{
-		desc: description(provider.Provider{
+		desc: description(protocol.Provider{
 			ID:         id,
 			Name:       "Fake Plan " + id,
 			Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn, Flow: flow},
 			Plan:       true,
 			WebSearch:  true,
-			Compaction: provider.Compaction{Mode: provider.CompactsAll, Readable: true, KeptAtTurnChange: true},
+			Compaction: protocol.ProviderCompaction{Mode: protocol.CompactionAll, Readable: true, KeptAtTurnChange: true},
 		}, model(id+"-plan", "Fake Plan Model", nil, protocol.InputImage, protocol.InputFile)),
 		now:         now,
 		validCode:   "good-code-123",
@@ -80,26 +79,27 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 
 // description is a fake's: it takes Anthropic's tool call IDs, its compaction blocks are read as
 // Anthropic's are, and its access tokens are renewed a minute before they end.
-func description(p provider.Provider, models ...provider.Model) provider.Provider {
+func description(p protocol.Provider, models ...protocol.ProviderModel) protocol.Provider {
 	p.Format = "fake-v1"
-	p.RenewBefore = time.Minute
+	p.CallIDs = protocol.AnyCallID
+	p.RenewBefore = time.Minute.Milliseconds()
 	p.Models = models
 	return p
 }
 
 // model is a fake's model: its reasoning is tied to everything, and refused after a change,
 // unless told otherwise.
-func model(id, name string, price *protocol.ModelPrice, takes ...protocol.InputKind) provider.Model {
-	return provider.Model{
+func model(id, name string, price *protocol.ModelPrice, takes ...protocol.InputKind) protocol.ProviderModel {
+	return protocol.ProviderModel{
 		ID: id, Name: name,
 		ContextWindow: 128_000, MaxOutput: 16_384,
 		Input:  append([]protocol.InputKind{protocol.InputText}, takes...),
 		Price:  price,
-		Levels: provider.Each(),
-		Reasoning: provider.Reasoning{
+		Levels: protocol.EachLevel(),
+		Reasoning: protocol.ModelReasoning{
 			Kept:       true,
-			BoundTo:    provider.BoundToAll,
-			OnMismatch: provider.MismatchRefused,
+			BoundTo:    protocol.BoundToAll,
+			OnMismatch: protocol.MismatchRefused,
 		},
 	}
 }
@@ -127,14 +127,14 @@ func (p *Provider) EndedCount() int {
 
 // SetCompaction changes how the provider compacts a conversation. Its own compaction keeps the
 // answer's "compaction" items.
-func (p *Provider) SetCompaction(mode provider.CompactionMode) {
+func (p *Provider) SetCompaction(mode protocol.CompactionMode) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.desc.Compaction.Mode = mode
 }
 
 // eachModel changes each of the provider's models.
-func (p *Provider) eachModel(change func(m *provider.Model)) {
+func (p *Provider) eachModel(change func(m *protocol.ProviderModel)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	models := slices.Clone(p.desc.Models)
@@ -147,10 +147,10 @@ func (p *Provider) eachModel(change func(m *provider.Model)) {
 // SetBindsReasoning changes whether the provider's models tie their reasoning to what came
 // before it.
 func (p *Provider) SetBindsReasoning(binds bool) {
-	p.eachModel(func(m *provider.Model) {
+	p.eachModel(func(m *protocol.ProviderModel) {
 		m.Reasoning.BoundTo = nil
 		if binds {
-			m.Reasoning.BoundTo = provider.BoundToAll
+			m.Reasoning.BoundTo = protocol.BoundToAll
 		}
 	})
 }
@@ -158,7 +158,7 @@ func (p *Provider) SetBindsReasoning(binds bool) {
 // SetToolsInPlace sets whether the provider's models are given tools in their conversation, by
 // a message of its own, keeping their reasoning.
 func (p *Provider) SetToolsInPlace(inPlace bool) {
-	p.eachModel(func(m *provider.Model) { m.Reasoning.ToolsInPlace = inPlace })
+	p.eachModel(func(m *protocol.ProviderModel) { m.Reasoning.ToolsInPlace = inPlace })
 }
 
 // ToolsChange is the fake's message that gives a model tools: the names of those it gives.
@@ -172,12 +172,12 @@ func (p *Provider) ToolsChange(_ string, tools []core.ToolSpec) map[string]any {
 
 // SetMaxInput sets the most tokens the provider's models read; zero is their whole window.
 func (p *Provider) SetMaxInput(tokens int) {
-	p.eachModel(func(m *provider.Model) { m.MaxInput = tokens })
+	p.eachModel(func(m *protocol.ProviderModel) { m.MaxInput = tokens })
 }
 
 // SetModelInput sets what one of the provider's models takes.
 func (p *Provider) SetModelInput(model string, input []protocol.InputKind) {
-	p.eachModel(func(m *provider.Model) {
+	p.eachModel(func(m *protocol.ProviderModel) {
 		if m.ID == model {
 			m.Input = input
 		}
@@ -185,7 +185,7 @@ func (p *Provider) SetModelInput(model string, input []protocol.InputKind) {
 }
 
 // Describe is the fake, as it is now set.
-func (p *Provider) Describe() provider.Provider {
+func (p *Provider) Describe() protocol.Provider {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.desc

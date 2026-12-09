@@ -4,7 +4,7 @@ The Messages API at `https://api.anthropic.com`, called with an API key.
 
 ## Values
 
-Written from the adapter's record by `go run ./tools/providers`; see [Types](types.md#a-provider).
+Written from the adapter's object by `go run ./tools/providers`; see [Types](types.md#a-provider).
 
 <!-- values -->
 | Provider | Value |
@@ -14,8 +14,8 @@ Written from the adapter's record by `go run ./tools/providers`; see [Types](typ
 | `plan` | no |
 | `webSearch` | yes |
 | `format` | `anthropic-messages` |
-| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
-| `needsSQLite` | no |
+| `callIds` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSqlite` | no |
 | `renewBefore` | — |
 | `signedOutOnAuthFailure` | no |
 | `compaction.mode` | `older` |

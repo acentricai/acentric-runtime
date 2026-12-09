@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 const (
@@ -433,7 +432,7 @@ func (h *Harness) hasUserMail(actorID string) bool {
 // compactAtFor is, for a provider that compacts inside, the size past which it is to compact
 // the conversation it keeps: the actor's threshold.
 func compactAtFor(prov ModelProvider, threshold int) int {
-	if prov.Describe().Compaction.Mode != provider.CompactsInside {
+	if prov.Describe().Compaction.Mode != protocol.CompactionInside {
 		return 0
 	}
 	return threshold

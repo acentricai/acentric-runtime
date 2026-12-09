@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 // stepContext is what one model call of an actor is made with ([HAR-023]).
@@ -24,7 +23,7 @@ type stepContext struct {
 	toolsInPlace ToolsChanger
 	webSearch    bool
 	// model is what the actor's model is declared to do.
-	model provider.Model
+	model protocol.ProviderModel
 	// reasoning is what is stored once the call is answered: the provider, account and prompt
 	// fingerprint it was made with, and the watermark it sent reasoning from.
 	reasoning ReasoningRecord
@@ -81,7 +80,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 		if st.bindsPrompt() && state.Fingerprint != "" && state.Fingerprint != fingerprint {
 			from = nextSeq
 		}
-		if st.model.Binds(provider.BindsAccount) && state.Account != "" && rc.AccountID != "" && state.Account != rc.AccountID {
+		if st.model.Binds(protocol.BindsAccount) && state.Account != "" && rc.AccountID != "" && state.Account != rc.AccountID {
 			from = nextSeq
 		}
 	}
@@ -111,7 +110,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 // bindsPrompt says whether the model's reasoning is bound to what a call sends besides its
 // conversation: its instructions, its tools or its web search, which the fingerprint names.
 func (st *stepContext) bindsPrompt() bool {
-	return st.model.Binds(provider.BindsInstructions) || st.model.Binds(provider.BindsTools) || st.model.Binds(provider.BindsWebSearch)
+	return st.model.Binds(protocol.BindsInstructions) || st.model.Binds(protocol.BindsTools) || st.model.Binds(protocol.BindsWebSearch)
 }
 
 // level is the reasoning level the step's calls are sent with: the one they were sent with
@@ -234,7 +233,7 @@ func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningR
 // compactWhenDue compacts the conversation before a call once it has grown past the model's
 // threshold ([HAR-021]). A provider that compacts inside keeps what it sends small itself.
 func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) error {
-	if prov.Describe().Compaction.Mode == provider.CompactsInside {
+	if prov.Describe().Compaction.Mode == protocol.CompactionInside {
 		return nil
 	}
 	threshold, _, _ := compactionNumbers(dep, prov, actor.Model.ID)
@@ -265,7 +264,7 @@ func (h *Harness) afterCompaction(ctx context.Context, actor *ActorRecord, prov 
 // unless all of it is: a compaction that fails leaves the conversation as it was.
 func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) (*CompactionRecord, error) {
 	compaction := prov.Describe().Compaction
-	if compaction.Mode == provider.CompactsInside {
+	if compaction.Mode == protocol.CompactionInside {
 		return nil, nil
 	}
 	view := st.view
@@ -304,9 +303,9 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 	var plan *compactionPlan
 	if compactor, ok := prov.(NativeCompactor); ok {
 		switch compaction.Mode {
-		case provider.CompactsOlder:
+		case protocol.CompactionOlder:
 			plan = planOlder(view.entries, reserve, view.nextSeq, compactor, compaction.KeptAtTurnChange)
-		case provider.CompactsAll:
+		case protocol.CompactionAll:
 			plan = planAll(view.entries, reserve, view.nextSeq, compactor)
 		}
 	}
@@ -394,7 +393,7 @@ func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov Mo
 // has where each was started), and, after a summary the provider did not write on a model
 // whose reasoning is bound to what came before it, moves the watermark past the turns that
 // were there before it: the provider would refuse their reasoning.
-func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, kind protocol.CompactionKind, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
+func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, kind protocol.CompactionMode, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
 	idHex, err := randomHex(13)
 	if err != nil {
 		return nil, err

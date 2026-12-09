@@ -81,6 +81,8 @@ func TestAPI(t *testing.T) {
 			a.into(t, &raw)
 			for _, m := range raw.Models {
 				wantFields(t, m, modelFields...)
+				reasoning, _ := m["reasoning"].(map[string]any)
+				wantFields(t, reasoning, reasonFields...)
 				price, _ := m["price"].(map[string]any)
 				wantFields(t, price, priceFields...)
 				tiers, _ := price["longContext"].([]any)

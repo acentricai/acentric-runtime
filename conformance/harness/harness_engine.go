@@ -14,7 +14,6 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/fake"
 )
 
@@ -378,8 +377,8 @@ func (r *Runtime) fakeByID(id string) *fake.Provider {
 
 // SetFakeCompaction sets how a fake provider compacts a conversation: by its own compaction of
 // the whole conversation or of its older part, or by a summary the engine writes.
-func (r *Runtime) SetFakeCompaction(providerID string, kind protocol.CompactionKind) {
-	r.fakeByID(providerID).SetCompaction(provider.CompactionMode(kind))
+func (r *Runtime) SetFakeCompaction(providerID string, kind protocol.CompactionMode) {
+	r.fakeByID(providerID).SetCompaction(protocol.CompactionMode(kind))
 }
 
 // SetFakeBindsReasoning sets whether a fake provider's reasoning is bound to what came before it.

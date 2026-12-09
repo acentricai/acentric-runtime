@@ -5,29 +5,29 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
 
 // Description is OpenAI's API (specs/providers/openai.md). What its compaction leaves is sealed,
 // and cannot be read.
-func Description() provider.Provider {
-	return provider.Provider{
+func Description() protocol.Provider {
+	return protocol.Provider{
 		ID:         "openai",
 		Name:       "OpenAI",
 		Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
 		WebSearch:  true,
 		Format:     apiFormat,
-		Compaction: provider.Compaction{Mode: provider.CompactsAll},
+		CallIDs:    protocol.AnyCallID,
+		Compaction: protocol.ProviderCompaction{Mode: protocol.CompactionAll},
 		// On its own, up to the end of the newest message it can, for as long as
 		// prompt_cache_options.ttl says.
-		Cache:  provider.Cache{Chosen: true},
+		Cache:  protocol.ProviderCache{Chosen: true},
 		Models: Models(true),
 	}
 }
 
 // Describe is OpenAI's API.
-func (p *Provider) Describe() provider.Provider { return description }
+func (p *Provider) Describe() protocol.Provider { return description }
 
 var description = Description()
 
@@ -39,15 +39,15 @@ var description = Description()
 //
 // inPlace says a level and tools change by an item in the conversation: a plan's calls take
 // neither.
-func Models(inPlace bool) []provider.Model {
-	model := func(id, name string, price *protocol.ModelPrice, bound []provider.Binding, reads ...string) provider.Model {
-		m := provider.Model{
+func Models(inPlace bool) []protocol.ProviderModel {
+	model := func(id, name string, price *protocol.ModelPrice, bound []protocol.Binding, reads ...string) protocol.ProviderModel {
+		m := protocol.ProviderModel{
 			ID: id, Name: name,
 			ContextWindow: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
 			Input:  []protocol.InputKind{protocol.InputText, protocol.InputImage, protocol.InputFile},
 			Price:  price,
-			Levels: provider.Each(),
-			Reasoning: provider.Reasoning{
+			Levels: protocol.EachLevel(),
+			Reasoning: protocol.ModelReasoning{
 				Kept:         true,
 				BoundTo:      bound,
 				ReadableFrom: reads,
@@ -56,13 +56,13 @@ func Models(inPlace bool) []provider.Model {
 			},
 		}
 		if len(bound) > 0 {
-			m.Reasoning.OnMismatch = provider.MismatchDropped
+			m.Reasoning.OnMismatch = protocol.MismatchDropped
 		}
 		return m
 	}
-	return []provider.Model{
-		model("gpt-6.2-astra", "GPT-6.2 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), fastTiers), provider.BoundToAll, "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"),
-		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), fastTiers), provider.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
+	return []protocol.ProviderModel{
+		model("gpt-6.2-astra", "GPT-6.2 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), fastTiers), protocol.BoundToAll, "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"),
+		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), fastTiers), protocol.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
 		model("gpt-6.1-terra", "GPT-6.1 Terra", price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers), nil, "gpt-6.1-terra", "gpt-6-luna"),
 		model("gpt-6-luna", "GPT-6 Luna", price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers), nil, "gpt-6-luna"),
 	}
