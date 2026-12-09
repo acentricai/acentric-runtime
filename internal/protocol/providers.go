@@ -103,7 +103,8 @@ type Provider struct {
 	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
 	// server's search.
 	WebSearch bool `json:"webSearch"`
-	// Format is the shape its answers are stored in, such as "anthropic-messages".
+	// Format is the JSON shape its answers are stored in, and each stored answer's API, such as
+	// "anthropic-messages". Two providers can share one.
 	Format string `json:"format"`
 	// CallIDs is the pattern a tool call ID sent to it must match; another provider's IDs that
 	// do not are sent as new ones.

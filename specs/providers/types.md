@@ -13,7 +13,7 @@ name                    string                To show
 auth                    ProviderAuth          How an account gets in
 plan                    boolean               Its calls are paid by a subscription, not by the token. They are still priced as the API would price them, and recorded in usage; a dearer `longContext` price does not make it compact earlier
 webSearch               boolean               It searches the web itself. An agent that searches, on a provider that does not, is given the server's search, and is refused while the server has none
-format                  string                The shape its answers are stored in. Another provider's answers are sent to it as what they said and the tools they called, without their reasoning
+format                  string                The JSON shape its answers are stored in, and each stored answer's `api`: `anthropic-messages`, `openai-responses`, `fireworks-responses`. Two providers can share one. What an answer's content is, read by its shape, not by who wrote it
 callIds                 string                The pattern a tool call ID sent to it must match; another's that does not is sent as a new one
 needsSqlite             boolean               It keeps sign-ins or sessions only one SQLite server holds: a server on Postgres that turns it on does not start
 renewBefore             ms                    How long before an access token ends it is renewed; 0 when its accounts have none
