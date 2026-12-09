@@ -117,8 +117,7 @@ func (p *Provider) Spec() protocol.Provider {
 			// Claude Code keeps its own copy of the conversation, and compacts that.
 			Compaction: protocol.CompactionInside,
 		},
-		DefaultModel: "claude-opus-5-5",
-		Models:       p.models,
+		Models: p.models,
 	}
 }
 
@@ -137,7 +136,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		return core.GenerateResult{}, err
 	}
 	if req.Model == "" {
-		req.Model = p.Spec().DefaultModel
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
 	}
 	res, err := p.sessions.run(ctx, req, home)
 	if err != nil {

@@ -149,8 +149,7 @@ func (p *Provider) Spec() protocol.Provider {
 			Files:      true,
 			Compaction: protocol.CompactionAll,
 		},
-		DefaultModel: "gpt-6.2-sol",
-		Models:       p.models,
+		Models: p.models,
 	}
 }
 
@@ -431,7 +430,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	start := p.now()
 	model := req.Model
 	if model == "" {
-		model = p.Spec().DefaultModel
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
 	}
 
 	// ChatGPT plan preview constraints: stream:true, store:false, no max_output_tokens/metadata/temperature.

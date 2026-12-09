@@ -94,7 +94,6 @@ type Provider struct {
 	Auth         ProviderAuth         `json:"auth"`
 	Billing      BillingKind          `json:"billing"`
 	Capabilities ProviderCapabilities `json:"capabilities"`
-	DefaultModel string               `json:"defaultModel"`
 	Models       []ProviderModel      `json:"models"`
 }
 

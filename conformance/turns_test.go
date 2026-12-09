@@ -401,10 +401,11 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "parent"},
 		Inputs:       []protocol.AgentInputDef{{Type: "go", Schema: map[string]any{"type": "object"}}},
 		Subagents: []protocol.AgentSubagentDef{
-			{Alias: "worker", Agent: "worker", Description: "Works"},
-			{Alias: "builder", Agent: "builder", Description: "Builds on a machine"},
+			{Alias: "worker", Agent: "worker", Description: "Works", Creates: true},
+			{Alias: "builder", Agent: "builder", Description: "Builds on a machine", Creates: true},
 			{Alias: "strict", Agent: "strict", Description: "Configured", Creates: true},
-			{Alias: "ghost", Agent: "ghost", Description: "Never deployed"},
+			{Alias: "ghost", Agent: "ghost", Description: "Never deployed", Creates: true},
+			{Alias: "bare", Agent: "worker", Description: "Given no model", Creates: true},
 		},
 	}
 	childDef := func(text string, machine bool, configured bool) protocol.AgentDefinition {
@@ -419,7 +420,13 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 		return def
 	}
 	rt.RegisterScriptedBundle("// parent", parentDef, nil, func(alias string, _ json.RawMessage) protocol.CallOutcome {
-		return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"configuration":{"level":"bad"}}`)}
+		switch alias {
+		case "strict":
+			return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"model":{"provider":"fake-alt","id":"fake-alt-default"},"configuration":{"level":"bad"}}`)}
+		case "bare":
+			return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{}`)}
+		}
+		return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"model":{"provider":"fake-alt","id":"fake-alt-default"}}`)}
 	}, nil)
 	rt.RegisterScriptedBundle("// worker", childDef("worker", false, false), nil, nil, nil)
 	rt.RegisterScriptedBundle("// builder", childDef("builder", true, false), nil, nil, nil)
@@ -450,12 +457,13 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 		id, args, want string
 	}{
 		{"x1", `{"agent":"worker","name":"a","extra":1}`, "extra is not known"},
-		{"x2", `{"agent":"nope","name":"a"}`, "There is no agent nope for you to create one of. There are: worker, builder, strict, ghost"},
+		{"x2", `{"agent":"nope","name":"a"}`, "There is no agent nope for you to create one of. There are: worker, builder, strict, ghost, bare"},
 		{"x3", `{"agent":"worker","name":"parent"}`, "parent is what a subagent calls you"},
 		{"x4", `{"agent":"worker","name":"no spaces"}`, "name is 1 to 64 letters"},
 		{"x5", `{"agent":"worker","name":"a","params":5}`, "params is an object"},
 		{"x6", `{"agent":"ghost","name":"g"}`, "The agent ghost is not deployed, so none can be created"},
 		{"x7", `{"agent":"strict","name":"s"}`, "strict could not be created: its configuration is not valid"},
+		{"x7b", `{"agent":"bare","name":"n"}`, "bare could not be created: subagent.create has to give it a model, with provider and id"},
 		{"x8", `{"agent":"worker","name":"a"}`, "Created a, one of worker"},
 		{"x9", `{"agent":"worker","name":"a"}`, "You have a subagent a already. Send it a message with message_agent."},
 		{"x10", `{"agent":"builder","name":"b"}`, "Created b, one of builder"},

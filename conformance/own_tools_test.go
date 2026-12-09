@@ -23,7 +23,7 @@ func TestTheEngineOwnToolsAreOfferedWithTheirArguments(t *testing.T) {
 		Subagents: []protocol.AgentSubagentDef{
 			{Alias: "researcher", Agent: "researcher", Description: "Finds and reads sources", Creates: true,
 				Schema: map[string]any{"type": "object", "properties": map[string]any{"topic": map[string]any{"type": "string"}}}},
-			{Alias: "writer", Agent: "writer", Description: "Writes the report"},
+			{Alias: "writer", Agent: "writer", Description: "Writes the report", Creates: true},
 		},
 	}
 	rt.RegisterScriptedBundle("// lead", parentDef, nil, nil, nil)

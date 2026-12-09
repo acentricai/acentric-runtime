@@ -78,8 +78,7 @@ func (p *Provider) Spec() protocol.Provider {
 			Files:      false,
 			Compaction: protocol.CompactionSummary,
 		},
-		DefaultModel: "accounts/fireworks/models/kimi-k3p1-pro",
-		Models:       p.models,
+		Models: p.models,
 	}
 }
 
@@ -106,7 +105,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	start := time.Now()
 	model := req.Model
 	if model == "" {
-		model = p.Spec().DefaultModel
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
 	}
 
 	input := make([]map[string]any, 0, len(req.Messages))

@@ -26,7 +26,9 @@ func machineAgentDef(subagents ...protocol.AgentSubagentDef) protocol.AgentDefin
 func deployMachineAgent(t *testing.T, rt *harness.Runtime, name string, subagents ...protocol.AgentSubagentDef) protocol.DeployResponse {
 	t.Helper()
 	code := "// " + name
-	rt.RegisterScriptedBundle(code, machineAgentDef(subagents...), nil, nil, nil)
+	rt.RegisterScriptedBundle(code, machineAgentDef(subagents...), nil, func(string, json.RawMessage) protocol.CallOutcome {
+		return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"model":{"provider":"fake","id":"fake-default"}}`)}
+	}, nil)
 	var dep protocol.DeployResponse
 	if resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 		Agent: name, Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: code,

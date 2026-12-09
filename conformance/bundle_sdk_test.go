@@ -68,6 +68,7 @@ const badCases = [
   () => new Agent({ providers: [{ id: 'anthropic' }], instructions: 'hi', secrets: ['123BAD'] })[ENTRY].describe(),
   () => new Agent({ providers: [{ id: 'anthropic' }], instructions: 'hi', tools: { bash: { description: 'collide', schema: objSchema({}, {}), execute: () => 'x' } } })[ENTRY].describe(),
   () => new Agent({ providers: [{ id: 'anthropic' }], instructions: 'hi', inputs: { notice: { schema: objSchema({}, {}), handler: () => 'x' } } })[ENTRY].describe(),
+  () => new Agent({ providers: [{ id: 'anthropic' }], instructions: 'hi', subagents: { helper: { description: 'Helps' } } })[ENTRY].describe(),
 ];
 for (const fn of badCases) {
   assert.throws(fn, InvalidAgent);
@@ -103,7 +104,11 @@ const agent = new Agent({
     researcher: {
       description: 'Researches docs',
       schema: objSchema({ topic: { type: 'string' } }, { topic: { type: 'string' } }),
-      create: async ({ topic }) => ({ configuration: { topic } }),
+      create: async ({ topic }) => ({ model: { provider: 'anthropic', id: 'claude-sonnet-5-5' }, configuration: { topic } }),
+    },
+    bare: {
+      description: 'Given no model',
+      create: () => ({ configuration: {} }),
     },
   },
 });
@@ -162,7 +167,10 @@ const inputRes = await entry.call({ op: 'input.handle', type: 'ticket', payload:
 assert.deepEqual(inputRes, { ok: true, value: 'Ticket from sam@example.com' });
 
 const subRes = await entry.call({ op: 'subagent.create', alias: 'researcher', params: { topic: 'billing' } }, ctx, host, new AbortController().signal);
-assert.deepEqual(subRes, { ok: true, value: { configuration: { topic: 'billing' } } });
+assert.deepEqual(subRes, { ok: true, value: { model: { provider: 'anthropic', id: 'claude-sonnet-5-5' }, configuration: { topic: 'billing' } } });
+const bareRes = await entry.call({ op: 'subagent.create', alias: 'bare', params: {} }, ctx, host, new AbortController().signal);
+assert.equal(bareRes.ok, false);
+assert.match(bareRes.error.message, /must return a model with provider and id/);
 
 // SecretNotSet when declared secret is unset
 const unsetAgent = new Agent({

@@ -131,9 +131,9 @@ export interface Input<
 }
 
 export interface SpawnedActor {
-  readonly model?: {
-    readonly provider?: string;
-    readonly id?: string;
+  readonly model: {
+    readonly provider: string;
+    readonly id: string;
     readonly reasoning?: Reasoning;
   };
   readonly configuration?: JsonObject;
@@ -152,7 +152,7 @@ export interface Subagent<
   readonly agent?: string;
   readonly description: string;
   readonly schema?: S;
-  readonly create?: (
+  readonly create: (
     args: S extends StandardSchema ? OutputOf<S> : undefined,
     context: Context<TConfig, TMachine, TSecrets>,
   ) => SpawnedActor | Promise<SpawnedActor>;

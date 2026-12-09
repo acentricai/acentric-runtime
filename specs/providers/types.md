@@ -11,7 +11,6 @@ name          string                Its name, to show
 auth          ProviderAuth          How an account gets in
 billing       "metered"             Each call is priced at the API's prices, a plan's too
 capabilities  ProviderCapabilities  What it does itself
-defaultModel  string                The model an actor gets when it names none
 models        ProviderModel[]       The models it is known to have
 ```
 

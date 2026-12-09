@@ -258,7 +258,7 @@ func TestInterruptAbortAndSubagentTree(t *testing.T) {
 	}
 
 	rt.RegisterScriptedBundle("// parent", parentDef, nil, func(_ string, _ json.RawMessage) protocol.CallOutcome {
-		return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"inheritMcps":true}`)}
+		return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"model":{"provider":"fake","id":"fake-default"},"inheritMcps":true}`)}
 	}, nil)
 	rt.RegisterScriptedBundle("// worker", childDef, nil, nil, nil)
 

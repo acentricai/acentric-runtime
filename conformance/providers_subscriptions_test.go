@@ -34,8 +34,8 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 	rt.GetJSON(t, "/v1/providers/anthropic", &anthProv)
 	rt.GetJSON(t, "/v1/providers/openai", &oaiProv)
 
-	if anthProv.DefaultModel != "claude-opus-5-5" || len(anthProv.Models) != 4 {
-		t.Fatalf("unexpected anthropic catalog: default=%s len=%d", anthProv.DefaultModel, len(anthProv.Models))
+	if len(anthProv.Models) != 4 {
+		t.Fatalf("unexpected anthropic catalog: len=%d", len(anthProv.Models))
 	}
 	wantAnth := []string{"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
 	for i, id := range wantAnth {
@@ -44,8 +44,8 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 		}
 	}
 
-	if oaiProv.DefaultModel != "gpt-6.2-sol" || len(oaiProv.Models) != 4 {
-		t.Fatalf("unexpected openai catalog: default=%s len=%d", oaiProv.DefaultModel, len(oaiProv.Models))
+	if len(oaiProv.Models) != 4 {
+		t.Fatalf("unexpected openai catalog: len=%d", len(oaiProv.Models))
 	}
 	wantOAI := []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}
 	for i, id := range wantOAI {
@@ -190,8 +190,8 @@ func TestFireworksProviderContract(t *testing.T) {
 	if fwProv.Billing != protocol.BillingMetered || fwProv.Auth.Type != protocol.ProviderAuthAPIKey || !fwProv.Auth.CustomBaseURL || !fwProv.Capabilities.Images || fwProv.Capabilities.Files || fwProv.Capabilities.WebSearch {
 		t.Fatalf("unexpected fireworks metadata: %+v", fwProv)
 	}
-	if fwProv.DefaultModel != "accounts/fireworks/models/kimi-k3p1-pro" || len(fwProv.Models) != 4 {
-		t.Fatalf("unexpected fireworks catalog: default=%s len=%d", fwProv.DefaultModel, len(fwProv.Models))
+	if len(fwProv.Models) != 4 {
+		t.Fatalf("unexpected fireworks catalog: len=%d", len(fwProv.Models))
 	}
 
 	var mu sync.Mutex
@@ -285,7 +285,7 @@ func TestFireworksProviderContract(t *testing.T) {
 		forceStatus, forceBody = status, body
 		mu.Unlock()
 		_, err := rt.ProviderGenerate(t, harness.GenerateParams{
-			Provider: "fireworks", APIKey: "fw-secret", BaseURL: fwSrv.URL,
+			Provider: "fireworks", Model: "accounts/fireworks/models/kimi-k3p1-pro", APIKey: "fw-secret", BaseURL: fwSrv.URL,
 			Messages: []harness.TurnMessage{{Role: "user", Text: "err"}},
 		})
 		if err == nil || err.Kind != want {

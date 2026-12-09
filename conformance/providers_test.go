@@ -381,7 +381,7 @@ func TestProviderWireAdaptersAndCrossProviderProjection(t *testing.T) {
 
 	// Failure classification on Anthropic 429
 	_, pErr = rt.ProviderGenerate(t, harness.GenerateParams{
-		Provider: "anthropic", APIKey: "rate-limited", BaseURL: anthServer.URL,
+		Provider: "anthropic", Model: "claude-sonnet-5-5", APIKey: "rate-limited", BaseURL: anthServer.URL,
 		Messages: []harness.TurnMessage{{Role: "user", Text: "hi"}},
 	})
 	if pErr == nil || pErr.Kind != protocol.FailureRateLimit || !pErr.Retryable || pErr.RetryAfterMs != 7000 {

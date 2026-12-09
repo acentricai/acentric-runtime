@@ -212,6 +212,9 @@ export class Agent {
         if (typeof def.description !== 'string' || !def.description.trim()) {
           throw new InvalidAgent(`subagent "${alias}" requires a non-empty description`);
         }
+        if (typeof def.create !== 'function') {
+          throw new InvalidAgent(`subagent "${alias}" requires create, which gives it its model`);
+        }
         const agentName = def.agent === undefined ? alias : def.agent;
         if (typeof agentName !== 'string' || !agentName.trim()) {
           throw new InvalidAgent(`subagent "${alias}".agent must be a non-empty string`);
@@ -354,13 +357,14 @@ export class Agent {
     } else if (params !== null && params !== undefined && !(isPlainObject(params) && Object.keys(params).length === 0)) {
       return invalidOutcome([{ message: `subagent "${alias}" takes no parameters` }]);
     }
-    if (typeof def.create !== 'function') {
-      return { ok: true, value: {} };
-    }
     const runtimeCtx = this.#buildContext(context, host, signal);
     const spawned = await def.create(validatedArgs, runtimeCtx);
     if (!isJsonObject(spawned)) {
       return errOutcome('TypeError', `subagent "${alias}".create must return a JSON-safe SpawnedActor object`);
+    }
+    const model = spawned.model;
+    if (!isJsonObject(model) || typeof model.provider !== 'string' || !model.provider.trim() || typeof model.id !== 'string' || !model.id.trim()) {
+      return errOutcome('TypeError', `subagent "${alias}".create must return a model with provider and id`);
     }
     return { ok: true, value: spawned };
   }
