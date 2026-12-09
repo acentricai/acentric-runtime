@@ -33,8 +33,11 @@ type Hub struct {
 	waiters  map[string][]chan struct{}
 	cmdMu    sync.Mutex
 	commands map[string]map[string]*commandWait
-	auth     DaemonAuthenticator
-	toolHost core.ToolProxyHandler
+	// stopsAhead are stops asked for a command before the engine began waiting for it (its
+	// exec not yet on its way), by machine and command: the wait begins with its stop wanted.
+	stopsAhead map[string]map[string]bool
+	auth       DaemonAuthenticator
+	toolHost   core.ToolProxyHandler
 	// silence is how long a connection its daemon says nothing on is kept. A daemon pings well
 	// within it; one that stopped, as a sandbox that slept, is given up, so that the machine is
 	// seen offline and woken again.
@@ -56,10 +59,11 @@ var _ core.MachineTransport = (*Hub)(nil)
 // NewHub constructs a Machine WebSocket Hub.
 func NewHub() *Hub {
 	return &Hub{
-		conns:    make(map[string]*daemonConn),
-		waiters:  make(map[string][]chan struct{}),
-		commands: make(map[string]map[string]*commandWait),
-		silence:  DefaultSilenceTimeout,
+		conns:      make(map[string]*daemonConn),
+		waiters:    make(map[string][]chan struct{}),
+		commands:   make(map[string]map[string]*commandWait),
+		stopsAhead: make(map[string]map[string]bool),
+		silence:    DefaultSilenceTimeout,
 	}
 }
 
@@ -432,6 +436,13 @@ func (h *Hub) wait(machineID, actorID, task string, exec protocol.DaemonFrame, s
 		return w, false
 	}
 	w := &commandWait{actorID: actorID, task: task, exec: exec, started: started, onStarted: onStarted, done: make(chan struct{})}
+	if ahead := h.stopsAhead[machineID]; ahead[key] {
+		w.stopWanted = true
+		delete(ahead, key)
+		if len(ahead) == 0 {
+			delete(h.stopsAhead, machineID)
+		}
+	}
 	waits[key] = w
 	return w, true
 }
@@ -468,8 +479,9 @@ func (h *Hub) sendExec(ctx context.Context, dc *daemonConn, machineID string, w 
 			told = w.onStarted
 		}
 		w.started = true
-		// A stop asked for while the exec was on its way may have reached the machine first,
-		// which had no such command to stop: it is sent again now that the machine has it.
+		// A stop asked for before, or while the exec was on its way, may have reached the
+		// machine first, which had no such command to stop: it is sent again now that the
+		// machine has it.
 		stop = w.stopWanted
 	case resp.Type == "exec_started":
 		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: %s", core.ErrMachineRefused, resp.Error))
@@ -613,7 +625,16 @@ func (h *Hub) RunCommand(ctx context.Context, machineID string, req core.Machine
 		WantStdout: req.WantStdout,
 	}, false, req.OnStarted)
 	if fresh {
-		go h.sendExec(context.WithoutCancel(ctx), dc, machineID, w)
+		h.cmdMu.Lock()
+		stopped := w.stopWanted
+		if stopped {
+			// It was stopped before the machine ever had it.
+			h.settleWait(machineID, w, protocol.DaemonFrame{Status: protocol.CommandStopped, StoppedBy: "stop"}, nil)
+		}
+		h.cmdMu.Unlock()
+		if !stopped {
+			go h.sendExec(context.WithoutCancel(ctx), dc, machineID, w)
+		}
 	}
 	return h.outcome(ctx, machineID, w)
 }
@@ -628,8 +649,15 @@ func (h *Hub) StopCommand(ctx context.Context, machineID, actorID, cmdID string)
 		actorID = protocol.DaemonOwnActor
 	}
 	h.cmdMu.Lock()
-	if w := h.commands[machineID][commandKey(actorID, cmdID)]; w != nil {
+	key := commandKey(actorID, cmdID)
+	if w := h.commands[machineID][key]; w != nil {
 		w.stopWanted = true
+	} else {
+		// Asked for before the engine began waiting for it: kept for when it does.
+		if h.stopsAhead[machineID] == nil {
+			h.stopsAhead[machineID] = make(map[string]bool)
+		}
+		h.stopsAhead[machineID][key] = true
 	}
 	h.cmdMu.Unlock()
 	dc, err := h.getConn(machineID)
@@ -646,6 +674,7 @@ func (h *Hub) Forget(machineID string) {
 		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine was removed", core.ErrCommandLost))
 	}
 	delete(h.commands, machineID)
+	delete(h.stopsAhead, machineID)
 }
 
 func (h *Hub) ReadFile(ctx context.Context, machineID, path string, from, max int64) ([]byte, int64, error) {
