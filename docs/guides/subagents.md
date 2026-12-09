@@ -17,6 +17,7 @@ export default new Agent({
   subagents: {
     researcher: {
       description: 'Looks a question up on the web and reports back.',
+      create: () => ({ model: { provider: 'anthropic', id: 'claude-sonnet-5-5' } }),
     },
   },
 });
@@ -35,10 +36,11 @@ started.
 
 ## What a subagent is created with
 
-Without `create`, a subagent is created on its agent's first provider and that provider's
-default model, at `medium`, with the spawning actor's model accounts, and, when its agent has
-`machine: true`, on the spawning actor's machine, in the same directory. `schema` and `create`
-let you decide, from what the model gives and from the spawning actor's context:
+Every subagent has a `create`, which gives it its model: a provider has no default model, as an
+actor created through the API has to name one. Whatever else `create` leaves out, the subagent
+gets the spawning actor's model accounts, and, when its agent has `machine: true`, the spawning
+actor's machine, in the same directory. `schema` and `create` let you decide, from what the
+model gives and from the spawning actor's context:
 
 ```ts
 subagents: {
@@ -47,7 +49,7 @@ subagents: {
     description: 'For questions that need a long look.',
     schema: z.object({ topic: z.enum(['legal', 'technical']) }),
     create: ({ topic }, context) => ({
-      model: { reasoning: 'high' },
+      model: { provider: 'anthropic', id: 'claude-opus-5-5', reasoning: 'high' },
       machine: null,
       configuration: { topic, for: context.actor.name },
     }),
@@ -59,7 +61,7 @@ subagents: {
 
 | Field           | Left out                                                                  |
 | --------------- | ------------------------------------------------------------------------- |
-| `model`         | `{ provider, id, reasoning }`, each left out as above.                    |
+| `model`         | Required, with `provider` and `id`. `reasoning` is `medium` when left out. |
 | `configuration` | None: the subagent's own schema fills in its defaults.                    |
 | `machine`       | The spawning actor's machine, directory and variables. `null` gives it none. |
 | `secrets`       | The subagent's agent's own.                                               |

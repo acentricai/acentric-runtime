@@ -58,7 +58,6 @@ func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Pro
 				Files:      false,
 				Compaction: protocol.CompactionSummary,
 			},
-			DefaultModel: id + "-default",
 			Models: []protocol.ProviderModel{
 				{ID: id + "-default", Name: "Fake Default", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image"}, Price: fakePrices[id]},
 			},
@@ -86,7 +85,6 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 				Files:      true,
 				Compaction: protocol.CompactionAll,
 			},
-			DefaultModel: id + "-plan",
 			Models: []protocol.ProviderModel{
 				{ID: id + "-plan", Name: "Fake Plan Model", ContextWindow: 128_000, MaxOutputTokens: 16_384, Input: []string{"text", "image", "file"}},
 			},
@@ -356,6 +354,9 @@ func (p *Provider) EndAccount(_ context.Context, _ []byte) error {
 }
 
 func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+	if req.Model == "" {
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+	}
 	p.mu.Lock()
 	p.requests = append(p.requests, req)
 	hook := p.onGenerate
@@ -368,9 +369,6 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	p.mu.Unlock()
 
 	model := req.Model
-	if model == "" {
-		model = p.spec.DefaultModel
-	}
 	if hook != nil {
 		res, err := hook(ctx, req)
 		return p.priced(res, model), err

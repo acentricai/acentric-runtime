@@ -119,8 +119,7 @@ func (p *Provider) Spec() protocol.Provider {
 			Files:      true,
 			Compaction: protocol.CompactionOlder,
 		},
-		DefaultModel: "claude-opus-5-5",
-		Models:       p.models,
+		Models: p.models,
 	}
 }
 
@@ -146,7 +145,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	start := time.Now()
 	model := req.Model
 	if model == "" {
-		model = p.Spec().DefaultModel
+		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
 	}
 	payload, betas, err := buildBody(req, model, p.models)
 	if err != nil {

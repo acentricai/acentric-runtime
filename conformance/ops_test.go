@@ -48,8 +48,10 @@ func TestUsageRecordingAggregationScopingAndSurvival(t *testing.T) {
 		Providers:    []protocol.AgentProviderDef{{ID: "fake", Compaction: map[string]protocol.ModelCompaction{"fake-default": {RetainRecentTokens: &keep}}}},
 		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Parent."},
 		Inputs:       []protocol.AgentInputDef{{Type: "message", Schema: map[string]any{"type": "object"}}},
-		Subagents:    []protocol.AgentSubagentDef{{Alias: "worker", Agent: "worker-agent", Description: "Worker subagent"}},
-	}, nil, nil, nil)
+		Subagents:    []protocol.AgentSubagentDef{{Alias: "worker", Agent: "worker-agent", Description: "Worker subagent", Creates: true}},
+	}, nil, func(string, json.RawMessage) protocol.CallOutcome {
+		return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"model":{"provider":"fake","id":"fake-default"}}`)}
+	}, nil)
 	var parentDep protocol.DeployResponse
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
 		Agent: "parent-agent", Code: parentCode, Manifest: protocol.DeploymentManifest{Protocol: protocol.BundleProtocolVersion},

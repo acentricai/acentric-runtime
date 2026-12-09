@@ -120,7 +120,7 @@ func TestProviderCallLimitsAndRetryAfter(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(100*time.Millisecond, cancel)
 	_, err := rt.ProviderGenerateRaw(t, harness.GenerateParams{
-		Provider: "anthropic", APIKey: "k", BaseURL: api.server.URL, Messages: hi, Context: ctx,
+		Provider: "anthropic", Model: "claude-sonnet-5-5", APIKey: "k", BaseURL: api.server.URL, Messages: hi, Context: ctx,
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected a cancelled call to end with the cancellation, got %v", err)
@@ -263,6 +263,19 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("A call has to name its model", func(t *testing.T) {
+		sent := func() int { api.mu.Lock(); defer api.mu.Unlock(); return len(api.bodies) }
+		before := sent()
+		for _, provider := range []string{"anthropic", "openai", "chatgpt", "fireworks"} {
+			_, pe := rt.ProviderGenerate(t, harness.GenerateParams{Provider: provider, APIKey: "k", BaseURL: api.server.URL, Messages: hi})
+			if pe == nil || pe.Kind != protocol.FailureInvalidRequest {
+				t.Fatalf("%s: expected a call with no model to be invalid_request, got %+v", provider, pe)
+			}
+		}
+		if sent() != before {
+			t.Fatalf("expected nothing sent, got %d calls", sent()-before)
+		}
+	})
 	t.Run("A call cannot ask how long its cache is kept", func(t *testing.T) {
 		sent := func() int { api.mu.Lock(); defer api.mu.Unlock(); return len(api.bodies) }
 		before := sent()
@@ -399,7 +412,7 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 		}
 	})
 	_, pe = rt.ProviderGenerate(t, harness.GenerateParams{
-		Provider: "fireworks", APIKey: "k", BaseURL: api.server.URL,
+		Provider: "fireworks", Model: "accounts/fireworks/models/kimi-k3p1-pro", APIKey: "k", BaseURL: api.server.URL,
 		Messages: []harness.TurnMessage{{Role: "user", Parts: []protocol.ContentPart{{Type: "file", MediaType: "application/pdf", Data: "JVBERg=="}}}},
 	})
 	if pe == nil || pe.Kind != protocol.FailureInvalidRequest {
@@ -613,7 +626,7 @@ data: {"type":"message_stop"}
 	message(`{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"read"}],"usage":{"input_tokens":1,"output_tokens":1}}`)
 	plain := base64.StdEncoding.EncodeToString([]byte("héllo notes"))
 	_, pe = rt.ProviderGenerate(t, harness.GenerateParams{
-		Provider: "anthropic", APIKey: "k", BaseURL: api.server.URL,
+		Provider: "anthropic", Model: "claude-sonnet-5-5", APIKey: "k", BaseURL: api.server.URL,
 		Messages: []harness.TurnMessage{{Role: "user", Parts: []protocol.ContentPart{
 			{Type: "file", MediaType: "text/plain", Filename: "notes.txt", Data: plain},
 			{Type: "file", MediaType: "application/pdf", URL: "https://files.example/report.pdf"},
@@ -632,7 +645,7 @@ data: {"type":"message_stop"}
 		t.Fatalf("unexpected document blocks: %s", got)
 	}
 	_, pe = rt.ProviderGenerate(t, harness.GenerateParams{
-		Provider: "anthropic", APIKey: "k", BaseURL: api.server.URL,
+		Provider: "anthropic", Model: "claude-sonnet-5-5", APIKey: "k", BaseURL: api.server.URL,
 		Messages: []harness.TurnMessage{{Role: "user", Parts: []protocol.ContentPart{
 			{Type: "file", MediaType: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe})},
 		}}},

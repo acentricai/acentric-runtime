@@ -71,6 +71,13 @@ longer signed out (`signIn.signedOut`).
 
 Sign-ins are kept in the server's memory only. After a restart, one is started again.
 
+## Calls
+
+### A call has to name its model
+
+A provider has no model of its own to fall back on. A call that names none is `invalid_request`,
+and nothing is sent. An actor always has a model, given when it is created.
+
 ## Plan providers
 
 ### Plan providers are off unless turned on

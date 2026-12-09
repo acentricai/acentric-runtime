@@ -4,7 +4,7 @@ Defines LLM **providers**, configured **accounts**, unified **sign-ins**, and th
 
 ## 1. Providers Catalog
 
-- `[PROV-001]` `GET /v1/providers` returns `200 OK` with `{ items: Provider[] }` listing all enabled providers (each with `id`, `name`, `auth`, `billing`, `capabilities`, `defaultModel`, and `models` catalog). `GET /v1/providers/{provider}` returns `200 OK` with `Provider`, or `404 not_found` for an unknown provider ID. Requires authentication.
+- `[PROV-001]` `GET /v1/providers` returns `200 OK` with `{ items: Provider[] }` listing all enabled providers (each with `id`, `name`, `auth`, `billing`, `capabilities`, and `models` catalog; a provider has no default model). `GET /v1/providers/{provider}` returns `200 OK` with `Provider`, or `404 not_found` for an unknown provider ID. Requires authentication.
 
 ## 2. Accounts
 

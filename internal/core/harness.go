@@ -1129,20 +1129,13 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 		return failed("%s could not be created: its agent declares no provider", kind)
 	}
 
-	model := protocol.ActorModel{Provider: def.Providers[0].ID, Reasoning: protocol.ReasoningMedium}
-	if spawned.Model != nil && spawned.Model.Provider != "" {
-		model.Provider = spawned.Model.Provider
+	// Its model is the spawning agent's to say, as it is for an actor created through the API.
+	if spawned.Model == nil || strings.TrimSpace(spawned.Model.Provider) == "" || strings.TrimSpace(spawned.Model.ID) == "" {
+		return failed("%s could not be created: subagent.create has to give it a model, with provider and id", kind)
 	}
-	if prov, ok := h.registry.Get(model.Provider); ok {
-		model.ID = prov.Spec().DefaultModel
-	}
-	if spawned.Model != nil {
-		if spawned.Model.ID != "" {
-			model.ID = spawned.Model.ID
-		}
-		if spawned.Model.Reasoning != "" {
-			model.Reasoning = spawned.Model.Reasoning
-		}
+	model := *spawned.Model
+	if model.Reasoning == "" {
+		model.Reasoning = protocol.ReasoningMedium
 	}
 	if err := h.actors.validateActorModel(def, model); err != nil {
 		return failed("%s could not be created: %v", kind, err)
