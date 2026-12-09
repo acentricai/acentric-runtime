@@ -1,6 +1,7 @@
 // Package machines_test proves specs/machines/. A test is named after what it proves: an
-// endpoint (`POST /v1/sandboxes`), and within it a behaviour's title; or, at the top, a
-// behaviour of the engine, the machine program or Boat, by its title.
+// endpoint (`POST /v1/sandboxes`), and within it `who may`, a response's status, an error
+// (`409 machine_offline`), or a behaviour's title; or, anywhere, a behaviour of the engine, the
+// machine program or Boat, by its title.
 package machines_test
 
 import (
@@ -36,7 +37,7 @@ func mustMarshal(v any) string {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

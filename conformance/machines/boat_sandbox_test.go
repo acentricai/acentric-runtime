@@ -448,252 +448,262 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestBoatSandboxProviderCatalogSizingAndStateMapping(t *testing.T) {
+	t.Run("A size is checked before the provider is asked", func(t *testing.T) {
+		t.Run("An account is checked with `GET /me`", func(t *testing.T) {
+			t.Run("Boat's states are the engine's", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	rt := harness.StartWithOptions(t, harness.RuntimeOptions{BoatURL: fb.URL()})
-	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
-	rt.BundleMachineBinary("linux", "amd64", []byte("#!/bin/sh\necho acentric-machine-linux-amd64\n"))
+				fb := newFakeBoatServer(t)
+				rt := harness.StartWithOptions(t, harness.RuntimeOptions{BoatURL: fb.URL()})
+				rt.SetupOwner(t, "owner@example.com", "strong-password-1")
+				rt.BundleMachineBinary("linux", "amd64", []byte("#!/bin/sh\necho acentric-machine-linux-amd64\n"))
 
-	// 1. Docker is NOT shipped; Boat IS the built-in cloud sandbox provider.
-	resp := rt.GetJSON(t, "/v1/sandbox-providers/docker", nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected docker provider removed (404), got %d", resp.StatusCode)
-	}
-	var boatProv protocol.SandboxProvider
-	resp = rt.GetJSON(t, "/v1/sandbox-providers/boat", &boatProv)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected boat provider 200, got %d", resp.StatusCode)
-	}
-	if boatProv.Idle != protocol.SandboxIdleProvider || boatProv.DefaultSize != "default" {
-		t.Fatalf("unexpected boat provider: %+v", boatProv)
-	}
-	if len(boatProv.Sizes) != 4 {
-		t.Fatalf("expected 4 Boat sizes, got %+v", boatProv.Sizes)
-	}
+				// 1. Docker is NOT shipped; Boat IS the built-in cloud sandbox provider.
+				resp := rt.GetJSON(t, "/v1/sandbox-providers/docker", nil)
+				if resp.StatusCode != http.StatusNotFound {
+					t.Fatalf("expected docker provider removed (404), got %d", resp.StatusCode)
+				}
+				var boatProv protocol.SandboxProvider
+				resp = rt.GetJSON(t, "/v1/sandbox-providers/boat", &boatProv)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("expected boat provider 200, got %d", resp.StatusCode)
+				}
+				if boatProv.Idle != protocol.SandboxIdleProvider || boatProv.DefaultSize != "default" {
+					t.Fatalf("unexpected boat provider: %+v", boatProv)
+				}
+				if len(boatProv.Sizes) != 4 {
+					t.Fatalf("expected 4 Boat sizes, got %+v", boatProv.Sizes)
+				}
 
-	// 2. Bad API key rejected on account creation (401 -> provider failure).
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
-		Provider: "boat", Name: "bad-boat", APIKey: "wrong-key",
-	}, "", nil)
-	if resp.StatusCode == http.StatusCreated {
-		t.Fatalf("expected invalid Boat API key to fail account creation")
-	}
+				// 2. Bad API key rejected on account creation (401 -> provider failure).
+				resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
+					Provider: "boat", Name: "bad-boat", APIKey: "wrong-key",
+				}, "", nil)
+				if resp.StatusCode == http.StatusCreated {
+					t.Fatalf("expected invalid Boat API key to fail account creation")
+				}
 
-	// 3. Valid Boat account verifies via GET /me (email) AND automatically builds `base` snapshot!
-	var acc protocol.SandboxAccount
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
-		Provider: "boat", Name: "prod-boat", APIKey: "boat-secret-key",
-	}, "", &acc)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 creating Boat account, got %d", resp.StatusCode)
-	}
-	if acc.Account == nil || *acc.Account != "ops@boat.test" {
-		t.Fatalf("expected WhoAmI label ops@boat.test, got %+v", acc.Account)
-	}
+				// 3. Valid Boat account verifies via GET /me (email) AND automatically builds `base` snapshot!
+				var acc protocol.SandboxAccount
+				resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
+					Provider: "boat", Name: "prod-boat", APIKey: "boat-secret-key",
+				}, "", &acc)
+				if resp.StatusCode != http.StatusCreated {
+					t.Fatalf("expected 201 creating Boat account, got %d", resp.StatusCode)
+				}
+				if acc.Account == nil || *acc.Account != "ops@boat.test" {
+					t.Fatalf("expected WhoAmI label ops@boat.test, got %+v", acc.Account)
+				}
 
-	// 4. A size Boat does not have is refused before Boat is called.
-	var sizeErr protocol.ErrorEnvelope
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "bad-size", Size: "mega",
-	}, "", &sizeErr)
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(sizeErr.Error.Message, "small (2 vCPU, 4 GB)") {
-		t.Fatalf("expected 400 naming Boat's sizes for an unknown size, got %d %+v", resp.StatusCode, sizeErr)
-	}
+				// 4. A size Boat does not have is refused before Boat is called.
+				var sizeErr protocol.ErrorEnvelope
+				resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+					Agents:  protocol.AllAgents(),
+					Account: acc.ID, Name: "bad-size", Size: "mega",
+				}, "", &sizeErr)
+				if resp.StatusCode != http.StatusBadRequest || !strings.Contains(sizeErr.Error.Message, "small (2 vCPU, 4 GB)") {
+					t.Fatalf("expected 400 naming Boat's sizes for an unknown size, got %d %+v", resp.StatusCode, sizeErr)
+				}
 
-	// 5. Canonical Boat state mapping covers all documented Boat states + 404 -> gone.
-	cases := map[string]protocol.SandboxState{
-		"init":         protocol.SandboxStarting,
-		"provisioning": protocol.SandboxStarting,
-		"provisioned":  protocol.SandboxStarting,
-		"cloning":      protocol.SandboxStarting,
-		"ready":        protocol.SandboxRunning,
-		"idle":         protocol.SandboxRunning,
-		"running":      protocol.SandboxRunning,
-		"archiving":    protocol.SandboxStopping,
-		"archived":     protocol.SandboxStopped,
-		"error":        protocol.SandboxError,
-		"cancelled":    protocol.SandboxGone,
-		"weird":        protocol.SandboxUnknown,
-	}
-	for raw, want := range cases {
-		if got := harness.MapBoatState(raw); got != want {
-			t.Fatalf("MapBoatState(%q): want %q got %q", raw, want, got)
-		}
-	}
-	st404, err := harness.BoatSandboxState(context.Background(), fb.URL(), "boat-secret-key", "sbx_nonexistent")
-	if err != nil || st404 != protocol.SandboxGone {
-		t.Fatalf("expected 404 sandbox state to map to gone, got st=%q err=%v", st404, err)
-	}
+				// 5. Canonical Boat state mapping covers all documented Boat states + 404 -> gone.
+				cases := map[string]protocol.SandboxState{
+					"init":         protocol.SandboxStarting,
+					"provisioning": protocol.SandboxStarting,
+					"provisioned":  protocol.SandboxStarting,
+					"cloning":      protocol.SandboxStarting,
+					"ready":        protocol.SandboxRunning,
+					"idle":         protocol.SandboxRunning,
+					"running":      protocol.SandboxRunning,
+					"archiving":    protocol.SandboxStopping,
+					"archived":     protocol.SandboxStopped,
+					"error":        protocol.SandboxError,
+					"cancelled":    protocol.SandboxGone,
+					"weird":        protocol.SandboxUnknown,
+				}
+				for raw, want := range cases {
+					if got := harness.MapBoatState(raw); got != want {
+						t.Fatalf("MapBoatState(%q): want %q got %q", raw, want, got)
+					}
+				}
+				st404, err := harness.BoatSandboxState(context.Background(), fb.URL(), "boat-secret-key", "sbx_nonexistent")
+				if err != nil || st404 != protocol.SandboxGone {
+					t.Fatalf("expected 404 sandbox state to map to gone, got st=%q err=%v", st404, err)
+				}
+			})
+		})
+	})
 }
 
 func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
+	t.Run("A template is built on a sandbox of Boat's own, and saved", func(t *testing.T) {
+		t.Run("A sandbox is made with `POST /sandboxes`", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	rt := harness.StartWithOptions(t, harness.RuntimeOptions{BoatURL: fb.URL()})
-	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
+			fb := newFakeBoatServer(t)
+			rt := harness.StartWithOptions(t, harness.RuntimeOptions{BoatURL: fb.URL()})
+			rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
-	binaryBytes := []byte("ELF-FAKE-ACENTRIC-MACHINE-LINUX-AMD64")
-	rt.BundleMachineBinary("linux", "amd64", binaryBytes)
+			binaryBytes := []byte("ELF-FAKE-ACENTRIC-MACHINE-LINUX-AMD64")
+			rt.BundleMachineBinary("linux", "amd64", binaryBytes)
 
-	// 1. Create Boat account -> automatically builds `base` snapshot using Boat's full builder pipeline!
-	var acc protocol.SandboxAccount
-	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
-		Provider: "boat", Name: "boat-main", APIKey: "boat-secret-key",
-	}, "", &acc)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create boat account: %d", resp.StatusCode)
-	}
+			// 1. Create Boat account -> automatically builds `base` snapshot using Boat's full builder pipeline!
+			var acc protocol.SandboxAccount
+			resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
+				Provider: "boat", Name: "boat-main", APIKey: "boat-secret-key",
+			}, "", &acc)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("create boat account: %d", resp.StatusCode)
+			}
 
-	base := rt.WaitSandboxTemplate(t, acc.ID, "base")
-	if !base.Base || base.Status != "ready" || base.ProviderTemplateID == nil {
-		t.Fatalf("expected ready base Boat snapshot template, got %+v", base)
-	}
-	baseSnapName := *base.ProviderTemplateID
+			base := rt.WaitSandboxTemplate(t, acc.ID, "base")
+			if !base.Base || base.Status != "ready" || base.ProviderTemplateID == nil {
+				t.Fatalf("expected ready base Boat snapshot template, got %+v", base)
+			}
+			baseSnapName := *base.ProviderTemplateID
 
-	// Verify temporary builder sandbox was deleted in cleanup!
-	fb.mu.Lock()
-	deletedCount := len(fb.deletedBuilders)
-	fb.mu.Unlock()
-	if deletedCount != 1 {
-		t.Fatalf("expected 1 builder sandbox cleaned up after base build, got %d", deletedCount)
-	}
+			// Verify temporary builder sandbox was deleted in cleanup!
+			fb.mu.Lock()
+			deletedCount := len(fb.deletedBuilders)
+			fb.mu.Unlock()
+			if deletedCount != 1 {
+				t.Fatalf("expected 1 builder sandbox cleaned up after base build, got %d", deletedCount)
+			}
 
-	// 2. Build a custom script template -> runs detached script, tails output, uploads binary, installs systemd unit, saves snapshot, deletes builder!
-	var customTpl protocol.SandboxTemplate
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
-		Name:   "python-ml",
-		Script: "apt-get update && apt-get install -y python3",
-	}, "", &customTpl)
-	if resp.StatusCode != http.StatusAccepted || customTpl.Status != "building" {
-		t.Fatalf("expected a custom Boat template building, got %d %+v", resp.StatusCode, customTpl)
-	}
-	customTpl = rt.WaitSandboxTemplate(t, acc.ID, customTpl.ID)
-	if customTpl.Status != "ready" || customTpl.ProviderTemplateID == nil {
-		t.Fatalf("expected ready custom Boat template, got %+v", customTpl)
-	}
-	if !strings.Contains(customTpl.Output, "installed custom packages") || !strings.Contains(customTpl.Output, "acentric-machine 0.1.0") {
-		t.Fatalf("expected script + install logs in template output, got %q", customTpl.Output)
-	}
-	customSnapName := *customTpl.ProviderTemplateID
+			// 2. Build a custom script template -> runs detached script, tails output, uploads binary, installs systemd unit, saves snapshot, deletes builder!
+			var customTpl protocol.SandboxTemplate
+			resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
+				Name:   "python-ml",
+				Script: "apt-get update && apt-get install -y python3",
+			}, "", &customTpl)
+			if resp.StatusCode != http.StatusAccepted || customTpl.Status != "building" {
+				t.Fatalf("expected a custom Boat template building, got %d %+v", resp.StatusCode, customTpl)
+			}
+			customTpl = rt.WaitSandboxTemplate(t, acc.ID, customTpl.ID)
+			if customTpl.Status != "ready" || customTpl.ProviderTemplateID == nil {
+				t.Fatalf("expected ready custom Boat template, got %+v", customTpl)
+			}
+			if !strings.Contains(customTpl.Output, "installed custom packages") || !strings.Contains(customTpl.Output, "acentric-machine 0.1.0") {
+				t.Fatalf("expected script + install logs in template output, got %q", customTpl.Output)
+			}
+			customSnapName := *customTpl.ProviderTemplateID
 
-	// 3. Provision a Boat sandbox from the custom template!
-	var m protocol.Machine
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:             protocol.AllAgents(),
-		Account:            acc.ID,
-		Name:               "ml-box",
-		Template:           customTpl.ID,
-		Size:               "large",
-		IdleTimeoutSeconds: 900,
-	}, "", &m)
-	if resp.StatusCode != http.StatusCreated || m.Sandbox == nil || m.Sandbox.ProviderSandboxID == nil {
-		t.Fatalf("create boat sandbox: %d %+v", resp.StatusCode, m)
-	}
-	provID := *m.Sandbox.ProviderSandboxID
+			// 3. Provision a Boat sandbox from the custom template!
+			var m protocol.Machine
+			resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+				Agents:             protocol.AllAgents(),
+				Account:            acc.ID,
+				Name:               "ml-box",
+				Template:           customTpl.ID,
+				Size:               "large",
+				IdleTimeoutSeconds: 900,
+			}, "", &m)
+			if resp.StatusCode != http.StatusCreated || m.Sandbox == nil || m.Sandbox.ProviderSandboxID == nil {
+				t.Fatalf("create boat sandbox: %d %+v", resp.StatusCode, m)
+			}
+			provID := *m.Sandbox.ProviderSandboxID
 
-	fb.mu.Lock()
-	box := fb.sandboxes[provID]
-	idemCount := len(fb.idempotencyKeys)
-	fromSnap, boxType, boxTTL := "", "", 0
-	provFile := ""
-	if box != nil {
-		fromSnap, boxType, boxTTL = box.From, box.Type, box.TTLSeconds
-		provFile = box.Files["/home/user/.acentric-provision.json"]
-	}
-	fb.mu.Unlock()
-	if box == nil {
-		t.Fatalf("sandbox %s missing in fake Boat server", provID)
-	}
-	if fromSnap != customSnapName || boxType != "large" || boxTTL != 900 || idemCount < 3 {
-		t.Fatalf("unexpected Boat create payload: from=%q type=%q ttl=%d idem=%d", fromSnap, boxType, boxTTL, idemCount)
-	}
-	if !strings.Contains(provFile, m.ID) || !strings.Contains(provFile, `"token"`) {
-		t.Fatalf("expected provision JSON at /home/user/.acentric-provision.json, got %q", provFile)
-	}
+			fb.mu.Lock()
+			box := fb.sandboxes[provID]
+			idemCount := len(fb.idempotencyKeys)
+			fromSnap, boxType, boxTTL := "", "", 0
+			provFile := ""
+			if box != nil {
+				fromSnap, boxType, boxTTL = box.From, box.Type, box.TTLSeconds
+				provFile = box.Files["/home/user/.acentric-provision.json"]
+			}
+			fb.mu.Unlock()
+			if box == nil {
+				t.Fatalf("sandbox %s missing in fake Boat server", provID)
+			}
+			if fromSnap != customSnapName || boxType != "large" || boxTTL != 900 || idemCount < 3 {
+				t.Fatalf("unexpected Boat create payload: from=%q type=%q ttl=%d idem=%d", fromSnap, boxType, boxTTL, idemCount)
+			}
+			if !strings.Contains(provFile, m.ID) || !strings.Contains(provFile, `"token"`) {
+				t.Fatalf("expected provision JSON at /home/user/.acentric-provision.json, got %q", provFile)
+			}
 
-	// 4. Connect a real loopback daemon using the exact provision JSON written to Boat -> run command -> verifies KeepFor refreshes Boat TTL!
-	var provPayload struct {
-		ServerURL string `json:"serverUrl"`
-		MachineID string `json:"machineId"`
-		Token     string `json:"token"`
-	}
-	if err := json.Unmarshal([]byte(provFile), &provPayload); err != nil {
-		t.Fatalf("unmarshal provision file: %v", err)
-	}
-	ld := rt.StartLoopbackDaemon(t, provPayload.MachineID, provPayload.Token)
-	defer ld.Stop()
+			// 4. Connect a real loopback daemon using the exact provision JSON written to Boat -> run command -> verifies KeepFor refreshes Boat TTL!
+			var provPayload struct {
+				ServerURL string `json:"serverUrl"`
+				MachineID string `json:"machineId"`
+				Token     string `json:"token"`
+			}
+			if err := json.Unmarshal([]byte(provFile), &provPayload); err != nil {
+				t.Fatalf("unmarshal provision file: %v", err)
+			}
+			ld := rt.StartLoopbackDaemon(t, provPayload.MachineID, provPayload.Token)
+			defer ld.Stop()
 
-	var cmdRes protocol.MachineCommand
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/commands", protocol.RunMachineCommandRequest{
-		Command: "echo boat-live-ok",
-	}, "", &cmdRes)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(cmdRes.Tail, "boat-live-ok") {
-		t.Fatalf("run command on Boat sandbox: %d %+v", resp.StatusCode, cmdRes)
-	}
-	// Its idle time is put off once the command has run, at Boat's timer.
-	rt.SweepIdleSandboxes(t)
-	fb.mu.Lock()
-	ttls := append([]int(nil), fb.patchTTLs[provID]...)
-	fb.mu.Unlock()
-	sawKeepTTL := false
-	for _, ttl := range ttls {
-		if ttl == 900 {
-			sawKeepTTL = true
-		}
-	}
-	if !sawKeepTTL {
-		t.Fatalf("expected KeepFor PATCH ttlSeconds=900 on active Boat command, got PATCHes=%v", ttls)
-	}
+			var cmdRes protocol.MachineCommand
+			resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/commands", protocol.RunMachineCommandRequest{
+				Command: "echo boat-live-ok",
+			}, "", &cmdRes)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(cmdRes.Tail, "boat-live-ok") {
+				t.Fatalf("run command on Boat sandbox: %d %+v", resp.StatusCode, cmdRes)
+			}
+			// Its idle time is put off once the command has run, at Boat's timer.
+			rt.SweepIdleSandboxes(t)
+			fb.mu.Lock()
+			ttls := append([]int(nil), fb.patchTTLs[provID]...)
+			fb.mu.Unlock()
+			sawKeepTTL := false
+			for _, ttl := range ttls {
+				if ttl == 900 {
+					sawKeepTTL = true
+				}
+			}
+			if !sawKeepTTL {
+				t.Fatalf("expected KeepFor PATCH ttlSeconds=900 on active Boat command, got PATCHes=%v", ttls)
+			}
 
-	// 5. Stop sandbox (shortens TTL) and Start/Resume sandbox (idempotently handles `sandbox_resuming`!).
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/stop", nil, "", &m)
-	if resp.StatusCode != http.StatusOK || m.Sandbox.State != protocol.SandboxStopped {
-		t.Fatalf("stop boat sandbox: %d %+v", resp.StatusCode, m.Sandbox)
-	}
-	ld.Stop()
-	fb.mu.Lock()
-	fb.resumingOnce = true // First resume returns 409 sandbox_resuming -> BoatProvider treats idempotently!
-	fb.mu.Unlock()
-	// Reconnect daemon in background after Stop released its flock so Start sees it come back online quickly.
-	restartedCh := make(chan struct{})
-	go func() {
-		defer close(restartedCh)
-		time.Sleep(30 * time.Millisecond)
-		rt.StartLoopbackDaemonInDir(t, ld.StateDir, nil)
-	}()
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/start", nil, "", &m)
-	<-restartedCh
-	if resp.StatusCode != http.StatusOK || m.Sandbox.State != protocol.SandboxRunning {
-		t.Fatalf("expected idempotent start on sandbox_resuming, got %d %+v", resp.StatusCode, m.Sandbox)
-	}
+			// 5. Stop sandbox (shortens TTL) and Start/Resume sandbox (idempotently handles `sandbox_resuming`!).
+			resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/stop", nil, "", &m)
+			if resp.StatusCode != http.StatusOK || m.Sandbox.State != protocol.SandboxStopped {
+				t.Fatalf("stop boat sandbox: %d %+v", resp.StatusCode, m.Sandbox)
+			}
+			ld.Stop()
+			fb.mu.Lock()
+			fb.resumingOnce = true // First resume returns 409 sandbox_resuming -> BoatProvider treats idempotently!
+			fb.mu.Unlock()
+			// Reconnect daemon in background after Stop released its flock so Start sees it come back online quickly.
+			restartedCh := make(chan struct{})
+			go func() {
+				defer close(restartedCh)
+				time.Sleep(30 * time.Millisecond)
+				rt.StartLoopbackDaemonInDir(t, ld.StateDir, nil)
+			}()
+			resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/start", nil, "", &m)
+			<-restartedCh
+			if resp.StatusCode != http.StatusOK || m.Sandbox.State != protocol.SandboxRunning {
+				t.Fatalf("expected idempotent start on sandbox_resuming, got %d %+v", resp.StatusCode, m.Sandbox)
+			}
 
-	// 6. Delete Boat sandbox -> verifies DELETE /sandboxes/{id} with `x-ascii-confirm-delete: <id>` header!
-	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/machines/"+m.ID, nil, "", nil)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete boat sandbox: %d", resp.StatusCode)
-	}
-	fb.mu.Lock()
-	confirmHdr := fb.confirmDeletes[provID]
-	fb.mu.Unlock()
-	if confirmHdr != provID {
-		t.Fatalf("expected x-ascii-confirm-delete=%q, got %q", provID, confirmHdr)
-	}
+			// 6. Delete Boat sandbox -> verifies DELETE /sandboxes/{id} with `x-ascii-confirm-delete: <id>` header!
+			resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/machines/"+m.ID, nil, "", nil)
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("delete boat sandbox: %d", resp.StatusCode)
+			}
+			fb.mu.Lock()
+			confirmHdr := fb.confirmDeletes[provID]
+			fb.mu.Unlock()
+			if confirmHdr != provID {
+				t.Fatalf("expected x-ascii-confirm-delete=%q, got %q", provID, confirmHdr)
+			}
 
-	// 7. Delete custom template -> verifies DELETE /saved-snapshots/{name}, then delete account -> cleans up base snapshot too!
-	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/"+acc.ID+"/templates/"+customTpl.ID, nil, "", nil)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete custom template: %d", resp.StatusCode)
-	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/"+acc.ID, nil, "", nil)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete boat account: %d", resp.StatusCode)
-	}
-	fb.mu.Lock()
-	_, customStillExists := fb.snapshots[customSnapName]
-	_, baseStillExists := fb.snapshots[baseSnapName]
-	fb.mu.Unlock()
-	if customStillExists || baseStillExists {
-		t.Fatalf("expected both custom and base snapshots deleted at Boat (custom=%v base=%v)", customStillExists, baseStillExists)
-	}
+			// 7. Delete custom template -> verifies DELETE /saved-snapshots/{name}, then delete account -> cleans up base snapshot too!
+			resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/"+acc.ID+"/templates/"+customTpl.ID, nil, "", nil)
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("delete custom template: %d", resp.StatusCode)
+			}
+			resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/"+acc.ID, nil, "", nil)
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("delete boat account: %d", resp.StatusCode)
+			}
+			fb.mu.Lock()
+			_, customStillExists := fb.snapshots[customSnapName]
+			_, baseStillExists := fb.snapshots[baseSnapName]
+			fb.mu.Unlock()
+			if customStillExists || baseStillExists {
+				t.Fatalf("expected both custom and base snapshots deleted at Boat (custom=%v base=%v)", customStillExists, baseStillExists)
+			}
+		})
+	})
 }

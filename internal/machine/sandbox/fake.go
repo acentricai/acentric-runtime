@@ -20,6 +20,8 @@ type FakeProvider struct {
 	stopCalls   int
 	deleteCalls int
 	listFails   bool
+	fails       map[string]error
+	holds       map[string]chan struct{}
 	onProvision func(params core.SandboxCreateParams)
 	onStart     func(providerSandboxID string)
 	onStop      func(providerSandboxID string)
@@ -32,6 +34,60 @@ func NewFakeProvider() *FakeProvider {
 		sandboxes: make(map[string]protocol.SandboxState),
 		labels:    make(map[string]map[string]string),
 		templates: make(map[string]bool),
+		fails:     make(map[string]error),
+		holds:     make(map[string]chan struct{}),
+	}
+}
+
+// Fail has calls of op fail with err, as when the provider refuses or can't be reached, or
+// succeed again when err is nil: "create", "start", "stop", "delete", "build" or "deleteTemplate".
+func (f *FakeProvider) Fail(op string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fails[op] = err
+}
+
+// Hold has calls of it, "create" or "build", wait until release is called (or, for a build, its
+// context ends), as a provider still working on them would.
+func (f *FakeProvider) Hold(op string) (release func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := make(chan struct{})
+	f.holds[op] = ch
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.mu.Lock()
+			if f.holds[op] == ch {
+				delete(f.holds, op)
+			}
+			f.mu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+func (f *FakeProvider) failing(op string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fails[op]; err != nil {
+		return fmt.Errorf("the fake provider failed to %s: %w", op, err)
+	}
+	return nil
+}
+
+func (f *FakeProvider) wait(ctx context.Context, op string) error {
+	f.mu.Lock()
+	ch := f.holds[op]
+	f.mu.Unlock()
+	if ch == nil {
+		return nil
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -70,7 +126,13 @@ func (f *FakeProvider) WhoAmI(_ context.Context, apiKey protocol.Secret, _ map[s
 	return "org:acme-sandboxes", nil
 }
 
-func (f *FakeProvider) Create(_ context.Context, params core.SandboxCreateParams) (string, error) {
+func (f *FakeProvider) Create(ctx context.Context, params core.SandboxCreateParams) (string, error) {
+	if err := f.wait(ctx, "create"); err != nil {
+		return "", err
+	}
+	if err := f.failing("create"); err != nil {
+		return "", err
+	}
 	f.mu.Lock()
 	id := "psb_" + params.MachineID
 	f.sandboxes[id] = protocol.SandboxRunning
@@ -94,6 +156,9 @@ func (f *FakeProvider) State(_ context.Context, _ protocol.Secret, _ map[string]
 }
 
 func (f *FakeProvider) Start(_ context.Context, _ protocol.Secret, _ map[string]string, id string, _ int) error {
+	if err := f.failing("start"); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	f.startCalls++
 	f.sandboxes[id] = protocol.SandboxRunning
@@ -106,6 +171,9 @@ func (f *FakeProvider) Start(_ context.Context, _ protocol.Secret, _ map[string]
 }
 
 func (f *FakeProvider) Stop(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {
+	if err := f.failing("stop"); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	f.stopCalls++
 	f.sandboxes[id] = protocol.SandboxStopped
@@ -122,6 +190,9 @@ func (f *FakeProvider) KeepFor(_ context.Context, _ protocol.Secret, _ map[strin
 }
 
 func (f *FakeProvider) Delete(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {
+	if err := f.failing("delete"); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteCalls++
@@ -161,7 +232,13 @@ func (f *FakeProvider) List(_ context.Context, _ protocol.Secret, _ map[string]s
 	return found, nil
 }
 
-func (f *FakeProvider) BuildTemplate(_ context.Context, params core.TemplateBuildParams) (string, string, error) {
+func (f *FakeProvider) BuildTemplate(ctx context.Context, params core.TemplateBuildParams) (string, string, error) {
+	if err := f.wait(ctx, "build"); err != nil {
+		return "", "", err
+	}
+	if err := f.failing("build"); err != nil {
+		return "", "", err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := fmt.Sprintf("ptpl_%s_%d", params.Name, len(f.templates)+1)
@@ -170,6 +247,9 @@ func (f *FakeProvider) BuildTemplate(_ context.Context, params core.TemplateBuil
 }
 
 func (f *FakeProvider) DeleteTemplate(_ context.Context, _ protocol.Secret, _ map[string]string, id string) error {
+	if err := f.failing("deleteTemplate"); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.templates, id)

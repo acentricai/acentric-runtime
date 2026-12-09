@@ -311,6 +311,9 @@ max?   number   The most bytes it reads: 8 MiB without it, and at most
 
 #### An actor's `ctx.machine.read` and `write` are the same reads and writes
 
+Of the machine the actor works on, with a path that is not absolute or from `~` taken from the
+actor's folder on it.
+
 ### PUT /v1/machines/{machine}/files
 
 Writes the body into a file on a machine, from a byte on.

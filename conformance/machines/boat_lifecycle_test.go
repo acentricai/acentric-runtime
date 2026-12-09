@@ -370,553 +370,579 @@ func boatAccount(t *testing.T, rt *harness.Runtime, name string) protocol.Sandbo
 // again from what it enrolled as each time it boots after: once it slept at Boat, a command
 // resumes it, and waits for its daemon, not for the connection it had before it slept.
 func TestBoatSandboxBootsSleepsAndWakesWithItsDaemon(t *testing.T) {
+	t.Run("A sandbox boots into its machine program", func(t *testing.T) {
+		t.Run("Boat stops a sandbox itself", func(t *testing.T) {
+			t.Run("A sandbox is woken before it is used", func(t *testing.T) {
+				t.Run("Both ends give up on a quiet connection", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	rt := boatRuntime(t, fb)
-	// Long enough that a box that went to sleep connected still looks connected as it wakes.
-	rt.SetMachineSilence(30 * time.Second)
-	sim := newBoatBoxSim(t, fb)
+					fb := newFakeBoatServer(t)
+					rt := boatRuntime(t, fb)
+					// Long enough that a box that went to sleep connected still looks connected as it wakes.
+					rt.SetMachineSilence(30 * time.Second)
+					sim := newBoatBoxSim(t, fb)
 
-	acc := boatAccount(t, rt, "boat-live")
-	if base := rt.WaitSandboxTemplate(t, acc.ID, "base"); base.Status != "ready" {
-		t.Fatalf("base template: %+v", base)
-	}
+					acc := boatAccount(t, rt, "boat-live")
+					if base := rt.WaitSandboxTemplate(t, acc.ID, "base"); base.Status != "ready" {
+						t.Fatalf("base template: %+v", base)
+					}
 
-	// Made from the account's base, as no template was chosen; it is up once its daemon is.
-	var m protocol.Machine
-	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "dev", IdleTimeoutSeconds: 600, Wait: seconds(20),
-	}, "", &m)
-	if resp.StatusCode != http.StatusCreated || m.Sandbox == nil || m.Sandbox.ProviderSandboxID == nil {
-		t.Fatalf("create Boat sandbox: %d %+v", resp.StatusCode, m)
-	}
-	provID := *m.Sandbox.ProviderSandboxID
-	if !m.Online {
-		t.Fatalf("expected the sandbox online once made, got %+v\nbox log:\n%s", m, sim.log(provID))
-	}
-	home := sim.home(provID)
-	if _, err := os.Stat(filepath.Join(home, ".acentric-provision.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected the provision file removed once enrolled, got %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".acentric-machine", "identity.json")); err != nil {
-		t.Fatalf("expected the daemon's identity in ~/.acentric-machine: %v", err)
-	}
-	runOn(t, rt, m.ID, "echo first")
+					// Made from the account's base, as no template was chosen; it is up once its daemon is.
+					var m protocol.Machine
+					resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+						Agents:  protocol.AllAgents(),
+						Account: acc.ID, Name: "dev", IdleTimeoutSeconds: 600, Wait: seconds(20),
+					}, "", &m)
+					if resp.StatusCode != http.StatusCreated || m.Sandbox == nil || m.Sandbox.ProviderSandboxID == nil {
+						t.Fatalf("create Boat sandbox: %d %+v", resp.StatusCode, m)
+					}
+					provID := *m.Sandbox.ProviderSandboxID
+					if !m.Online {
+						t.Fatalf("expected the sandbox online once made, got %+v\nbox log:\n%s", m, sim.log(provID))
+					}
+					home := sim.home(provID)
+					if _, err := os.Stat(filepath.Join(home, ".acentric-provision.json")); !os.IsNotExist(err) {
+						t.Fatalf("expected the provision file removed once enrolled, got %v", err)
+					}
+					if _, err := os.Stat(filepath.Join(home, ".acentric-machine", "identity.json")); err != nil {
+						t.Fatalf("expected the daemon's identity in ~/.acentric-machine: %v", err)
+					}
+					runOn(t, rt, m.ID, "echo first")
 
-	// A daemon that is there keeps its connection, silent as its commands may be.
-	rt.SetMachineSilence(time.Second)
-	firstConn, _ := rt.MachineConnectedSince(m.ID)
-	time.Sleep(2500 * time.Millisecond)
-	if conn, ok := rt.MachineConnectedSince(m.ID); !ok || !conn.Equal(firstConn) {
-		t.Fatalf("expected the daemon's connection kept by its pings, connected=%v since %v (first %v)", ok, conn, firstConn)
-	}
-	rt.SetMachineSilence(30 * time.Second)
+					// A daemon that is there keeps its connection, silent as its commands may be.
+					rt.SetMachineSilence(time.Second)
+					firstConn, _ := rt.MachineConnectedSince(m.ID)
+					time.Sleep(2500 * time.Millisecond)
+					if conn, ok := rt.MachineConnectedSince(m.ID); !ok || !conn.Equal(firstConn) {
+						t.Fatalf("expected the daemon's connection kept by its pings, connected=%v since %v (first %v)", ok, conn, firstConn)
+					}
+					rt.SetMachineSilence(30 * time.Second)
 
-	// A box whose idle time is close to running out, and that is up, has it put off at Boat
-	// before a command, and is not resumed.
-	rt.Advance(590 * time.Second)
-	fb.mu.Lock()
-	keeps := len(fb.patchTTLs[provID])
-	fb.mu.Unlock()
-	runOn(t, rt, m.ID, "echo still-up")
-	fb.mu.Lock()
-	resumes, keepsAfter := fb.resumeCalls[provID], len(fb.patchTTLs[provID])
-	fb.mu.Unlock()
-	if resumes != 0 || keepsAfter != keeps+1 {
-		t.Fatalf("expected the idle time put off and no resume, got resumes=%d PATCHes %d -> %d", resumes, keeps, keepsAfter)
-	}
+					// A box whose idle time is close to running out, and that is up, has it put off at Boat
+					// before a command, and is not resumed.
+					rt.Advance(590 * time.Second)
+					fb.mu.Lock()
+					keeps := len(fb.patchTTLs[provID])
+					fb.mu.Unlock()
+					runOn(t, rt, m.ID, "echo still-up")
+					fb.mu.Lock()
+					resumes, keepsAfter := fb.resumeCalls[provID], len(fb.patchTTLs[provID])
+					fb.mu.Unlock()
+					if resumes != 0 || keepsAfter != keeps+1 {
+						t.Fatalf("expected the idle time put off and no resume, got resumes=%d PATCHes %d -> %d", resumes, keeps, keepsAfter)
+					}
 
-	// Boat's timer runs out and it archives the box: the engine is not told, and the connection
-	// it had looks live for a while.
-	rt.Advance(601 * time.Second)
-	fb.mu.Lock()
-	fb.sandboxes[provID].State = "archived"
-	fb.mu.Unlock()
-	sim.archive(provID)
+					// Boat's timer runs out and it archives the box: the engine is not told, and the connection
+					// it had looks live for a while.
+					rt.Advance(601 * time.Second)
+					fb.mu.Lock()
+					fb.sandboxes[provID].State = "archived"
+					fb.mu.Unlock()
+					sim.archive(provID)
 
-	began := time.Now()
-	res := runOn(t, rt, m.ID, "echo woke")
-	if !strings.Contains(res.Tail, "woke") {
-		t.Fatalf("expected the command to run once the box woke, got %+v", res)
-	}
-	// Not held up by the connection it had before it slept, which answers nothing.
-	if took := time.Since(began); took > 4*time.Second {
-		t.Fatalf("expected the wake not to wait on the old connection, took %s", took)
-	}
-	time.Sleep(200 * time.Millisecond)
-	waitMachineOnline(t, rt, m.ID, true, 0)
-	fb.mu.Lock()
-	resumes = fb.resumeCalls[provID]
-	fb.mu.Unlock()
-	if resumes != 1 || sim.bootCount(provID) != 2 {
-		t.Fatalf("expected one resume and a second boot, got resumes=%d boots=%d\nbox log:\n%s", resumes, sim.bootCount(provID), sim.log(provID))
-	}
+					began := time.Now()
+					res := runOn(t, rt, m.ID, "echo woke")
+					if !strings.Contains(res.Tail, "woke") {
+						t.Fatalf("expected the command to run once the box woke, got %+v", res)
+					}
+					// Not held up by the connection it had before it slept, which answers nothing.
+					if took := time.Since(began); took > 4*time.Second {
+						t.Fatalf("expected the wake not to wait on the old connection, took %s", took)
+					}
+					time.Sleep(200 * time.Millisecond)
+					waitMachineOnline(t, rt, m.ID, true, 0)
+					fb.mu.Lock()
+					resumes = fb.resumeCalls[provID]
+					fb.mu.Unlock()
+					if resumes != 1 || sim.bootCount(provID) != 2 {
+						t.Fatalf("expected one resume and a second boot, got resumes=%d boots=%d\nbox log:\n%s", resumes, sim.bootCount(provID), sim.log(provID))
+					}
 
-	// A box that stops answering while connected is found out by its silence...
-	rt.SetMachineSilence(time.Second)
-	sim.signal(provID, syscall.SIGSTOP)
-	waitMachineOnline(t, rt, m.ID, false, 10*time.Second)
-	// ...and its daemon connects again once it can.
-	sim.signal(provID, syscall.SIGCONT)
-	waitMachineOnline(t, rt, m.ID, true, 10*time.Second)
-	runOn(t, rt, m.ID, "echo again")
+					// A box that stops answering while connected is found out by its silence...
+					rt.SetMachineSilence(time.Second)
+					sim.signal(provID, syscall.SIGSTOP)
+					waitMachineOnline(t, rt, m.ID, false, 10*time.Second)
+					// ...and its daemon connects again once it can.
+					sim.signal(provID, syscall.SIGCONT)
+					waitMachineOnline(t, rt, m.ID, true, 10*time.Second)
+					runOn(t, rt, m.ID, "echo again")
 
-	// An engine the daemon hears nothing from, its connection open, is found out by the
-	// daemon, which connects again: before the engine would notice the silence itself.
-	rt.SetMachineSilence(30 * time.Second)
-	cutConn, _ := rt.MachineConnectedSince(m.ID)
-	sim.cutNetwork(provID)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if conn, ok := rt.MachineConnectedSince(m.ID); ok && conn.After(cutConn) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expected the daemon to connect again once the engine went silent\nbox log:\n%s", sim.log(provID))
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	runOn(t, rt, m.ID, "echo reconnected")
+					// An engine the daemon hears nothing from, its connection open, is found out by the
+					// daemon, which connects again: before the engine would notice the silence itself.
+					rt.SetMachineSilence(30 * time.Second)
+					cutConn, _ := rt.MachineConnectedSince(m.ID)
+					sim.cutNetwork(provID)
+					deadline := time.Now().Add(10 * time.Second)
+					for {
+						if conn, ok := rt.MachineConnectedSince(m.ID); ok && conn.After(cutConn) {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Fatalf("expected the daemon to connect again once the engine went silent\nbox log:\n%s", sim.log(provID))
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+					runOn(t, rt, m.ID, "echo reconnected")
 
-	// Put to sleep by the engine, and woken by a command. The stop does not wait on the box,
-	// gone as Boat archives it, to answer.
-	rt.SetMachineSilence(30 * time.Second)
-	began = time.Now()
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/stop", nil, "", &m)
-	if resp.StatusCode != http.StatusOK || m.Online || m.Sandbox.State != protocol.SandboxStopped {
-		t.Fatalf("stop: %d %+v", resp.StatusCode, m)
-	}
-	if took := time.Since(began); took > 3*time.Second {
-		t.Fatalf("expected the stop not to wait on the box, took %s", took)
-	}
-	// Boat is still archiving it as the command comes: it is asked again until it resumes.
-	fb.mu.Lock()
-	fb.stoppingOnce = true
-	fb.mu.Unlock()
-	runOn(t, rt, m.ID, "echo after-stop")
-	fb.mu.Lock()
-	resumes = fb.resumeCalls[provID]
-	fb.mu.Unlock()
-	if resumes != 3 || sim.bootCount(provID) != 3 {
-		t.Fatalf("expected the resume asked again and a third boot, got resumes=%d boots=%d", resumes, sim.bootCount(provID))
-	}
+					// Put to sleep by the engine, and woken by a command. The stop does not wait on the box,
+					// gone as Boat archives it, to answer.
+					rt.SetMachineSilence(30 * time.Second)
+					began = time.Now()
+					resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+m.ID+"/stop", nil, "", &m)
+					if resp.StatusCode != http.StatusOK || m.Online || m.Sandbox.State != protocol.SandboxStopped {
+						t.Fatalf("stop: %d %+v", resp.StatusCode, m)
+					}
+					if took := time.Since(began); took > 3*time.Second {
+						t.Fatalf("expected the stop not to wait on the box, took %s", took)
+					}
+					// Boat is still archiving it as the command comes: it is asked again until it resumes.
+					fb.mu.Lock()
+					fb.stoppingOnce = true
+					fb.mu.Unlock()
+					runOn(t, rt, m.ID, "echo after-stop")
+					fb.mu.Lock()
+					resumes = fb.resumeCalls[provID]
+					fb.mu.Unlock()
+					if resumes != 3 || sim.bootCount(provID) != 3 {
+						t.Fatalf("expected the resume asked again and a third boot, got resumes=%d boots=%d", resumes, sim.bootCount(provID))
+					}
 
-	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/machines/"+m.ID, nil, "", nil)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete: %d", resp.StatusCode)
-	}
+					resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/machines/"+m.ID, nil, "", nil)
+					if resp.StatusCode != http.StatusNoContent {
+						t.Fatalf("delete: %d", resp.StatusCode)
+					}
+				})
+			})
+		})
+	})
 }
 
 // A template is built after the call that asks for it. One deleted while it builds has its
 // build stopped, and what the build made at Boat deleted; a sandbox cannot be made from a
 // template still being built.
 func TestBoatTemplateBuildsInTheBackgroundAndStopsWhenDeleted(t *testing.T) {
+	t.Run("Templates are built after the call that asks", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	rt := boatRuntime(t, fb)
-	acc := boatAccount(t, rt, "boat-build")
-	rt.WaitSandboxTemplate(t, acc.ID, "base")
+		fb := newFakeBoatServer(t)
+		rt := boatRuntime(t, fb)
+		acc := boatAccount(t, rt, "boat-build")
+		rt.WaitSandboxTemplate(t, acc.ID, "base")
 
-	fb.mu.Lock()
-	fb.scriptPolls = 1 << 30
-	fb.mu.Unlock()
-	var tpl protocol.SandboxTemplate
-	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
-		Name: "slow", Script: "sleep 3600",
-	}, "", &tpl)
-	if resp.StatusCode != http.StatusAccepted || tpl.Status != "building" {
-		t.Fatalf("expected the template answered while it builds, got %d %+v", resp.StatusCode, tpl)
-	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
-		Name: "slow", Script: "true",
-	}, "", nil)
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected a second template of the same name refused, got %d", resp.StatusCode)
-	}
-	var errEnv protocol.ErrorEnvelope
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "from-slow", Template: "slow",
-	}, "", &errEnv)
-	if resp.StatusCode != http.StatusConflict || !strings.Contains(errEnv.Error.Message, "still being built") {
-		t.Fatalf("expected a sandbox from a template being built refused, got %d %+v", resp.StatusCode, errEnv)
-	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates/slow/rebuild", nil, "", nil)
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected a rebuild of a template being built refused, got %d", resp.StatusCode)
-	}
-
-	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/"+acc.ID+"/templates/slow", nil, "", nil)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete a template being built: %d", resp.StatusCode)
-	}
-	resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/slow", nil, "", nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected the template gone, got %d", resp.StatusCode)
-	}
-	fb.mu.Lock()
-	var left []string
-	for id, box := range fb.sandboxes {
-		if box.NoEnv {
-			left = append(left, id)
+		fb.mu.Lock()
+		fb.scriptPolls = 1 << 30
+		fb.mu.Unlock()
+		var tpl protocol.SandboxTemplate
+		resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
+			Name: "slow", Script: "sleep 3600",
+		}, "", &tpl)
+		if resp.StatusCode != http.StatusAccepted || tpl.Status != "building" {
+			t.Fatalf("expected the template answered while it builds, got %d %+v", resp.StatusCode, tpl)
 		}
-	}
-	fb.mu.Unlock()
-	if len(left) != 0 {
-		t.Fatalf("expected the builder deleted with its template, left %v", left)
-	}
+		resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
+			Name: "slow", Script: "true",
+		}, "", nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected a second template of the same name refused, got %d", resp.StatusCode)
+		}
+		var errEnv protocol.ErrorEnvelope
+		resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+			Agents:  protocol.AllAgents(),
+			Account: acc.ID, Name: "from-slow", Template: "slow",
+		}, "", &errEnv)
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(errEnv.Error.Message, "still being built") {
+			t.Fatalf("expected a sandbox from a template being built refused, got %d %+v", resp.StatusCode, errEnv)
+		}
+		resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates/slow/rebuild", nil, "", nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected a rebuild of a template being built refused, got %d", resp.StatusCode)
+		}
+
+		resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/sandbox-accounts/"+acc.ID+"/templates/slow", nil, "", nil)
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("delete a template being built: %d", resp.StatusCode)
+		}
+		resp = rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/slow", nil, "", nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected the template gone, got %d", resp.StatusCode)
+		}
+		fb.mu.Lock()
+		var left []string
+		for id, box := range fb.sandboxes {
+			if box.NoEnv {
+				left = append(left, id)
+			}
+		}
+		fb.mu.Unlock()
+		if len(left) != 0 {
+			t.Fatalf("expected the builder deleted with its template, left %v", left)
+		}
+	})
 }
 
 // Builds under way when the server stopped have failed as it starts again, and what they made
 // at Boat is deleted. A sandbox made with no template waits for the account's base: one that
 // failed is built again.
 func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) {
+	t.Run("Templates are built after the call that asks", func(t *testing.T) {
+		t.Run("A sandbox made without a template is made from its account's base", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	fb.snapSavePolls = 1 << 30
-	dbPath := filepath.Join(t.TempDir(), "engine.db")
-	blobDir := t.TempDir()
-	rt1 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
-	rt1.SetupOwner(t, "owner@example.com", "strong-password-1")
-	rt1.BundleMachineBinary("linux", "amd64", []byte("ELF"))
-	acc := boatAccount(t, rt1, "boat-crash")
+			fb := newFakeBoatServer(t)
+			fb.snapSavePolls = 1 << 30
+			dbPath := filepath.Join(t.TempDir(), "engine.db")
+			blobDir := t.TempDir()
+			rt1 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
+			rt1.SetupOwner(t, "owner@example.com", "strong-password-1")
+			rt1.BundleMachineBinary("linux", "amd64", []byte("ELF"))
+			acc := boatAccount(t, rt1, "boat-crash")
 
-	var errEnv protocol.ErrorEnvelope
-	resp := rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "early",
-	}, "", &errEnv)
-	if resp.StatusCode != http.StatusConflict || !strings.Contains(errEnv.Error.Message, "being built") {
-		t.Fatalf("expected a sandbox refused while its base builds, got %d %+v", resp.StatusCode, errEnv)
-	}
-	// Its builder is up at Boat.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		fb.mu.Lock()
-		builders := 0
-		for _, box := range fb.sandboxes {
-			if box.NoEnv {
-				builders++
+			var errEnv protocol.ErrorEnvelope
+			resp := rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+				Agents:  protocol.AllAgents(),
+				Account: acc.ID, Name: "early",
+			}, "", &errEnv)
+			if resp.StatusCode != http.StatusConflict || !strings.Contains(errEnv.Error.Message, "being built") {
+				t.Fatalf("expected a sandbox refused while its base builds, got %d %+v", resp.StatusCode, errEnv)
 			}
-		}
-		fb.mu.Unlock()
-		if builders == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expected a builder at Boat, got %d", builders)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+			// Its builder is up at Boat.
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				fb.mu.Lock()
+				builders := 0
+				for _, box := range fb.sandboxes {
+					if box.NoEnv {
+						builders++
+					}
+				}
+				fb.mu.Unlock()
+				if builders == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("expected a builder at Boat, got %d", builders)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 
-	// The server starts again on the same data, as the one before it stopped mid-build.
-	rt2 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
-	rt2.BundleMachineBinary("linux", "amd64", []byte("ELF"))
-	if resp := rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sign-in", protocol.SignInRequest{
-		Email: "owner@example.com", Password: "strong-password-1",
-	}, "", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("sign in on the restarted server: %d", resp.StatusCode)
-	}
-	rt2.RecoverSandboxes(t)
+			// The server starts again on the same data, as the one before it stopped mid-build.
+			rt2 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
+			rt2.BundleMachineBinary("linux", "amd64", []byte("ELF"))
+			if resp := rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sign-in", protocol.SignInRequest{
+				Email: "owner@example.com", Password: "strong-password-1",
+			}, "", nil); resp.StatusCode != http.StatusOK {
+				t.Fatalf("sign in on the restarted server: %d", resp.StatusCode)
+			}
+			rt2.RecoverSandboxes(t)
 
-	var tpl protocol.SandboxTemplate
-	rt2.DoJSON(t, rt2.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/base", nil, "", &tpl)
-	if tpl.Status != "failed" || tpl.Error == nil || !strings.Contains(*tpl.Error, "server stopped") {
-		t.Fatalf("expected the unfinished base failed, got %+v", tpl)
-	}
-	fb.mu.Lock()
-	for id, box := range fb.sandboxes {
-		if box.NoEnv && box.Labels["acentric.template"] == tpl.ID {
+			var tpl protocol.SandboxTemplate
+			rt2.DoJSON(t, rt2.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/base", nil, "", &tpl)
+			if tpl.Status != "failed" || tpl.Error == nil || !strings.Contains(*tpl.Error, "server stopped") {
+				t.Fatalf("expected the unfinished base failed, got %+v", tpl)
+			}
+			fb.mu.Lock()
+			for id, box := range fb.sandboxes {
+				if box.NoEnv && box.Labels["acentric.template"] == tpl.ID {
+					fb.mu.Unlock()
+					t.Fatalf("expected the builder %s of the unfinished build deleted", id)
+				}
+			}
+			fb.snapSavePolls = 1
 			fb.mu.Unlock()
-			t.Fatalf("expected the builder %s of the unfinished build deleted", id)
-		}
-	}
-	fb.snapSavePolls = 1
-	fb.mu.Unlock()
 
-	// A sandbox asked for now has its base built again, and is made once it is ready.
-	resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "later",
-	}, "", &errEnv)
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected the base built again first, got %d %+v", resp.StatusCode, errEnv)
-	}
-	if base := rt2.WaitSandboxTemplate(t, acc.ID, "base"); base.Status != "ready" || base.ID == tpl.ID {
-		t.Fatalf("expected a new base ready, got %+v", base)
-	}
-	var m protocol.Machine
-	resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: acc.ID, Name: "later",
-	}, "", &m)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected the sandbox made from the new base, got %d", resp.StatusCode)
-	}
+			// A sandbox asked for now has its base built again, and is made once it is ready.
+			resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+				Agents:  protocol.AllAgents(),
+				Account: acc.ID, Name: "later",
+			}, "", &errEnv)
+			if resp.StatusCode != http.StatusConflict {
+				t.Fatalf("expected the base built again first, got %d %+v", resp.StatusCode, errEnv)
+			}
+			if base := rt2.WaitSandboxTemplate(t, acc.ID, "base"); base.Status != "ready" || base.ID == tpl.ID {
+				t.Fatalf("expected a new base ready, got %+v", base)
+			}
+			var m protocol.Machine
+			resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+				Agents:  protocol.AllAgents(),
+				Account: acc.ID, Name: "later",
+			}, "", &m)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("expected the sandbox made from the new base, got %d", resp.StatusCode)
+			}
+		})
+	})
 }
 
 // A sandbox removed while Boat is making it is deleted at Boat, found by its label, as is one
 // whose create Boat made but never answered.
 func TestBoatSandboxRemovedWhileBeingMadeIsDeletedAtBoat(t *testing.T) {
+	t.Run("What the engine made at a provider is found by its label", func(t *testing.T) {
+		t.Run("A sandbox removed while it was being made is deleted at the provider", func(t *testing.T) {
+			t.Run("Sandboxes are found by label a page at a time", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	rt := boatRuntime(t, fb)
-	acc := boatAccount(t, rt, "boat-race")
-	rt.WaitSandboxTemplate(t, acc.ID, "base")
+				fb := newFakeBoatServer(t)
+				rt := boatRuntime(t, fb)
+				acc := boatAccount(t, rt, "boat-race")
+				rt.WaitSandboxTemplate(t, acc.ID, "base")
 
-	gate := make(chan struct{})
-	fb.mu.Lock()
-	fb.createGate = gate
-	fb.mu.Unlock()
-	created := make(chan int, 1)
-	go func() {
-		resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-			Agents:  protocol.AllAgents(),
-			Account: acc.ID, Name: "racy",
-		}, "", nil)
-		created <- resp.StatusCode
-	}()
-	// Boat has made it, and not answered yet.
-	var boxID string
-	deadline := time.Now().Add(10 * time.Second)
-	for boxID == "" {
-		fb.mu.Lock()
-		for id, box := range fb.sandboxes {
-			if !box.NoEnv {
-				boxID = id
-			}
-		}
-		fb.mu.Unlock()
-		if time.Now().After(deadline) {
-			t.Fatal("expected Boat asked to make the sandbox")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	resp := rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/machines/racy", nil, "", nil)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete a sandbox being made: %d", resp.StatusCode)
-	}
-	fb.mu.Lock()
-	_, still := fb.sandboxes[boxID]
-	fb.mu.Unlock()
-	if still {
-		t.Fatalf("expected the box %s found by its label and deleted", boxID)
-	}
-	close(gate)
-	if status := <-created; status != http.StatusNotFound {
-		t.Fatalf("expected the create answered with the sandbox gone, got %d", status)
-	}
-	fb.mu.Lock()
-	fb.createGate = nil
-	remaining := 0
-	for _, box := range fb.sandboxes {
-		if !box.NoEnv {
-			remaining++
-		}
-	}
-	fb.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expected nothing left at Boat, got %d boxes", remaining)
-	}
+				gate := make(chan struct{})
+				fb.mu.Lock()
+				fb.createGate = gate
+				fb.mu.Unlock()
+				created := make(chan int, 1)
+				go func() {
+					resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+						Agents:  protocol.AllAgents(),
+						Account: acc.ID, Name: "racy",
+					}, "", nil)
+					created <- resp.StatusCode
+				}()
+				// Boat has made it, and not answered yet.
+				var boxID string
+				deadline := time.Now().Add(10 * time.Second)
+				for boxID == "" {
+					fb.mu.Lock()
+					for id, box := range fb.sandboxes {
+						if !box.NoEnv {
+							boxID = id
+						}
+					}
+					fb.mu.Unlock()
+					if time.Now().After(deadline) {
+						t.Fatal("expected Boat asked to make the sandbox")
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				resp := rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/machines/racy", nil, "", nil)
+				if resp.StatusCode != http.StatusNoContent {
+					t.Fatalf("delete a sandbox being made: %d", resp.StatusCode)
+				}
+				fb.mu.Lock()
+				_, still := fb.sandboxes[boxID]
+				fb.mu.Unlock()
+				if still {
+					t.Fatalf("expected the box %s found by its label and deleted", boxID)
+				}
+				close(gate)
+				if status := <-created; status != http.StatusNotFound {
+					t.Fatalf("expected the create answered with the sandbox gone, got %d", status)
+				}
+				fb.mu.Lock()
+				fb.createGate = nil
+				remaining := 0
+				for _, box := range fb.sandboxes {
+					if !box.NoEnv {
+						remaining++
+					}
+				}
+				fb.mu.Unlock()
+				if remaining != 0 {
+					t.Fatalf("expected nothing left at Boat, got %d boxes", remaining)
+				}
+			})
+		})
+	})
 }
 
 // The start-up the engine puts in a template is what deploy/sandbox holds, and the check its
 // install ends with refuses a disk that has enrolled already.
 func TestBoatTemplateStartupScripts(t *testing.T) {
+	t.Run("A sandbox boots into its machine program", func(t *testing.T) {
 
-	for file, want := range map[string]string{
-		"../../deploy/sandbox/boot":                     harness.BoatBootScript,
-		"../../deploy/sandbox/acentric-machine.service": harness.BoatSystemdUnit,
-	} {
-		got, err := os.ReadFile(file)
+		for file, want := range map[string]string{
+			"../../deploy/sandbox/boot":                     harness.BoatBootScript,
+			"../../deploy/sandbox/acentric-machine.service": harness.BoatSystemdUnit,
+		} {
+			got, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatalf("read %s: %v", file, err)
+			}
+			if string(got) != want {
+				t.Fatalf("%s differs from what the engine installs:\n%s\nwant:\n%s", file, got, want)
+			}
+		}
+
+		bin := harness.MachineBinaryPath(t)
+		check := func(home string) (string, error) {
+			cmd := exec.Command("sh", "-c", harness.BoatInstallCheckScript)
+			cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+filepath.Dir(bin)+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		clean := t.TempDir()
+		if err := os.WriteFile(filepath.Join(clean, ".acentric-provision.json"), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := check(clean); err != nil || !strings.Contains(out, "acentric-machine") {
+			t.Fatalf("expected a clean disk to pass the check, got %v: %s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(clean, ".acentric-provision.json")); !os.IsNotExist(err) {
+			t.Fatalf("expected the check to remove a provision file, got %v", err)
+		}
+		enrolled := t.TempDir()
+		if err := os.Mkdir(filepath.Join(enrolled, ".acentric-machine"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := check(enrolled); err == nil {
+			t.Fatalf("expected a disk that has enrolled refused, got: %s", out)
+		}
+
+		// The boot script waits for something to enrol with, and enrols from the provision file.
+		home, err := os.MkdirTemp("", "boat-home-*")
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			t.Fatal(err)
 		}
-		if string(got) != want {
-			t.Fatalf("%s differs from what the engine installs:\n%s\nwant:\n%s", file, got, want)
+		defer os.RemoveAll(home)
+		prov, _ := json.Marshal(map[string]string{"serverUrl": "http://127.0.0.1:1", "machineId": "mch_x", "token": "tok"})
+		if err := os.WriteFile(filepath.Join(home, ".acentric-provision.json"), prov, 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	bin := harness.MachineBinaryPath(t)
-	check := func(home string) (string, error) {
-		cmd := exec.Command("sh", "-c", harness.BoatInstallCheckScript)
+		cmd := exec.Command("sh", "-c", harness.BoatBootScript)
 		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+filepath.Dir(bin)+":"+os.Getenv("PATH"))
 		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	clean := t.TempDir()
-	if err := os.WriteFile(filepath.Join(clean, ".acentric-provision.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := check(clean); err != nil || !strings.Contains(out, "acentric-machine") {
-		t.Fatalf("expected a clean disk to pass the check, got %v: %s", err, out)
-	}
-	if _, err := os.Stat(filepath.Join(clean, ".acentric-provision.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected the check to remove a provision file, got %v", err)
-	}
-	enrolled := t.TempDir()
-	if err := os.Mkdir(filepath.Join(enrolled, ".acentric-machine"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := check(enrolled); err == nil {
-		t.Fatalf("expected a disk that has enrolled refused, got: %s", out)
-	}
-
-	// The boot script waits for something to enrol with, and enrols from the provision file.
-	home, err := os.MkdirTemp("", "boat-home-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(home)
-	prov, _ := json.Marshal(map[string]string{"serverUrl": "http://127.0.0.1:1", "machineId": "mch_x", "token": "tok"})
-	if err := os.WriteFile(filepath.Join(home, ".acentric-provision.json"), prov, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("sh", "-c", harness.BoatBootScript)
-	cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+filepath.Dir(bin)+":"+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	// Nothing answers at that engine: the enrolment fails, and the service is started again.
-	if err == nil {
-		t.Fatalf("expected the boot to fail when it cannot enrol, got: %s", out)
-	}
+		// Nothing answers at that engine: the enrolment fails, and the service is started again.
+		if err == nil {
+			t.Fatalf("expected the boot to fail when it cannot enrol, got: %s", out)
+		}
+	})
 }
 
 // A sandbox the engine puts to sleep is never stopped while a command runs on it, however long
 // the command takes; its idle time counts from when the command ends.
 func TestEngineIdleSandboxIsNotStoppedWhileACommandRuns(t *testing.T) {
+	t.Run("A sandbox sleeps once it is idle", func(t *testing.T) {
 
-	rt := harness.Start(t)
-	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
-	rt.EnableAutoSandboxDaemons(t)
-	rt.HandOutLinuxProgram()
-	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
-		Provider: "fake-cloud", Name: "idle-acct", APIKey: "sb-valid-key",
-	}, "", nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create account: %d", resp.StatusCode)
-	}
-	rt.WaitSandboxTemplate(t, "idle-acct", "base")
-	var m protocol.Machine
-	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
-		Agents:  protocol.AllAgents(),
-		Account: "idle-acct", Name: "busy", IdleTimeoutSeconds: 600, Wait: seconds(10),
-	}, "", &m)
-	if resp.StatusCode != http.StatusCreated || !m.Online {
-		t.Fatalf("create sandbox: %d %+v", resp.StatusCode, m)
-	}
+		rt := harness.Start(t)
+		rt.SetupOwner(t, "owner@example.com", "strong-password-1")
+		rt.EnableAutoSandboxDaemons(t)
+		rt.HandOutLinuxProgram()
+		resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandbox-accounts", protocol.CreateSandboxAccountRequest{
+			Provider: "fake-cloud", Name: "idle-acct", APIKey: "sb-valid-key",
+		}, "", nil)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create account: %d", resp.StatusCode)
+		}
+		rt.WaitSandboxTemplate(t, "idle-acct", "base")
+		var m protocol.Machine
+		resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sandboxes", protocol.CreateSandboxRequest{
+			Agents:  protocol.AllAgents(),
+			Account: "idle-acct", Name: "busy", IdleTimeoutSeconds: 600, Wait: seconds(10),
+		}, "", &m)
+		if resp.StatusCode != http.StatusCreated || !m.Online {
+			t.Fatalf("create sandbox: %d %+v", resp.StatusCode, m)
+		}
 
-	done := make(chan protocol.MachineCommand, 1)
-	go func() {
-		var res protocol.MachineCommand
-		rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/busy/commands", protocol.RunMachineCommandRequest{
-			Command: "sleep 1; echo finished",
-		}, "", &res)
-		done <- res
-	}()
-	time.Sleep(300 * time.Millisecond)
-	rt.Advance(700 * time.Second)
-	rt.SweepIdleSandboxes(t)
-	if _, stops, _ := rt.FakeSandboxStats(); stops != 0 {
-		t.Fatalf("expected no stop while a command runs, got %d", stops)
-	}
-	res := <-done
-	if !strings.Contains(res.Tail, "finished") {
-		t.Fatalf("expected the command to finish, got %+v", res)
-	}
-	// Idle from when it ended: not yet, then once its idle time has run out.
-	rt.SweepIdleSandboxes(t)
-	if _, stops, _ := rt.FakeSandboxStats(); stops != 0 {
-		t.Fatalf("expected no stop right after the command ended, got %d", stops)
-	}
-	rt.Advance(601 * time.Second)
-	rt.SweepIdleSandboxes(t)
-	if _, stops, _ := rt.FakeSandboxStats(); stops != 1 {
-		t.Fatalf("expected the sandbox stopped once idle, got %d stops", stops)
-	}
+		done := make(chan protocol.MachineCommand, 1)
+		go func() {
+			var res protocol.MachineCommand
+			rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/busy/commands", protocol.RunMachineCommandRequest{
+				Command: "sleep 1; echo finished",
+			}, "", &res)
+			done <- res
+		}()
+		time.Sleep(300 * time.Millisecond)
+		rt.Advance(700 * time.Second)
+		rt.SweepIdleSandboxes(t)
+		if _, stops, _ := rt.FakeSandboxStats(); stops != 0 {
+			t.Fatalf("expected no stop while a command runs, got %d", stops)
+		}
+		res := <-done
+		if !strings.Contains(res.Tail, "finished") {
+			t.Fatalf("expected the command to finish, got %+v", res)
+		}
+		// Idle from when it ended: not yet, then once its idle time has run out.
+		rt.SweepIdleSandboxes(t)
+		if _, stops, _ := rt.FakeSandboxStats(); stops != 0 {
+			t.Fatalf("expected no stop right after the command ended, got %d", stops)
+		}
+		rt.Advance(601 * time.Second)
+		rt.SweepIdleSandboxes(t)
+		if _, stops, _ := rt.FakeSandboxStats(); stops != 1 {
+			t.Fatalf("expected the sandbox stopped once idle, got %d stops", stops)
+		}
+	})
 }
 
 // A rebuild cut off by a stopped server leaves its template as it was, and what it was saving
 // at Boat is deleted as the server starts again; the next rebuild replaces the snapshot.
 func TestBoatRebuildLeftByAStoppedServerKeepsTheTemplate(t *testing.T) {
+	t.Run("Templates are built after the call that asks", func(t *testing.T) {
 
-	fb := newFakeBoatServer(t)
-	dbPath := filepath.Join(t.TempDir(), "engine.db")
-	blobDir := t.TempDir()
-	rt1 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
-	rt1.SetupOwner(t, "owner@example.com", "strong-password-1")
-	rt1.BundleMachineBinary("linux", "amd64", []byte("ELF"))
-	acc := boatAccount(t, rt1, "boat-rebuild")
-	rt1.WaitSandboxTemplate(t, acc.ID, "base")
-	rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
-		Name: "dev", Script: "echo setup",
-	}, "", nil)
-	before := rt1.WaitSandboxTemplate(t, acc.ID, "dev")
-	if before.Status != "ready" || before.ProviderTemplateID == nil {
-		t.Fatalf("template: %+v", before)
-	}
-	snapshots := func() []string {
-		fb.mu.Lock()
-		defer fb.mu.Unlock()
-		var names []string
-		for name := range fb.snapshots {
-			if strings.Contains(name, before.ID) {
-				names = append(names, name)
+		fb := newFakeBoatServer(t)
+		dbPath := filepath.Join(t.TempDir(), "engine.db")
+		blobDir := t.TempDir()
+		rt1 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
+		rt1.SetupOwner(t, "owner@example.com", "strong-password-1")
+		rt1.BundleMachineBinary("linux", "amd64", []byte("ELF"))
+		acc := boatAccount(t, rt1, "boat-rebuild")
+		rt1.WaitSandboxTemplate(t, acc.ID, "base")
+		rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates", protocol.CreateSandboxTemplateRequest{
+			Name: "dev", Script: "echo setup",
+		}, "", nil)
+		before := rt1.WaitSandboxTemplate(t, acc.ID, "dev")
+		if before.Status != "ready" || before.ProviderTemplateID == nil {
+			t.Fatalf("template: %+v", before)
+		}
+		snapshots := func() []string {
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			var names []string
+			for name := range fb.snapshots {
+				if strings.Contains(name, before.ID) {
+					names = append(names, name)
+				}
 			}
+			sort.Strings(names)
+			return names
 		}
-		sort.Strings(names)
-		return names
-	}
 
-	// The rebuild is saving its snapshot as the server stops.
-	fb.mu.Lock()
-	fb.snapSavePolls = 1 << 30
-	fb.mu.Unlock()
-	resp := rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates/dev/rebuild", nil, "", nil)
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("rebuild: %d", resp.StatusCode)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for len(snapshots()) < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("expected the rebuild saving a second snapshot, got %v", snapshots())
+		// The rebuild is saving its snapshot as the server stops.
+		fb.mu.Lock()
+		fb.snapSavePolls = 1 << 30
+		fb.mu.Unlock()
+		resp := rt1.DoJSON(t, rt1.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates/dev/rebuild", nil, "", nil)
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("rebuild: %d", resp.StatusCode)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		deadline := time.Now().Add(10 * time.Second)
+		for len(snapshots()) < 2 {
+			if time.Now().After(deadline) {
+				t.Fatalf("expected the rebuild saving a second snapshot, got %v", snapshots())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 
-	rt2 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
-	rt2.BundleMachineBinary("linux", "amd64", []byte("ELF"))
-	if resp := rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sign-in", protocol.SignInRequest{
-		Email: "owner@example.com", Password: "strong-password-1",
-	}, "", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("sign in on the restarted server: %d", resp.StatusCode)
-	}
-	rt2.RecoverSandboxes(t)
-	if got := snapshots(); len(got) != 1 || got[0] != *before.ProviderTemplateID {
-		t.Fatalf("expected only the snapshot in use left at Boat, got %v", got)
-	}
-	// What the first server was doing ends before anything else is asked of Boat.
-	rt1.StopSandboxBuilds()
+		rt2 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
+		rt2.BundleMachineBinary("linux", "amd64", []byte("ELF"))
+		if resp := rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sign-in", protocol.SignInRequest{
+			Email: "owner@example.com", Password: "strong-password-1",
+		}, "", nil); resp.StatusCode != http.StatusOK {
+			t.Fatalf("sign in on the restarted server: %d", resp.StatusCode)
+		}
+		rt2.RecoverSandboxes(t)
+		if got := snapshots(); len(got) != 1 || got[0] != *before.ProviderTemplateID {
+			t.Fatalf("expected only the snapshot in use left at Boat, got %v", got)
+		}
+		// What the first server was doing ends before anything else is asked of Boat.
+		rt1.StopSandboxBuilds()
 
-	var kept protocol.SandboxTemplate
-	rt2.DoJSON(t, rt2.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/dev", nil, "", &kept)
-	if kept.Status != "ready" || kept.ProviderTemplateID == nil || *kept.ProviderTemplateID != *before.ProviderTemplateID || kept.Error == nil {
-		t.Fatalf("expected the template kept as it was, with why, got %+v", kept)
-	}
+		var kept protocol.SandboxTemplate
+		rt2.DoJSON(t, rt2.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/dev", nil, "", &kept)
+		if kept.Status != "ready" || kept.ProviderTemplateID == nil || *kept.ProviderTemplateID != *before.ProviderTemplateID || kept.Error == nil {
+			t.Fatalf("expected the template kept as it was, with why, got %+v", kept)
+		}
 
-	// Rebuilt again, it replaces its snapshot, and the one it had goes.
-	fb.mu.Lock()
-	fb.snapSavePolls = 1
-	fb.mu.Unlock()
-	resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates/dev/rebuild", nil, "", nil)
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("rebuild again: %d", resp.StatusCode)
-	}
-	after := rt2.WaitSandboxTemplate(t, acc.ID, "dev")
-	if after.Status != "ready" || after.ProviderTemplateID == nil || *after.ProviderTemplateID == *before.ProviderTemplateID {
-		t.Fatalf("expected a new snapshot, got %+v", after)
-	}
-	if got := snapshots(); len(got) != 1 || got[0] != *after.ProviderTemplateID {
-		t.Fatalf("expected only the new snapshot left at Boat, got %v", got)
-	}
+		// Rebuilt again, it replaces its snapshot, and the one it had goes.
+		fb.mu.Lock()
+		fb.snapSavePolls = 1
+		fb.mu.Unlock()
+		resp = rt2.DoJSON(t, rt2.Client, http.MethodPost, "/v1/sandbox-accounts/"+acc.ID+"/templates/dev/rebuild", nil, "", nil)
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("rebuild again: %d", resp.StatusCode)
+		}
+		after := rt2.WaitSandboxTemplate(t, acc.ID, "dev")
+		if after.Status != "ready" || after.ProviderTemplateID == nil || *after.ProviderTemplateID == *before.ProviderTemplateID {
+			t.Fatalf("expected a new snapshot, got %+v", after)
+		}
+		if got := snapshots(); len(got) != 1 || got[0] != *after.ProviderTemplateID {
+			t.Fatalf("expected only the new snapshot left at Boat, got %v", got)
+		}
+	})
 }

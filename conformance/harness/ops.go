@@ -28,6 +28,13 @@ func (r *Runtime) HandOutLinuxProgram() {
 	r.binaryProv.Put("linux", arch, []byte("ELF-ACENTRIC-MACHINE-LINUX-"+arch))
 }
 
+// StopHandingOutLinuxProgram has the server hand out no Linux machine program from now on.
+func (r *Runtime) StopHandingOutLinuxProgram() {
+	for _, arch := range []string{"amd64", "arm64"} {
+		r.binaryProv.Put("linux", arch, nil)
+	}
+}
+
 // HostPlatform returns the local test runner's (GOOS, GOARCH).
 func HostPlatform() (string, string) {
 	return runtime.GOOS, runtime.GOARCH
