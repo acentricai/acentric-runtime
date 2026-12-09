@@ -2,16 +2,16 @@ package harness
 
 import (
 	"context"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
 )
 
 // ValidateSubscriptionConfig exposes the single-node SQLite subscription gate to black-box conformance tests.
 func ValidateSubscriptionConfig(storageBackend string, enableChatGPT, enableClaude bool) error {
-	var enabled []provider.Provider
+	var enabled []protocol.Provider
 	if enableChatGPT {
 		enabled = append(enabled, chatgpt.Description())
 	}

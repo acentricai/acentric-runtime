@@ -133,7 +133,7 @@ func (e *noSummaryError) Error() string { return e.reason }
 // compactionPlan is a compaction that can be asked for: what the model is sent, and how its
 // answer is read.
 type compactionPlan struct {
-	kind     protocol.CompactionKind
+	kind     protocol.CompactionMode
 	messages []ConversationMessage
 	// byProvider: the actor's own step, with its instructions and tools, asks the provider to
 	// compact. Otherwise a call with summaryInstructions and no tools asks for text.

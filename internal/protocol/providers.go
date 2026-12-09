@@ -1,6 +1,11 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"sync"
+)
 
 // ProviderAuthType distinguishes API-key providers from interactive sign-in providers.
 type ProviderAuthType string
@@ -34,19 +39,6 @@ const (
 	InputImage InputKind = "image"
 	InputFile  InputKind = "file"
 )
-
-// ProviderModel is one of a provider's models.
-type ProviderModel struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	ContextWindow int    `json:"contextWindow"`
-	// MaxOutputTokens is the most it writes in one answer; absent when its provider does not
-	// say.
-	MaxOutputTokens int         `json:"maxOutputTokens,omitempty"`
-	Input           []InputKind `json:"input"`
-	// Price is what its calls cost; nil when it is not known. A call's cost is worked out from it.
-	Price *ModelPrice `json:"price,omitempty"`
-}
 
 // ModelPrice is a model's prices, in US dollars a million tokens.
 type ModelPrice struct {
@@ -98,15 +90,242 @@ type PriceMultiplier struct {
 	From  int64   `json:"from,omitempty"`
 }
 
-// Provider is a provider and its models, as GET /v1/providers shows it.
+// Provider is a provider and its models: everything the engine knows of it and acts on, as its
+// adapter describes it once (specs/providers/types.md). GET /v1/providers returns it as it is.
 type Provider struct {
 	ID   string       `json:"id"`
 	Name string       `json:"name"`
 	Auth ProviderAuth `json:"auth"`
+	// Plan says its calls are a share of a subscription, not charged by the token. A plan's call
+	// still has a cost: what the same call through the API would cost.
+	Plan bool `json:"plan"`
 	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
 	// server's search.
-	WebSearch bool            `json:"webSearch"`
-	Models    []ProviderModel `json:"models"`
+	WebSearch bool `json:"webSearch"`
+	// Format is the shape its answers are stored in, such as "anthropic-messages".
+	Format string `json:"format"`
+	// CallIDs is the pattern a tool call ID sent to it must match; another provider's IDs that
+	// do not are sent as new ones.
+	CallIDs string `json:"callIds"`
+	// NeedsSQLite says it keeps sign-ins or sessions that only a server on SQLite can hold.
+	NeedsSQLite bool `json:"needsSqlite"`
+	// RenewBefore is how many milliseconds before an account's access token ends it is renewed;
+	// zero when its accounts have none to renew.
+	RenewBefore int64 `json:"renewBefore"`
+	// SignedOutOnAuthFailure says a call refused as unauthorised ends the account's sign-in.
+	SignedOutOnAuthFailure bool               `json:"signedOutOnAuthFailure"`
+	Compaction             ProviderCompaction `json:"compaction"`
+	Cache                  ProviderCache      `json:"cache"`
+	// Models are the only models an actor of it can be given.
+	Models []ProviderModel `json:"models"`
+}
+
+// ProviderModel is one of a provider's models.
+type ProviderModel struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ContextWindow int    `json:"contextWindow"`
+	// MaxInput is the most tokens it reads, when that is less than its context window; zero
+	// when it reads the whole window.
+	MaxInput int `json:"maxInput"`
+	// MaxOutput is the most tokens it writes in one answer; zero when its provider does not say.
+	MaxOutput int `json:"maxOutput"`
+	// Input is what it takes. A message's images or files go only to a model that takes them.
+	Input []InputKind `json:"input"`
+	// Price is what its calls cost; nil when that is not known, and its calls have no cost.
+	Price *ModelPrice `json:"price"`
+	// Levels is what each of the engine's reasoning levels is sent as.
+	Levels    LevelMap       `json:"levels"`
+	Reasoning ModelReasoning `json:"reasoning"`
+}
+
+// LevelMap is what each of the engine's reasoning levels is sent as. A level it has no entry
+// for, or an empty one, sends none.
+type LevelMap map[Reasoning]string
+
+// EachLevel is the level map that sends every level as itself.
+func EachLevel() LevelMap {
+	return LevelMap{ReasoningLow: "low", ReasoningMedium: "medium", ReasoningHigh: "high", ReasoningXHigh: "xhigh", ReasoningMax: "max"}
+}
+
+// ModelReasoning is what a model does with its reasoning, and what keeps it good.
+type ModelReasoning struct {
+	// Kept says its reasoning is sent back to it with each of its answers, and it reasons on
+	// from it.
+	Kept bool `json:"kept"`
+	// BoundTo are what its reasoning is tied to: after one of them changes, the reasoning
+	// written before is no longer good.
+	BoundTo []Binding `json:"boundTo"`
+	// OnMismatch is what the provider does with reasoning sent after such a change; empty when
+	// it is bound to nothing.
+	OnMismatch Mismatch `json:"onMismatch,omitempty"`
+	// ReadableFrom are the models whose reasoning it reads after a switch to it, itself among
+	// them; another's is dropped, unbilled. Nil when it reads any model's.
+	ReadableFrom []string `json:"readableFrom"`
+	// LevelInPlace says its level is changed by a message put into the conversation, which
+	// keeps the reasoning; otherwise a new level is sent with each call.
+	LevelInPlace bool `json:"levelInPlace"`
+	// ToolsInPlace says tools are given to it by a message put into the conversation, and taken
+	// away by each call's own choice of what it may call, which keeps the reasoning.
+	ToolsInPlace bool `json:"toolsInPlace"`
+}
+
+// MarshalJSON writes a model bound to nothing as bound to [], not null.
+func (r ModelReasoning) MarshalJSON() ([]byte, error) {
+	type plain ModelReasoning
+	if r.BoundTo == nil {
+		r.BoundTo = []Binding{}
+	}
+	return json.Marshal(plain(r))
+}
+
+// Binding is a part of a call that a model's reasoning can be tied to.
+type Binding string
+
+const (
+	// BindsInstructions is the system prompt, as sent.
+	BindsInstructions Binding = "instructions"
+	// BindsTools is the tools offered, by their whole definitions.
+	BindsTools Binding = "tools"
+	// BindsWebSearch is whether the provider's own web search is offered.
+	BindsWebSearch Binding = "webSearch"
+	// BindsAccount is the account a call is made with.
+	BindsAccount Binding = "account"
+)
+
+// BoundToAll is every part of a call a model's reasoning can be tied to.
+var BoundToAll = []Binding{BindsInstructions, BindsTools, BindsWebSearch, BindsAccount}
+
+// Mismatch is what a provider does with reasoning sent after a change it is tied to.
+type Mismatch string
+
+const (
+	// MismatchRefused fails the call: stale_reasoning.
+	MismatchRefused Mismatch = "refused"
+	// MismatchDropped throws the reasoning away, without a word.
+	MismatchDropped Mismatch = "dropped"
+	// MismatchStale may refuse it, or let the model read it as if nothing changed.
+	MismatchStale Mismatch = "stale"
+)
+
+// ProviderCompaction is how a provider's conversations are made shorter.
+type ProviderCompaction struct {
+	Mode CompactionMode `json:"mode"`
+	// Readable says what its own compaction leaves in an answer can be read as text, so that
+	// another provider can be sent it as a summary.
+	Readable bool `json:"readable"`
+	// KeptAtTurnChange says the part kept after its compaction starts where the model's turn
+	// and another's change over.
+	KeptAtTurnChange bool `json:"keptAtTurnChange"`
+}
+
+// CompactionMode is who makes a provider's conversations shorter, and how; and, of a
+// compaction, what made it.
+type CompactionMode string
+
+const (
+	// CompactionOlder is the provider's own compaction, of what comes before the recent part the
+	// engine keeps as it is.
+	CompactionOlder CompactionMode = "older"
+	// CompactionAll is the provider's own compaction, of the whole conversation.
+	CompactionAll CompactionMode = "all"
+	// CompactionInside is the provider compacting the session it keeps itself, when it decides;
+	// the engine never does.
+	CompactionInside CompactionMode = "inside"
+	// CompactionSummary is the engine writing a summary, with the model, of what comes before
+	// the recent part it keeps.
+	CompactionSummary CompactionMode = "summary"
+)
+
+// ProviderCache is how a provider keeps what a call sent, so that a later call that starts the
+// same reads it at the cached price. How long an entry is kept, and what writing it costs, are
+// each model's: its price's CacheWrites.
+type ProviderCache struct {
+	// Marked says each call says where what it caches ends; otherwise the provider decides.
+	Marked bool `json:"marked"`
+	// Chosen says a call asks for one of its model's retentions by name; otherwise every call
+	// has the model's first.
+	Chosen bool `json:"chosen"`
+}
+
+// AnyCallID is what most providers take as a tool call ID.
+const AnyCallID = `^[A-Za-z0-9_-]{1,64}$`
+
+// Model is one of the provider's models, by its ID; false when it has none of that ID.
+func (p Provider) Model(id string) (ProviderModel, bool) {
+	for _, m := range p.Models {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return ProviderModel{}, false
+}
+
+var callIDPatterns sync.Map // pattern -> *regexp.Regexp
+
+// TakesCallID says whether a tool call ID can be sent to the provider as it is.
+func (p Provider) TakesCallID(id string) bool {
+	pattern := p.CallIDs
+	if pattern == "" {
+		pattern = AnyCallID
+	}
+	re, ok := callIDPatterns.Load(pattern)
+	if !ok {
+		compiled, err := regexp.Compile(pattern)
+		if err != nil {
+			return false
+		}
+		re, _ = callIDPatterns.LoadOrStore(pattern, compiled)
+	}
+	return re.(*regexp.Regexp).MatchString(id)
+}
+
+// DearerAbove is the input tokens over which every token of a model's calls costs more: where
+// its price says so and the provider charges by the token. Zero otherwise.
+func (p Provider) DearerAbove(m ProviderModel) int {
+	if p.Plan || m.Price == nil || len(m.Price.LongContext) == 0 {
+		return 0
+	}
+	return m.Price.LongContext[0].Over
+}
+
+// InputLimit is the most tokens the model reads.
+func (m ProviderModel) InputLimit() int {
+	if m.MaxInput > 0 && m.MaxInput < m.ContextWindow {
+		return m.MaxInput
+	}
+	return m.ContextWindow
+}
+
+// Takes says whether the model takes a kind of input.
+func (m ProviderModel) Takes(kind InputKind) bool { return slices.Contains(m.Input, kind) }
+
+// Binds says whether the model's reasoning is tied to a part of its calls.
+func (m ProviderModel) Binds(b Binding) bool { return slices.Contains(m.Reasoning.BoundTo, b) }
+
+// Level is what a reasoning level is sent as; empty when it sends none.
+func (m ProviderModel) Level(r Reasoning) string { return m.Levels[r] }
+
+// Reads says whether the model reads the reasoning another model wrote.
+func (m ProviderModel) Reads(model string) bool {
+	return m.Reasoning.ReadableFrom == nil || slices.Contains(m.Reasoning.ReadableFrom, model)
+}
+
+// Retention is the model's cache retention a call asks for by name, or its first for none;
+// false when it has no such retention, or no price to say.
+func (m ProviderModel) Retention(name string) (CacheWritePrice, bool) {
+	if m.Price == nil || len(m.Price.CacheWrites) == 0 {
+		return CacheWritePrice{}, false
+	}
+	if name == "" {
+		return m.Price.CacheWrites[0], true
+	}
+	for _, r := range m.Price.CacheWrites {
+		if r.Retention == name {
+			return r, true
+		}
+	}
+	return CacheWritePrice{}, false
 }
 
 // ProviderListResponse is returned by GET /v1/providers.

@@ -27,7 +27,6 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
@@ -163,7 +162,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}
 
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
-	var enabledPlans []provider.Provider
+	var enabledPlans []protocol.Provider
 	if *enableChatGPT {
 		enabledPlans = append(enabledPlans, chatgpt.Description())
 	}

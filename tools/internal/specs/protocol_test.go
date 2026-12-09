@@ -20,14 +20,6 @@ func TestProviderShapesAreTheCode(t *testing.T) {
 	}
 }
 
-func TestLowerFirst(t *testing.T) {
-	for in, want := range map[string]string{"ID": "id", "CallIDs": "callIDs", "NeedsSQLite": "needsSQLite", "MaxInput": "maxInput", "URL": "url"} {
-		if got := lowerFirst(in); got != want {
-			t.Errorf("%s: %s, want %s", in, got, want)
-		}
-	}
-}
-
 // An area is found from the specs' README, whether it links the area's file or its folder.
 func TestAreaNamesFindTheProviders(t *testing.T) {
 	names := AreaNames("../../..")

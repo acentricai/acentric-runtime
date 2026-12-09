@@ -5,7 +5,7 @@ token. Its models are OpenAI's, at OpenAI's prices.
 
 ## Values
 
-Written from the adapter's record by `go run ./tools/providers`; see [Types](types.md#a-provider).
+Written from the adapter's object by `go run ./tools/providers`; see [Types](types.md#a-provider).
 
 <!-- values -->
 | Provider | Value |
@@ -15,8 +15,8 @@ Written from the adapter's record by `go run ./tools/providers`; see [Types](typ
 | `plan` | yes |
 | `webSearch` | yes |
 | `format` | `openai-responses` |
-| `callIDs` | `^[A-Za-z0-9_-]{1,64}$` |
-| `needsSQLite` | yes |
+| `callIds` | `^[A-Za-z0-9_-]{1,64}$` |
+| `needsSqlite` | yes |
 | `renewBefore` | 1m0s |
 | `signedOutOnAuthFailure` | no |
 | `compaction.mode` | `all` |

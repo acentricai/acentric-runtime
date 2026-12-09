@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 // ProviderError represents a normalized error returned by any ModelProvider.
@@ -215,7 +214,7 @@ type SignInCredential struct {
 // ModelProvider is the uniform runtime contract implemented by every LLM backend.
 type ModelProvider interface {
 	// Describe is the provider and its models: everything the engine knows of it, and acts on.
-	Describe() provider.Provider
+	Describe() protocol.Provider
 
 	// Verification & Sign-In lifecycle
 	VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, baseURL string) error
@@ -321,7 +320,7 @@ func (r *ProviderRegistry) ListSpecs() []protocol.Provider {
 	defer r.mu.RUnlock()
 	out := make([]protocol.Provider, 0, len(r.providers))
 	for _, p := range r.providers {
-		out = append(out, p.Describe().API())
+		out = append(out, p.Describe())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -394,7 +393,7 @@ func (s *AccountService) GetProvider(id string) (protocol.Provider, error) {
 	if !ok {
 		return protocol.Provider{}, fmt.Errorf("%w: provider %q not found", ErrNotFound, id)
 	}
-	return p.Describe().API(), nil
+	return p.Describe(), nil
 }
 
 // CreateAccount verifies and creates a new api_key account.

@@ -13,7 +13,6 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 	"github.com/acentricai/acentric-runtime/internal/provider/responses"
@@ -271,7 +270,7 @@ const leastCompactThreshold = 1000
 // ReasoningOptions are a request's own fields for its reasoning. Nothing is kept at OpenAI, so
 // the reasoning comes back sealed, to be sent again; the reasoning of earlier turns is reasoned
 // from too; what a model gives of its reasoning is given in words.
-func ReasoningOptions(req core.GenerateRequest, m provider.Model) map[string]any {
+func ReasoningOptions(req core.GenerateRequest, m protocol.ProviderModel) map[string]any {
 	opts := map[string]any{
 		"store":               false,
 		"include":             []string{"reasoning.encrypted_content"},

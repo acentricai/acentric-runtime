@@ -542,7 +542,7 @@ func scanCompaction(row rowScanner) (*core.CompactionRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	rec.Kind = protocol.CompactionKind(kind)
+	rec.Kind = protocol.CompactionMode(kind)
 	_ = json.Unmarshal([]byte(replJSON), &rec.Replacement)
 	return &rec, nil
 }

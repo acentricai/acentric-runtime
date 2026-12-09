@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
 )
 
@@ -17,27 +16,28 @@ const (
 
 // Description is Anthropic's API (specs/providers/anthropic.md). Every call says drop_block, so
 // thinking sent after a change it is bound to is dropped.
-func Description() provider.Provider {
-	return provider.Provider{
+func Description() protocol.Provider {
+	return protocol.Provider{
 		ID:        "anthropic",
 		Name:      "Anthropic",
 		Auth:      protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
 		WebSearch: true,
 		Format:    apiFormat,
-		Compaction: provider.Compaction{
-			Mode:             provider.CompactsOlder,
+		CallIDs:   protocol.AnyCallID,
+		Compaction: protocol.ProviderCompaction{
+			Mode:             protocol.CompactionOlder,
 			Readable:         true,
 			KeptAtTurnChange: true,
 		},
 		// Up to where a call marks with cache_control, for as long as the mark's ttl says. Each
 		// read keeps the entry for its time again.
-		Cache:  provider.Cache{Marked: true, Chosen: true},
+		Cache:  protocol.ProviderCache{Marked: true, Chosen: true},
 		Models: Models(true, true),
 	}
 }
 
 // Describe is Anthropic's API.
-func (p *Provider) Describe() provider.Provider { return description }
+func (p *Provider) Describe() protocol.Provider { return description }
 
 var description = Description()
 
@@ -49,32 +49,32 @@ var description = Description()
 //
 // inPlace says a level is changed by a system message in the conversation; dropsStale says the
 // calls say drop_block. Without it, only Fable 5.2 refuses thinking sent after a change.
-func Models(inPlace, dropsStale bool) []provider.Model {
-	model := func(id, name string, price *protocol.ModelPrice, mismatch provider.Mismatch, reads ...string) provider.Model {
+func Models(inPlace, dropsStale bool) []protocol.ProviderModel {
+	model := func(id, name string, price *protocol.ModelPrice, mismatch protocol.Mismatch, reads ...string) protocol.ProviderModel {
 		if dropsStale {
-			mismatch = provider.MismatchDropped
+			mismatch = protocol.MismatchDropped
 		}
-		return provider.Model{
+		return protocol.ProviderModel{
 			ID: id, Name: name,
 			ContextWindow: 1_000_000, MaxOutput: 128_000,
 			Input:  []protocol.InputKind{protocol.InputText, protocol.InputImage, protocol.InputFile},
 			Price:  price,
-			Levels: provider.Each(),
-			Reasoning: provider.Reasoning{
+			Levels: protocol.EachLevel(),
+			Reasoning: protocol.ModelReasoning{
 				Kept:         true,
-				BoundTo:      provider.BoundToAll,
+				BoundTo:      protocol.BoundToAll,
 				OnMismatch:   mismatch,
 				ReadableFrom: reads,
 				LevelInPlace: inPlace,
 			},
 		}
 	}
-	return []provider.Model{
-		model(fable52, "Claude Fable 5.2", price(prices(8, 40, 0.2)), provider.MismatchRefused, fable52, opus55, sonnet55, haiku55),
-		model(opus55, "Claude Opus 5.5", price(prices(4, 20, 0.2)), provider.MismatchStale, opus55, sonnet55, haiku55),
-		model(sonnet55, "Claude Sonnet 5.5", price(prices(2, 10, 0.1)), provider.MismatchStale, sonnet55, haiku55),
+	return []protocol.ProviderModel{
+		model(fable52, "Claude Fable 5.2", price(prices(8, 40, 0.2)), protocol.MismatchRefused, fable52, opus55, sonnet55, haiku55),
+		model(opus55, "Claude Opus 5.5", price(prices(4, 20, 0.2)), protocol.MismatchStale, opus55, sonnet55, haiku55),
+		model(sonnet55, "Claude Sonnet 5.5", price(prices(2, 10, 0.1)), protocol.MismatchStale, sonnet55, haiku55),
 		// Its long-context price is for the whole call once the prompt is over 100,000 tokens.
-		model(haiku55, "Claude Haiku 5.5", price(prices(0.1, 0.5, 0.01), protocol.LongContextPrice{Over: 100_000, Prices: prices(0.5, 2.5, 0.05)}), provider.MismatchStale, haiku55),
+		model(haiku55, "Claude Haiku 5.5", price(prices(0.1, 0.5, 0.01), protocol.LongContextPrice{Over: 100_000, Prices: prices(0.5, 2.5, 0.05)}), protocol.MismatchStale, haiku55),
 	}
 }
 

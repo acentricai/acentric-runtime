@@ -2,10 +2,9 @@ package core
 
 import (
 	"fmt"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"sort"
 	"strings"
-
-	"github.com/acentricai/acentric-runtime/internal/provider"
 )
 
 // StorageBackend identifies the persistence mode of an acentric-server instance.
@@ -29,7 +28,7 @@ func ParseFeatureToggle(raw string) bool {
 // ValidateProviderStorage says whether the providers enabled can be run on a storage backend: a
 // provider that keeps sign-ins or sessions only one SQLite server can hold cannot be run on
 // Postgres. Each is named by its ID.
-func ValidateProviderStorage(backend StorageBackend, enabled []provider.Provider) error {
+func ValidateProviderStorage(backend StorageBackend, enabled []protocol.Provider) error {
 	if backend == "" {
 		backend = StorageSQLite
 	}

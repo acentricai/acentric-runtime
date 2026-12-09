@@ -7,7 +7,6 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
@@ -53,7 +52,7 @@ func TestDescriptionsAreWhatAdaptersDo(t *testing.T) {
 		_, compacts := adapter.(core.NativeCompactor)
 		_, reads := adapter.(core.SummaryReader)
 		_, renews := adapter.(core.CredentialRenewer)
-		native := p.Compaction.Mode == provider.CompactsOlder || p.Compaction.Mode == provider.CompactsAll
+		native := p.Compaction.Mode == protocol.CompactionOlder || p.Compaction.Mode == protocol.CompactionAll
 		for _, c := range []struct {
 			what      string
 			said, has bool
@@ -80,8 +79,8 @@ func TestModelsAreWhole(t *testing.T) {
 			t.Errorf("two providers are %s", p.ID)
 		}
 		ids[p.ID] = true
-		if len(p.Models) == 0 {
-			t.Errorf("%s has no models", p.ID)
+		if len(p.Models) == 0 || p.CallIDs == "" || p.Format == "" {
+			t.Errorf("%s: %d models, callIds %q, format %q", p.ID, len(p.Models), p.CallIDs, p.Format)
 		}
 		models := map[string]bool{}
 		for _, m := range p.Models {

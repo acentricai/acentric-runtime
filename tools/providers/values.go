@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider"
 	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/provider/claude"
@@ -28,8 +27,8 @@ import (
 )
 
 // Providers are every provider, as its adapter describes it.
-func Providers() []provider.Provider {
-	return []provider.Provider{
+func Providers() []protocol.Provider {
+	return []protocol.Provider{
 		anthropic.Description(),
 		openai.Description(),
 		chatgpt.Description(),
@@ -61,14 +60,14 @@ func main() {
 }
 
 // Page is the provider's page of the specs.
-func Page(root string, p provider.Provider) string {
+func Page(root string, p protocol.Provider) string {
 	return filepath.Join(root, "specs", "providers", p.ID+".md")
 }
 
 var valuesRe = regexp.MustCompile(`(?s)<!-- values -->\n.*?<!-- /values -->`)
 
 // WithValues is a page with its values written as the provider's description has them.
-func WithValues(page []byte, p provider.Provider) ([]byte, error) {
+func WithValues(page []byte, p protocol.Provider) ([]byte, error) {
 	if !valuesRe.Match(page) {
 		return nil, fmt.Errorf("no <!-- values --> … <!-- /values --> on the page")
 	}
@@ -78,21 +77,17 @@ func WithValues(page []byte, p provider.Provider) ([]byte, error) {
 
 // Values is the Markdown of a provider's values: the provider's, its models', their reasoning,
 // and their prices.
-func Values(p provider.Provider) string {
+func Values(p protocol.Provider) string {
 	var b strings.Builder
-	callIDs := p.CallIDs
-	if callIDs == nil {
-		callIDs = provider.AnyCallID
-	}
 	table(&b, []string{"Provider", "Value"}, [][]string{
 		{"`id`", code(p.ID)},
 		{"`auth`", auth(p.Auth)},
 		{"`plan`", yes(p.Plan)},
 		{"`webSearch`", yes(p.WebSearch)},
 		{"`format`", code(p.Format)},
-		{"`callIDs`", code(callIDs.String())},
-		{"`needsSQLite`", yes(p.NeedsSQLite)},
-		{"`renewBefore`", duration(p.RenewBefore)},
+		{"`callIds`", code(p.CallIDs)},
+		{"`needsSqlite`", yes(p.NeedsSQLite)},
+		{"`renewBefore`", duration(time.Duration(p.RenewBefore) * time.Millisecond)},
 		{"`signedOutOnAuthFailure`", yes(p.SignedOutOnAuthFailure)},
 		{"`compaction.mode`", code(string(p.Compaction.Mode))},
 		{"`compaction.readable`", yes(p.Compaction.Readable)},
@@ -154,7 +149,7 @@ func Values(p provider.Provider) string {
 }
 
 // priceRows are a model's prices: its base prices, and each dearer one for a long prompt.
-func priceRows(m provider.Model) [][]string {
+func priceRows(m protocol.ProviderModel) [][]string {
 	if m.Price == nil {
 		return [][]string{{code(m.ID), "any", "not known", "", "", ""}}
 	}
@@ -218,7 +213,7 @@ func auth(a protocol.ProviderAuth) string {
 	return s
 }
 
-func levels(l provider.LevelMap) string {
+func levels(l protocol.LevelMap) string {
 	var out []string
 	for _, r := range []protocol.Reasoning{protocol.ReasoningLow, protocol.ReasoningMedium, protocol.ReasoningHigh, protocol.ReasoningXHigh, protocol.ReasoningMax} {
 		v := l[r]
