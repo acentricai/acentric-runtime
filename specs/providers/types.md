@@ -11,7 +11,7 @@ is inside the model. The engine acts on it and nothing else about a provider, an
 id                      string                `anthropic`, `openai`, `chatgpt`, `fireworks`, `claude`
 name                    string                To show
 auth                    ProviderAuth          How an account gets in
-plan                    boolean               Its calls are a share of a subscription, not charged by the token
+plan                    boolean               Its calls are paid by a subscription, not by the token. They are still priced as the API would price them, and recorded in usage; a dearer `longContext` price does not make it compact earlier
 webSearch               boolean               It searches the web itself. An agent that searches, on a provider that does not, is given the server's search, and is refused while the server has none
 format                  string                The shape its answers are stored in. Another provider's answers are sent to it as what they said and the tools they called, without their reasoning
 callIds                 string                The pattern a tool call ID sent to it must match; another's that does not is sent as a new one
