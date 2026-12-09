@@ -86,3 +86,16 @@ On 2026-12-09, through the Agent SDK, signed in to a Claude plan:
 - `modelUsage` counts the compaction, and Claude Code's own small calls, at list prices.
 - `strictMcpConfig` keeps the account's claude.ai connectors out of the session.
 - The models' window is 1,000,000 tokens.
+
+On 2026-12-09, Claude Code 2.1.339 with an API key, compacting at a window of 100,000, each
+request read on its way to Anthropic:
+
+- Claude Code compacts when a turn starts. The call after it is the summary, as a user message,
+  then the newest answer as it was, its thinking block and signature included, then the new
+  message. Every call sends `context_management: {edits: [{type: "clear_thinking_20251015",
+  keep: "all"}]}`, and no `block_binding`.
+- Anthropic does not read that thinking, on Fable 5.2, Opus 5.5 and Sonnet 5.5 alike. With the
+  binding beta, the answer says `thinking_dropped` (`prefix_binding_mismatch`). Sent as Claude
+  Code sends it, without the beta, the call counts the same input tokens with the block as
+  without it, and Fable 5.2 does not refuse it. Before a compaction, the same thinking is counted.
+- So after a compaction the model has no reasoning from before it, as `inside` says.
