@@ -348,6 +348,7 @@ func render(root, areaSlug, pageSlug string) ([]byte, error) {
 		}
 		for _, b := range g.Shapes {
 			vg.Shapes = append(vg.Shapes, vShape{Anchor: anchor(b.Type), Type: b.Type, Fields: fields(b.Fields), Drift: drift(b), UsedBy: usedBy[b.Type]})
+			tg.Links = append(tg.Links, tocLink{Anchor: anchor(b.Type), Text: b.Type})
 		}
 		v.Groups = append(v.Groups, vg)
 		if len(tg.Links) > 0 || len(g.Shapes) > 0 {

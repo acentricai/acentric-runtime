@@ -1,6 +1,6 @@
 # Engine
 
-What the engine does with a provider's [description](types.md#inside-the-engine) that no field
+What the engine does with a provider's [record](types.md#a-provider) that no field
 says. Everything else a field says is all there is to it.
 
 ## Reasoning

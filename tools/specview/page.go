@@ -43,7 +43,7 @@ const pageHTML = `<!doctype html>
 
     {{range .Groups}}
     <section class="gr" id="{{.Anchor}}">
-      {{if not .Shapes}}<h2 class="gr__t">{{.Title}}</h2>{{end}}
+      <h2 class="gr__t">{{.Title}}</h2>
       {{if .Intro}}<div class="gr__intro md">{{.Intro}}</div>{{end}}
 
       {{range .Endpoints}}
@@ -90,7 +90,7 @@ const pageHTML = `<!doctype html>
 
       {{range .Shapes}}
       <article class="shape" id="{{.Anchor}}">
-        <div class="shape__h"><h2 class="shape__t">{{.Type}}</h2>{{template "drift" .Drift}}</div>
+        <div class="shape__h"><h3 class="shape__t">{{.Type}}</h3>{{template "drift" .Drift}}</div>
         {{if .UsedBy}}<div class="used"><span class="lbl">Used by</span>{{range .UsedBy}}<a href="/{{$.Area}}/api#{{.Anchor}}"><span class="m m--{{lower .Method}}">{{.Method}}</span>{{.Text}}</a>{{end}}</div>{{end}}
         {{template "fields" .Fields}}
       </article>
@@ -116,7 +116,7 @@ const pageHTML = `<!doctype html>
 
 {{define "mark"}}{{if .Tested}}<span class="mk mk--ok" title="{{.Test}} · {{.Where}}" aria-label="Tested"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>{{else}}<span class="mk mk--no" title="No test yet">untested</span>{{end}}{{end}}
 
-{{define "drift"}}{{if .Checked}}{{if .OK}}<span class="drift drift--ok" title="Its fields are those of protocol.{{.Type}}">matches the code</span>{{else}}<span class="drift drift--err">differs from protocol.{{.Type}}{{if .Missing}}: the spec lacks {{range $i, $f := .Missing}}{{if $i}}, {{end}}{{$f}}{{end}}{{end}}{{if .Extra}}{{if .Missing}};{{else}}:{{end}} the code lacks {{range $i, $f := .Extra}}{{if $i}}, {{end}}{{$f}}{{end}}{{end}}</span>{{end}}{{end}}{{end}}
+{{define "drift"}}{{if .Checked}}{{if .OK}}<span class="drift drift--ok" title="Its fields are those of the code's {{.Type}}">matches the code</span>{{else}}<span class="drift drift--err">differs from the code's {{.Type}}{{if .Missing}}: the spec lacks {{range $i, $f := .Missing}}{{if $i}}, {{end}}{{$f}}{{end}}{{end}}{{if .Extra}}{{if .Missing}};{{else}}:{{end}} the code lacks {{range $i, $f := .Extra}}{{if $i}}, {{end}}{{$f}}{{end}}{{end}}</span>{{end}}{{end}}{{end}}
 
 {{define "fields"}}<div class="fields">{{range .}}<div class="f"><div class="f__n"><code>{{.Name}}</code>{{if .Optional}}<span class="opt">optional</span>{{end}}</div><code class="f__t">{{.Type}}</code><div class="f__m">{{.Meaning}}</div></div>{{end}}</div>{{end}}
 
