@@ -6,7 +6,7 @@ are Anthropic's, at Anthropic's prices.
 
 ## Values
 
-Written from the adapter's description by `go run ./tools/providers`; see [Types](types.md#inside-the-engine).
+Written from the adapter's record by `go run ./tools/providers`; see [Types](types.md#a-provider).
 
 <!-- values -->
 | Provider | Value |
