@@ -81,7 +81,6 @@ func NewSignInProvider(id string, flow protocol.SignInFlow, now func() time.Time
 // Anthropic's are, and its access tokens are renewed a minute before they end.
 func description(p protocol.Provider, models ...protocol.ProviderModel) protocol.Provider {
 	p.Format = "fake-v1"
-	p.CallIDs = protocol.AnyCallID
 	p.RenewBefore = time.Minute.Milliseconds()
 	p.Models = models
 	return p
@@ -372,7 +371,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: p.desc.ID,
-			API:      "fake-v1",
+			Format:   "fake-v1",
 			Model:    model,
 			Content: []map[string]any{
 				{"type": "reasoning", "text": "thinking with effort=" + string(req.Reasoning)},
@@ -432,7 +431,7 @@ func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.As
 	return protocol.AssistantMessage{
 		Role:     "assistant",
 		Provider: p.desc.ID,
-		API:      "fake-v1",
+		Format:   "fake-v1",
 		Model:    model,
 		Content:  content,
 	}

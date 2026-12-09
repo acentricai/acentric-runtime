@@ -338,7 +338,7 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
-			API:      apiFormat,
+			Format:   apiFormat,
 			Model:    req.Model,
 			// The SDK's ID of the answer's entry, which a session is put back to.
 			ID:      ans.uuid,

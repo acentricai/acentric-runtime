@@ -258,7 +258,7 @@ func (r *Runtime) EnqueueFakeStop(providerID, stop, text string, toolCalls ...pr
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
-			API:      "fake-v1",
+			Format:   "fake-v1",
 			Model:    providerID + "-default",
 			Content:  content,
 		},
@@ -408,7 +408,7 @@ func (r *Runtime) EnqueueFakeContent(providerID string, content []map[string]any
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
-			API:      "fake-v1",
+			Format:   "fake-v1",
 			Model:    providerID + "-default",
 			Content:  content,
 		},

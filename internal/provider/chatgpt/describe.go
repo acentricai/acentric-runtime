@@ -17,7 +17,6 @@ func Description() protocol.Provider {
 		Plan:      true,
 		WebSearch: true,
 		Format:    apiFormat,
-		CallIDs:   protocol.AnyCallID,
 		// Its sign-ins are kept by one server.
 		NeedsSQLite: true,
 		RenewBefore: time.Minute.Milliseconds(),

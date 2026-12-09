@@ -17,7 +17,6 @@ func Description() protocol.Provider {
 		Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
 		WebSearch:  true,
 		Format:     apiFormat,
-		CallIDs:    protocol.AnyCallID,
 		Compaction: protocol.ProviderCompaction{Mode: protocol.CompactionAll},
 		// On its own, up to the end of the newest message it can, for as long as
 		// prompt_cache_options.ttl says.

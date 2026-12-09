@@ -419,7 +419,7 @@ func TestOpenAICompactionTriggerKeepsEncryptedReasoning(t *testing.T) {
 	}))
 	defer server.Close()
 
-	reasoning := protocol.AssistantMessage{Role: "assistant", Provider: "openai", API: "openai-responses", Model: "gpt-6.2-sol",
+	reasoning := protocol.AssistantMessage{Role: "assistant", Provider: "openai", Format: "openai-responses", Model: "gpt-6.2-sol",
 		Content: []map[string]any{
 			{"type": "reasoning", "id": "rs_1", "encrypted_content": "ENCRYPTED-1", "summary": []any{}},
 			{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "Done."}}},

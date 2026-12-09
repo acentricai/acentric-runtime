@@ -599,7 +599,7 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 	rt.AppendActorMessage(t, actorID, "assistant", protocol.AssistantMessage{
 		Role:     "assistant",
 		Provider: "fake",
-		API:      "fake-v1",
+		Format:   "fake-v1",
 		Model:    "fake-default",
 		Content: []map[string]any{
 			{"type": "reasoning", "text": "FOREIGN_SECRET_THOUGHT"},

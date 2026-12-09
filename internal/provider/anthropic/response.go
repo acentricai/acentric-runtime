@@ -40,7 +40,7 @@ func readAnswer(model string, body map[string]any) (core.GenerateResult, error) 
 			Role:     "assistant",
 			ID:       httpcall.String(body["id"]),
 			Provider: "anthropic",
-			API:      apiFormat,
+			Format:   apiFormat,
 			Model:    model,
 			Content:  content,
 		},

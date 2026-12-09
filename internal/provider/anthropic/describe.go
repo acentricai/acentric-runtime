@@ -23,7 +23,6 @@ func Description() protocol.Provider {
 		Auth:      protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
 		WebSearch: true,
 		Format:    apiFormat,
-		CallIDs:   protocol.AnyCallID,
 		Compaction: protocol.ProviderCompaction{
 			Mode:             protocol.CompactionOlder,
 			Readable:         true,
