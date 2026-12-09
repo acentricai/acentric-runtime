@@ -461,18 +461,25 @@ func (h *Hub) sendExec(ctx context.Context, dc *daemonConn, machineID string, w 
 	resp, err := dc.roundTrip(ctx, frame)
 	h.cmdMu.Lock()
 	var told func(string)
+	stop := false
 	switch {
 	case err == nil:
 		if !w.started {
 			told = w.onStarted
 		}
 		w.started = true
+		// A stop asked for while the exec was on its way may have reached the machine first,
+		// which had no such command to stop: it is sent again now that the machine has it.
+		stop = w.stopWanted
 	case resp.Type == "exec_started":
 		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: %s", core.ErrMachineRefused, resp.Error))
 	}
 	h.cmdMu.Unlock()
 	if told != nil {
 		told(resp.Log)
+	}
+	if stop {
+		_ = dc.send(ctx, protocol.DaemonFrame{Type: "stop_cmd", ActorID: frame.ActorID, Task: frame.Task})
 	}
 }
 

@@ -592,6 +592,9 @@ func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) 
 			rt1 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
 			rt1.SetupOwner(t, "owner@example.com", "strong-password-1")
 			rt1.BundleMachineBinary("linux", "amd64", []byte("ELF"))
+			times := harness.DefaultSandboxTimes()
+			times.TemplateOutput = time.Hour
+			rt1.SetSandboxTimes(times)
 			acc := boatAccount(t, rt1, "boat-crash")
 
 			var errEnv protocol.ErrorEnvelope
@@ -621,6 +624,14 @@ func TestBoatBuildsLeftByAStoppedServerFailAndTheBaseIsBuiltAgain(t *testing.T) 
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+
+			// What the build printed so far is written; nothing more is until the test is over, as
+			// of a server that stopped.
+			waitFor(t, "the build's output to be written", func() bool {
+				var tpl protocol.SandboxTemplate
+				rt1.DoJSON(t, rt1.Client, http.MethodGet, "/v1/sandbox-accounts/"+acc.ID+"/templates/base", nil, "", &tpl)
+				return tpl.Output != ""
+			})
 
 			// The server starts again on the same data, as the one before it stopped mid-build.
 			rt2 := harness.StartWithOptions(t, harness.RuntimeOptions{DBPath: dbPath, BlobDir: blobDir, BoatURL: fb.URL()})
