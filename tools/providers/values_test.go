@@ -79,8 +79,8 @@ func TestModelsAreWhole(t *testing.T) {
 			t.Errorf("two providers are %s", p.ID)
 		}
 		ids[p.ID] = true
-		if len(p.Models) == 0 || p.CallIDs == "" || p.Format == "" {
-			t.Errorf("%s: %d models, callIds %q, format %q", p.ID, len(p.Models), p.CallIDs, p.Format)
+		if len(p.Models) == 0 || p.Format == "" {
+			t.Errorf("%s: %d models, format %q", p.ID, len(p.Models), p.Format)
 		}
 		models := map[string]bool{}
 		for _, m := range p.Models {

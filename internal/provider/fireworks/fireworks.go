@@ -19,7 +19,7 @@ import (
 
 const (
 	defaultBaseURL = "https://api.fireworks.ai/inference"
-	apiFormat      = "fireworks-responses"
+	apiFormat      = protocol.FormatFireworksResponses
 )
 
 // Provider implements core.ModelProvider for Fireworks' Responses API.
@@ -172,7 +172,7 @@ var tooLong = regexp.MustCompile(`(?i)prompt is too long|maximum context length`
 var profile = responses.Profile{
 	ID:      "fireworks",
 	Label:   "Fireworks",
-	API:     apiFormat,
+	Format:  apiFormat,
 	Pricing: pricing.ByModel(description.Models),
 	Classify: func(f responses.Failure, message string) *core.ProviderError {
 		switch {
@@ -257,7 +257,7 @@ func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.As
 	return protocol.AssistantMessage{
 		Role:     "assistant",
 		Provider: "fireworks",
-		API:      apiFormat,
+		Format:   apiFormat,
 		Model:    model,
 		Content:  output,
 	}

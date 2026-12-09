@@ -2,9 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
-	"sync"
 )
 
 // ProviderAuthType distinguishes API-key providers from interactive sign-in providers.
@@ -103,12 +101,9 @@ type Provider struct {
 	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
 	// server's search.
 	WebSearch bool `json:"webSearch"`
-	// Format is the JSON shape its answers are stored in, and each stored answer's API, such as
-	// "anthropic-messages". Two providers can share one.
-	Format string `json:"format"`
-	// CallIDs is the pattern a tool call ID sent to it must match; another provider's IDs that
-	// do not are sent as new ones.
-	CallIDs string `json:"callIds"`
+	// Format is the JSON shape its answers are stored in, and each stored answer's. Two
+	// providers can share one.
+	Format Format `json:"format"`
 	// NeedsSQLite says it keeps sign-ins or sessions that only a server on SQLite can hold.
 	NeedsSQLite bool `json:"needsSqlite"`
 	// RenewBefore is how many milliseconds before an account's access token ends it is renewed;
@@ -250,8 +245,18 @@ type ProviderCache struct {
 	Chosen bool `json:"chosen"`
 }
 
-// AnyCallID is what most providers take as a tool call ID.
-const AnyCallID = `^[A-Za-z0-9_-]{1,64}$`
+// Format is the JSON shape a provider's answers are stored in: what an answer's content is,
+// read by its shape and not by the provider that wrote it.
+type Format string
+
+const (
+	FormatAnthropicMessages Format = "anthropic-messages" // Anthropic's and Claude's
+	FormatOpenAIResponses   Format = "openai-responses"   // OpenAI's and ChatGPT's
+	// FormatFireworksResponses is the Responses API's, with reasoning given as text rather than
+	// sealed.
+	FormatFireworksResponses Format = "fireworks-responses"
+	FormatFake               Format = "fake-v1" // the test provider's
+)
 
 // Model is one of the provider's models, by its ID; false when it has none of that ID.
 func (p Provider) Model(id string) (ProviderModel, bool) {
@@ -261,25 +266,6 @@ func (p Provider) Model(id string) (ProviderModel, bool) {
 		}
 	}
 	return ProviderModel{}, false
-}
-
-var callIDPatterns sync.Map // pattern -> *regexp.Regexp
-
-// TakesCallID says whether a tool call ID can be sent to the provider as it is.
-func (p Provider) TakesCallID(id string) bool {
-	pattern := p.CallIDs
-	if pattern == "" {
-		pattern = AnyCallID
-	}
-	re, ok := callIDPatterns.Load(pattern)
-	if !ok {
-		compiled, err := regexp.Compile(pattern)
-		if err != nil {
-			return false
-		}
-		re, _ = callIDPatterns.LoadOrStore(pattern, compiled)
-	}
-	return re.(*regexp.Regexp).MatchString(id)
 }
 
 // DearerAbove is the input tokens over which every token of a model's calls costs more: where
@@ -508,7 +494,7 @@ type AssistantMessage struct {
 	// stopped is put back to.
 	ID                string           `json:"id,omitempty"`
 	Provider          string           `json:"provider"`
-	API               string           `json:"api"`
+	Format            Format           `json:"format"`
 	Model             string           `json:"model"`
 	Content           []map[string]any `json:"content"`
 	PromptFingerprint string           `json:"promptFingerprint,omitempty"`

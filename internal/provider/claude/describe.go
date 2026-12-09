@@ -17,7 +17,6 @@ func Description() protocol.Provider {
 		Plan:      true,
 		WebSearch: true,
 		Format:    "anthropic-messages",
-		CallIDs:   protocol.AnyCallID,
 		// Its sessions are kept by one server.
 		NeedsSQLite:            true,
 		SignedOutOnAuthFailure: true,

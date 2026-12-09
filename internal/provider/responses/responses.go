@@ -21,8 +21,8 @@ import (
 type Profile struct {
 	// ID is the provider's, as its answers are stored with; Label names it in a failure.
 	ID, Label string
-	// API is the format its answers are stored as.
-	API string
+	// Format is the shape its answers are stored in.
+	Format protocol.Format
 	// Pricing is each model's prices.
 	Pricing map[string]*protocol.ModelPrice
 	// Served is what a response says of how it was served, by the field that says it, and
@@ -165,7 +165,7 @@ func ReadAnswer(p Profile, model string, body any) (core.GenerateResult, error) 
 			Role:     "assistant",
 			ID:       httpcall.String(response["id"]),
 			Provider: p.ID,
-			API:      p.API,
+			Format:   p.Format,
 			Model:    model,
 			Content:  items,
 		},

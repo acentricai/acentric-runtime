@@ -132,7 +132,7 @@ func keys(m map[string]any) []string {
 }
 
 var (
-	providerFields = []string{"id", "name", "auth", "plan", "webSearch", "format", "callIds", "needsSqlite", "renewBefore", "signedOutOnAuthFailure", "compaction", "cache", "models"}
+	providerFields = []string{"id", "name", "auth", "plan", "webSearch", "format", "needsSqlite", "renewBefore", "signedOutOnAuthFailure", "compaction", "cache", "models"}
 	accountFields  = []string{"id", "provider", "name", "credential", "baseUrl", "signIn", "default", "actors", "createdAt"}
 	signInFields   = []string{"id", "provider", "flow", "url", "userCode", "account", "expiresAt"}
 	modelFields    = []string{"id", "name", "contextWindow", "maxInput", "maxOutput", "input", "price", "levels", "reasoning"}

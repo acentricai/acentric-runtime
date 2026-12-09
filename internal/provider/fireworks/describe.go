@@ -13,7 +13,6 @@ func Description() protocol.Provider {
 		Name:       "Fireworks",
 		Auth:       protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey, CustomBaseURL: true},
 		Format:     apiFormat,
-		CallIDs:    protocol.AnyCallID,
 		Compaction: protocol.ProviderCompaction{Mode: protocol.CompactionSummary},
 		// It caches on its own, with nothing to ask for: an entry is kept from several minutes
 		// to several hours, as busy as it is, and writing it costs nothing more. Its usage says

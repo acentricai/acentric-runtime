@@ -30,7 +30,7 @@ import (
 const (
 	defaultIssuer     = "https://auth.openai.com"
 	defaultAPIBaseURL = "https://api.openai.com"
-	apiFormat         = "openai-responses"
+	apiFormat         = protocol.FormatOpenAIResponses
 	registeringClient = "dynamic_agent_client"
 	appName           = "Acentric"
 	redirectURI       = "http://127.0.0.1:1455/auth/callback"
@@ -495,7 +495,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 var profile = responses.Profile{
 	ID:             "chatgpt",
 	Label:          "ChatGPT",
-	API:            apiFormat,
+	Format:         apiFormat,
 	Pricing:        pricing.ByModel(description.Models),
 	SearchPrice:    webSearchPrice,
 	HasSearchPrice: true,

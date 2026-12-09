@@ -96,7 +96,7 @@ func (r *Runtime) EnqueueFakeReplyWithUsage(providerID, text string, usage proto
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
-			API:      "fake-v1",
+			Format:   "fake-v1",
 			Model:    providerID + "-default",
 			Content:  content,
 		},
@@ -132,7 +132,7 @@ func (r *Runtime) SetConcurrencyProbe(providerID string, delay time.Duration) (p
 			Message: protocol.AssistantMessage{
 				Role:     "assistant",
 				Provider: providerID,
-				API:      "fake-v1",
+				Format:   "fake-v1",
 				Model:    model,
 				Content: []map[string]any{
 					{"type": "text", "text": "concurrency-ok"},

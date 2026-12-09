@@ -20,7 +20,7 @@ import (
 
 const (
 	defaultBaseURL = "https://api.openai.com"
-	apiFormat      = "openai-responses"
+	apiFormat      = protocol.FormatOpenAIResponses
 	webSearchPrice = 0.01
 	label          = "OpenAI"
 )
@@ -120,7 +120,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 var Profile = responses.Profile{
 	ID:      "openai",
 	Label:   label,
-	API:     apiFormat,
+	Format:  apiFormat,
 	Pricing: modelPricing,
 	Served: func(response map[string]any) (map[string]string, time.Time) {
 		tier, _ := response["service_tier"].(string)
@@ -384,7 +384,7 @@ func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.As
 	return protocol.AssistantMessage{
 		Role:     "assistant",
 		Provider: "openai",
-		API:      apiFormat,
+		Format:   apiFormat,
 		Model:    model,
 		Content:  output,
 	}

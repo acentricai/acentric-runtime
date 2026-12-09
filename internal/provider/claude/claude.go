@@ -20,7 +20,7 @@ import (
 const (
 	providerID = "claude"
 	// apiFormat is the wire format of the answers: Claude Code's are Anthropic's messages.
-	apiFormat = "anthropic-messages"
+	apiFormat = protocol.FormatAnthropicMessages
 	// defaultIdle: a session at rest is resumed at its next call in a second or two.
 	defaultIdle = 2 * time.Minute
 	// sessionBytes is the memory a session's process is taken to hold, for how many the host

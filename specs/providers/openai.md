@@ -15,7 +15,6 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 | `plan` | no |
 | `webSearch` | yes |
 | `format` | `openai-responses` |
-| `callIds` | `^[A-Za-z0-9_-]{1,64}$` |
 | `needsSqlite` | no |
 | `renewBefore` | — |
 | `signedOutOnAuthFailure` | no |

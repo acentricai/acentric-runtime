@@ -20,7 +20,7 @@ import (
 const (
 	defaultBaseURL   = "https://api.anthropic.com"
 	anthropicVersion = "2023-06-01"
-	apiFormat        = "anthropic-messages"
+	apiFormat        = protocol.FormatAnthropicMessages
 	webSearchPrice   = 0.01
 	// label names Anthropic in a failure.
 	label = "Anthropic"
@@ -390,7 +390,7 @@ func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.As
 	return protocol.AssistantMessage{
 		Role:     "assistant",
 		Provider: "anthropic",
-		API:      apiFormat,
+		Format:   apiFormat,
 		Model:    model,
 		Content:  content,
 	}

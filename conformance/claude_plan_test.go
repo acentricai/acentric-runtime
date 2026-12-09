@@ -203,7 +203,7 @@ func TestClaudePlanFirstCallInASessionOfItsOwn(t *testing.T) {
 		t.Fatalf("expected the scripted answer, got %+v", answers)
 	}
 	am := answers[0]
-	if am.Provider != "claude" || am.API != "anthropic-messages" || am.Model != "claude-sonnet-5-5" || am.ID == "" {
+	if am.Provider != "claude" || am.Format != "anthropic-messages" || am.Model != "claude-sonnet-5-5" || am.ID == "" {
 		t.Fatalf("unexpected answer: %+v", am)
 	}
 	// What the call took in (10 + 90 + 5) and gave out (7).

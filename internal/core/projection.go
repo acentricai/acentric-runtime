@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
@@ -235,8 +236,11 @@ func (p *projector) push(seq int64, item storedItem, msg ConversationMessage) {
 	p.entries = append(p.entries, sentEntry{seq: seq, item: item, msg: msg})
 }
 
+// sendableCallID is a tool call ID every provider takes. Another is sent as a new one.
+var sendableCallID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 func (p *projector) mapCallID(id string) string {
-	if p.target.Describe().TakesCallID(id) {
+	if sendableCallID.MatchString(id) {
 		return id
 	}
 	if mapped, ok := p.idMap[id]; ok {
