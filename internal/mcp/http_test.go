@@ -181,3 +181,116 @@ func TestHardeningRestrictedIPsPrecisionAndErrors(t *testing.T) {
 		t.Fatalf("expected truncated 502 error, got %v", err)
 	}
 }
+
+func TestStreamableHTTPSSEHandshakePaginationAndSessionExpiry(t *testing.T) {
+	ctx := context.Background()
+	var initCount, initializedCount int
+	activeSession := ""
+	expireNext := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Enforce MCP Streamable HTTP Accept header requirement (like real SDK servers).
+		acc := r.Header.Get("Accept")
+		if !strings.Contains(acc, "application/json") || !strings.Contains(acc, "text/event-stream") {
+			w.WriteHeader(http.StatusNotAcceptable)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32000,"message":"Not Acceptable"}}`))
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer bad" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`unauthorized`))
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch req.Method {
+		case "initialize":
+			initCount++
+			activeSession = "sess-" + string(rune('0'+initCount))
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Mcp-Session-Id", activeSession)
+			// Use CRLF endings and include an SSE comment, matching DeepWiki/SDK servers.
+			_, _ = w.Write([]byte(": keepalive\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}\r\n\r\n"))
+		case "notifications/initialized":
+			if r.Header.Get("Mcp-Session-Id") != activeSession {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			initializedCount++
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			if r.Header.Get("Mcp-Session-Id") != activeSession {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`session not found`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			if req.Params["cursor"] == "p2" {
+				_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"tools\":[{\"name\":\"t2\",\"description\":\"Page 2\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n"))
+				return
+			}
+			// Emit a server notification before the actual response to test ID matching.
+			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"tools\":[{\"name\":\"t1\",\"description\":\"Page 1\",\"inputSchema\":{\"type\":\"object\"}}],\"nextCursor\":\"p2\"}}\n\n"))
+		case "tools/call":
+			if expireNext {
+				expireNext = false
+				activeSession = "expired"
+			}
+			if r.Header.Get("Mcp-Session-Id") != activeSession {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`session expired`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok-from-" + activeSession + "\"}]}}\n\n"))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.Client())
+
+	// 1. 401 on initialize surfaces directly as an error (never downgraded to stateless).
+	if _, err := client.ListTools(ctx, srv.URL, map[string]string{"Authorization": "Bearer bad"}); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected 401 auth error, got %v", err)
+	}
+
+	// 2. Paginated SSE tools/list initializes once and collects both pages.
+	tools, err := client.ListTools(ctx, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("ListTools SSE: %v", err)
+	}
+	if len(tools) != 2 || tools[0].Name != "t1" || tools[1].Name != "t2" {
+		t.Fatalf("unexpected paginated tools: %+v", tools)
+	}
+	if initCount != 1 || initializedCount != 1 {
+		t.Fatalf("expected 1 initialize + 1 initialized, got %d / %d", initCount, initializedCount)
+	}
+
+	// 3. CallTool reuses cached session without re-initializing.
+	res, err := client.CallTool(ctx, srv.URL, nil, "t1", json.RawMessage(`{}`))
+	if err != nil || !strings.Contains(string(res), "ok-from-sess-1") {
+		t.Fatalf("CallTool cached session = (%s, %v)", string(res), err)
+	}
+	if initCount != 1 {
+		t.Fatalf("expected cached session reuse, initCount=%d", initCount)
+	}
+
+	// 4. Expired session (HTTP 404) automatically re-initializes once and succeeds.
+	expireNext = true
+	res, err = client.CallTool(ctx, srv.URL, nil, "t1", json.RawMessage(`{}`))
+	if err != nil || !strings.Contains(string(res), "ok-from-sess-2") {
+		t.Fatalf("CallTool after expiry = (%s, %v)", string(res), err)
+	}
+	if initCount != 2 || initializedCount != 2 {
+		t.Fatalf("expected re-initialize on 404 expiry, got init=%d initialized=%d", initCount, initializedCount)
+	}
+}

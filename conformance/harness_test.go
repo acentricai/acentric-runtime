@@ -634,6 +634,104 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 	}
 }
 
+func TestMCPStreamableHTTPSSEAndSession(t *testing.T) {
+	harness.Spec(t, "HAR-010")
+	harness.Spec(t, "HAR-011")
+
+	rt := setupHarnessRuntime(t)
+
+	// Strict Streamable HTTP MCP server requiring Accept: json+sse, initialize, Mcp-Session-Id,
+	// notifications/initialized, and returning text/event-stream responses.
+	const wantSession = "mcp-sess-conformance-1"
+	mcpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		acc := r.Header.Get("Accept")
+		if !strings.Contains(acc, "application/json") || !strings.Contains(acc, "text/event-stream") {
+			w.WriteHeader(http.StatusNotAcceptable)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sse-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Mcp-Session-Id", wantSession)
+			_, _ = w.Write([]byte("event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}\r\n\r\n"))
+		case "notifications/initialized":
+			if r.Header.Get("Mcp-Session-Id") != wantSession {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			if r.Header.Get("Mcp-Session-Id") != wantSession {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Pings SSE MCP\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n"))
+		case "tools/call":
+			if r.Header.Get("Mcp-Session-Id") != wantSession {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + string(req.ID) + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"sse-pong\"}]}}\n\n"))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer mcpServer.Close()
+
+	def := protocol.AgentDefinition{
+		Providers:    []protocol.AgentProviderDef{{ID: "fake"}},
+		MCP:          true,
+		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "sse mcp agent"},
+		Inputs:       []protocol.AgentInputDef{{Type: "go", Schema: map[string]any{"type": "object"}}},
+	}
+	rt.RegisterScriptedBundle("// sse-mcp-agent", def, nil, nil, nil)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
+		Agent: "sse-mcp-agent", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// sse-mcp-agent",
+	}, "", nil)
+
+	var actorRes protocol.CreateActorResponse
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/agents/sse-mcp-agent/actors", protocol.CreateActorRequest{
+		Model: protocol.ActorModel{Provider: "fake", ID: "fake-default", Reasoning: protocol.ReasoningLow},
+	}, "", &actorRes)
+	actorID := actorRes.Actor.ID
+
+	resp := rt.DoJSON(t, rt.Client, http.MethodPut, "/v1/actors/"+actorID+"/mcps/ssemcp", protocol.UpsertMCPRequest{
+		URL:     mcpServer.URL,
+		Headers: map[string]string{"Authorization": "Bearer sse-tok"},
+	}, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("attach sse mcp: %d", resp.StatusCode)
+	}
+
+	rt.EnqueueFakeReply("fake", "", protocol.ToolCall{
+		ID:        "tc_sse_1",
+		Name:      "code",
+		Arguments: mustRawJSON(map[string]any{"code": `const found = await searchTools("ping"); const out = await tools.mcp__ssemcp__ping({}); return { count: found.length, out };`}),
+	})
+	rt.EnqueueFakeReply("fake", "SSE MCP succeeded.")
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{Type: "go", Payload: json.RawMessage(`{}`)}, "", nil)
+	rt.WaitActorIdle(t, actorID)
+
+	var msgs protocol.MessageListResponse
+	rt.GetJSON(t, "/v1/actors/"+actorID+"/messages", &msgs)
+	raw, _ := json.Marshal(msgs.Items)
+	if !strings.Contains(string(raw), "sse-pong") {
+		t.Fatalf("expected sse-pong from Streamable HTTP SSE MCP, got: %s", string(raw))
+	}
+}
+
 func mustRawJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
