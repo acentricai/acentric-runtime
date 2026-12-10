@@ -267,7 +267,7 @@ func (h *Hub) handleToolProxy(dc *daemonConn, f protocol.DaemonFrame) {
 	if th == nil || f.ToolReq == nil {
 		resp.Error = "tool proxy unavailable"
 	} else {
-		out, err := th.HandleToolProxy(ctx, *f.ToolReq)
+		out, err := th.HandleToolProxy(ctx, dc.machineID, *f.ToolReq)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

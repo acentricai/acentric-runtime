@@ -15,6 +15,9 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
+// maxSubagentDepth bounds subagent nesting to prevent runaway recursive spawning.
+const maxSubagentDepth = 16
+
 // spawnNameRe is what a subagent may be called by its parent.
 var spawnNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
@@ -23,6 +26,9 @@ var spawnNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, parentAgent *agents.AgentRecord, dep *agents.DeploymentRecord, code, callID string, rawArgs json.RawMessage) toolExecResult {
 	failed := func(format string, a ...any) toolExecResult {
 		return toolExecResult{text: fmt.Sprintf(format, a...), isError: true}
+	}
+	if h.actorDepth(ctx, parent) >= maxSubagentDepth {
+		return failed("subagent nesting limit (%d) reached", maxSubagentDepth)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(rawArgs, &raw); err != nil || raw == nil {
@@ -208,26 +214,35 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 	}
 
 	// Copy inherited sealed MCP records directly on the engine side (headers never enter isolate JS!).
-	var childMCPs []ActorMCPRecord
+	mcpByName := make(map[string]ActorMCPRecord)
 	if def.MCP && len(spawned.InheritMCPs) > 0 {
 		parentMCPs, _ := h.store.ListActorMCPs(ctx, parent.ID)
 		var inheritAll bool
 		var inheritNames []string
 		if err := json.Unmarshal(spawned.InheritMCPs, &inheritAll); err == nil && inheritAll {
-			childMCPs = append(childMCPs, parentMCPs...)
+			for _, pm := range parentMCPs {
+				mcpByName[pm.Name] = pm
+			}
 		} else if err := json.Unmarshal(spawned.InheritMCPs, &inheritNames); err == nil {
 			for _, pm := range parentMCPs {
 				if slices.Contains(inheritNames, pm.Name) {
-					childMCPs = append(childMCPs, pm)
+					mcpByName[pm.Name] = pm
 				}
 			}
 		}
+	}
+	if len(spawned.MCPs) > 0 && !def.MCP {
+		return failed("%s could not be created: child agent does not declare mcp: true", kind)
 	}
 	for mcpName, cfg := range spawned.MCPs {
 		rec, err := h.actors.buildMCPRecord(mcpName, cfg, nowMs)
 		if err != nil {
 			return failed("%s could not be created: %v", kind, err)
 		}
+		mcpByName[rec.Name] = rec
+	}
+	var childMCPs []ActorMCPRecord
+	for _, rec := range mcpByName {
 		childMCPs = append(childMCPs, rec)
 	}
 
@@ -334,6 +349,13 @@ func (h *Harness) toolMessageAgent(ctx context.Context, sender *ActorRecord, cal
 		if sender.ParentID == nil {
 			return toolExecResult{text: "this actor has no parent", isError: true}
 		}
+		parentRec, err := h.store.GetActor(ctx, *sender.ParentID)
+		if err != nil {
+			return toolExecResult{text: "parent actor not found", isError: true}
+		}
+		if parentRec.Status == protocol.ActorArchived {
+			return toolExecResult{text: "parent actor is archived", isError: true}
+		}
 		childLabel := sender.ID
 		if sender.ParentName != nil && *sender.ParentName != "" {
 			childLabel = *sender.ParentName
@@ -347,25 +369,49 @@ func (h *Harness) toolMessageAgent(ctx context.Context, sender *ActorRecord, cal
 		return toolExecResult{text: "Delivered report to parent."}
 	}
 
-	// Parent -> direct child messaging (strict tree: no sibling messaging!)
-	children, _, err := h.store.ListActors(ctx, ActorListFilter{ParentID: sender.ID}, 200, "")
-	if err != nil {
-		return toolExecResult{text: err.Error(), isError: true}
-	}
+	// Parent -> direct child messaging (strict tree: no sibling messaging, paginated!)
 	var target *ActorRecord
-	for i := range children {
-		c := children[i]
-		if (c.Name != nil && *c.Name == args.To) || (c.ParentName != nil && *c.ParentName == args.To) || c.ID == args.To {
-			target = &c
+	cursor := ""
+	for {
+		children, next, err := h.store.ListActors(ctx, ActorListFilter{ParentID: sender.ID}, 200, cursor)
+		if err != nil {
+			return toolExecResult{text: err.Error(), isError: true}
+		}
+		for i := range children {
+			c := children[i]
+			if (c.Name != nil && *c.Name == args.To) || (c.ParentName != nil && *c.ParentName == args.To) || c.ID == args.To {
+				target = &c
+				break
+			}
+		}
+		if target != nil || next == nil || *next == "" {
 			break
 		}
+		cursor = *next
 	}
 	if target == nil {
 		return toolExecResult{text: fmt.Sprintf("no direct subagent named %q (strict parent<->child tree only)", args.To), isError: true}
+	}
+	if target.Status == protocol.ActorArchived {
+		return toolExecResult{text: fmt.Sprintf("subagent %q is archived", args.To), isError: true}
 	}
 	if err := h.enqueueMail(ctx, target.ID, "agent", key, "parent", args.Message); err != nil {
 		return toolExecResult{text: err.Error(), isError: true}
 	}
 	h.Wake(target.ID)
 	return toolExecResult{text: fmt.Sprintf("Sent message to subagent %q.", args.To)}
+}
+
+func (h *Harness) actorDepth(ctx context.Context, actor *ActorRecord) int {
+	depth := 0
+	cur := actor
+	for cur != nil && cur.ParentID != nil && *cur.ParentID != "" && depth < maxSubagentDepth {
+		depth++
+		parent, err := h.store.GetActor(ctx, *cur.ParentID)
+		if err != nil {
+			break
+		}
+		cur = parent
+	}
+	return depth
 }

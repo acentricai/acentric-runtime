@@ -47,7 +47,9 @@ func NextCronRun(expr, tz string, after time.Time) (time.Time, error) {
 	}
 
 	t := after.In(loc).Truncate(time.Minute).Add(time.Minute)
-	limit := t.Add(366 * 24 * time.Hour)
+	// Allow up to 5 years so valid leap-day expressions (e.g. "0 0 29 2 *") find their next run
+	// while impossible dates (e.g. "0 0 31 2 *") still terminate promptly.
+	limit := t.AddDate(5, 0, 0)
 	for !t.After(limit) {
 		if !c.month.allowed[int(t.Month())] {
 			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
@@ -58,7 +60,8 @@ func NextCronRun(expr, tz string, after time.Time) (time.Time, error) {
 			continue
 		}
 		if !c.hour.allowed[t.Hour()] {
-			t = t.Add(time.Hour).Truncate(time.Hour)
+			// Advance in loc (not UTC Truncate) so non-whole-hour zones like Asia/Kolkata land on :00.
+			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
 			continue
 		}
 		if !c.min.allowed[t.Minute()] {
@@ -67,7 +70,7 @@ func NextCronRun(expr, tz string, after time.Time) (time.Time, error) {
 		}
 		return t.UTC(), nil
 	}
-	return time.Time{}, fmt.Errorf("no matching run within 1 year for cron %q", expr)
+	return time.Time{}, fmt.Errorf("no matching run within 5 years for cron %q", expr)
 }
 
 func parseCron(expr string) (cronExpr, error) {
@@ -89,8 +92,12 @@ func parseCron(expr string) (cronExpr, error) {
 	if out.month, err = parseCronField(fields[3], 1, 12); err != nil {
 		return cronExpr{}, fmt.Errorf("month: %w", err)
 	}
-	if out.dow, err = parseCronField(fields[4], 0, 6); err != nil {
+	if out.dow, err = parseCronField(fields[4], 0, 7); err != nil {
 		return cronExpr{}, fmt.Errorf("day-of-week: %w", err)
+	}
+	if out.dow.allowed[7] {
+		out.dow.allowed[0] = true
+		out.dow.allowed[7] = false
 	}
 	return out, nil
 }

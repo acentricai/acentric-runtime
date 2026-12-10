@@ -73,6 +73,8 @@ type Harness struct {
 
 	renewMu      sync.Mutex
 	renewFlights map[string]*renewFlight
+
+	storeMu sync.Mutex
 }
 
 type renewFlight struct {
@@ -482,12 +484,9 @@ func (h *Harness) ListCompactions(ctx context.Context, p protocol.Principal, act
 
 // ListTasks lists tasks (code/bash/schedule) for an actor.
 func (h *Harness) ListTasks(ctx context.Context, p protocol.Principal, actorID string, runningOnly bool) (protocol.TaskListResponse, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.TaskListResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.TaskListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	recs, err := h.store.ListTasks(ctx, actor.ID, runningOnly)
 	if err != nil {
@@ -502,12 +501,9 @@ func (h *Harness) ListTasks(ctx context.Context, p protocol.Principal, actorID s
 
 // GetTask returns full task detail including spec, result, and logs.
 func (h *Harness) GetTask(ctx context.Context, p protocol.Principal, actorID, taskID string) (protocol.TaskDetail, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.TaskDetail{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.TaskDetail{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	rec, err := h.store.GetTask(ctx, actor.ID, taskID)
 	if err != nil {
@@ -523,12 +519,9 @@ func (h *Harness) GetTask(ctx context.Context, p protocol.Principal, actorID, ta
 
 // StopTask stops a running task or schedule.
 func (h *Harness) StopTask(ctx context.Context, p protocol.Principal, actorID, taskID string) (protocol.Task, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsStop, actorID)
 	if err != nil {
 		return protocol.Task{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsStop, agent.ID, agent.Name, actor.ID) {
-		return protocol.Task{}, fmt.Errorf("%w: requires actors:stop permission", kit.ErrForbidden)
 	}
 	rec, err := h.store.GetTask(ctx, actor.ID, taskID)
 	if err != nil {
@@ -551,13 +544,12 @@ func (h *Harness) StopTask(ctx context.Context, p protocol.Principal, actorID, t
 
 // TickSchedules evaluates all due schedules (next_run_at <= now). Safe to call on a ticker or in tests.
 func (h *Harness) TickSchedules(ctx context.Context) error {
-	now := h.now()
-	due, err := h.store.ListDueSchedules(ctx, now.UnixMilli())
+	due, err := h.store.ListDueSchedules(ctx, h.now().UnixMilli())
 	if err != nil {
 		return err
 	}
 	for _, task := range due {
-		h.fireSchedule(ctx, task, now)
+		h.fireSchedule(ctx, task, h.now())
 	}
 	return nil
 }

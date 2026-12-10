@@ -76,6 +76,9 @@ func (h *Harness) toolSchedule(ctx context.Context, actor *ActorRecord, dep *age
 	}
 	if spec.Cron != nil {
 		triggers++
+		if spec.Cron.MaxRuns < 0 {
+			return toolExecResult{text: "cron.maxRuns must be 0 or a positive integer", isError: true}
+		}
 		var err error
 		nextRun, err = NextCronRun(spec.Cron.Expression, spec.Cron.TZ, now)
 		if err != nil {
@@ -126,6 +129,9 @@ func (h *Harness) toolSchedule(ctx context.Context, actor *ActorRecord, dep *age
 }
 
 func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code, callID string, rawArgs json.RawMessage) toolExecResult {
+	if !hasCodeMode(dep.Definition) {
+		return toolExecResult{text: "code mode is not enabled for this agent", isError: true}
+	}
 	if h.code == nil {
 		return toolExecResult{text: "code runner unavailable", isError: true}
 	}
@@ -153,7 +159,9 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *agent
 		CreatedAt: nowMs,
 		UpdatedAt: nowMs,
 	}
-	_ = h.store.CreateTask(ctx, taskRec)
+	if err := h.store.CreateTask(ctx, taskRec); err != nil {
+		return toolExecResult{text: err.Error(), isError: true}
+	}
 
 	waitDur := h.opts.DefaultTaskWait
 	if args.Wait != nil {
@@ -167,6 +175,10 @@ func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *agent
 
 func codeTimeoutOf(seconds int) time.Duration {
 	if seconds > 0 {
+		const maxTimeoutSeconds = 24 * 3600 // cap at 24h to prevent int64 duration overflow
+		if seconds > maxTimeoutSeconds {
+			seconds = maxTimeoutSeconds
+		}
 		return time.Duration(seconds) * time.Second
 	}
 	return codeDefaultTimeout
@@ -296,7 +308,9 @@ func (h *Harness) toolBash(ctx context.Context, actor *ActorRecord, dep *agents.
 		CreatedAt: nowMs,
 		UpdatedAt: nowMs,
 	}
-	_ = h.store.CreateTask(ctx, taskRec)
+	if err := h.store.CreateTask(ctx, taskRec); err != nil {
+		return toolExecResult{text: err.Error(), isError: true}
+	}
 
 	env := h.unsealActorEnv(ctx, actor.ID)
 	machineID := *actor.MachineID
@@ -357,8 +371,17 @@ func (h *Harness) bashOutcome(actorID, taskID string, execRes machines.MachineEx
 	var shown []persistedImage
 	var parts []protocol.ContentPart
 	for _, img := range execRes.Images {
+		if len(shown) >= codeMaxImages {
+			break
+		}
+		if base64.StdEncoding.DecodedLen(len(img.Data)) > codeImageBytes {
+			continue
+		}
 		raw, err := base64.StdEncoding.DecodeString(img.Data)
-		if err != nil || len(raw) == 0 {
+		if err != nil || len(raw) == 0 || len(raw) > codeImageBytes {
+			continue
+		}
+		if img.MediaType != "" && !strings.HasPrefix(img.MediaType, "image/") {
 			continue
 		}
 		digest, err := h.actors.PutActorBlob(context.Background(), actorID, img.MediaType, raw)
@@ -466,11 +489,30 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 		return false
 	}
 
-	// Case 1: note schedule -> always wakes actor.
+	// Helper to persist schedule updates only if the schedule wasn't stopped concurrently while firing.
+	updateIfRunning := func(updated TaskRecord) bool {
+		if cur, err := h.store.GetTask(context.Background(), task.ActorID, task.ID); err == nil && cur.Status != protocol.TaskRunning {
+			return false
+		}
+		_ = h.store.UpdateTask(ctx, updated)
+		return true
+	}
+
+	// Case 1: note schedule -> always wakes actor (unless actor is archived/deleted).
 	if spec.Note != "" {
+		actor, err := h.store.GetActor(ctx, task.ActorID)
+		if err != nil || actor.Status == protocol.ActorArchived {
+			task.Status = protocol.TaskStopped
+			task.NextRunAt = nil
+			task.UpdatedAt = now.UnixMilli()
+			_ = h.store.UpdateTask(ctx, task)
+			return
+		}
 		stillActive := advanceNext()
 		task.UpdatedAt = now.UnixMilli()
-		_ = h.store.UpdateTask(ctx, task)
+		if !updateIfRunning(task) {
+			return
+		}
 		msg := fmt.Sprintf("Schedule %s: %s", task.ID, spec.Note)
 		if stillActive {
 			msg += fmt.Sprintf(" (%s · run %d · still active; call stop({ id: %q }) to cancel)", task.ID, task.Runs, task.ID)
@@ -480,9 +522,27 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 		return
 	}
 
+	// Register a cancellable handle in h.bgTasks while a code/bash schedule runs so stop/Abort
+	// cancels the in-flight execution and prevents resurrecting a stopped schedule on completion.
+	runCtx, runCancel := context.WithCancel(ctx)
+	handle := &bgTaskHandle{cancel: runCancel, done: make(chan struct{})}
+	schedKey := bgTaskKey(task.ActorID, task.ID)
+	h.bgMu.Lock()
+	h.bgTasks[schedKey] = handle
+	h.bgMu.Unlock()
+	defer func() {
+		runCancel()
+		h.bgMu.Lock()
+		if h.bgTasks[schedKey] == handle {
+			delete(h.bgTasks, schedKey)
+		}
+		h.bgMu.Unlock()
+		close(handle.done)
+	}()
+
 	// Case 2: code schedule -> run code, apply wake/quiet/3-error ceiling rules ([HAR-010]).
 	if spec.Code != "" {
-		actor, agent, err := h.actors.loadActorAndAgent(ctx, task.ActorID)
+		actor, agent, err := h.actors.loadActorAndAgent(runCtx, task.ActorID)
 		if err != nil || actor.Status == protocol.ActorArchived {
 			task.Status = protocol.TaskStopped
 			task.NextRunAt = nil
@@ -490,19 +550,42 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			_ = h.store.UpdateTask(ctx, task)
 			return
 		}
-		dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
+		dep, err := h.store.GetDeployment(runCtx, agent.ID, actor.DeploymentID)
 		if err != nil {
+			task.ConsecutiveErrors++
+			task.Error = err.Error()
+			task.UpdatedAt = now.UnixMilli()
+			if !isCron || task.ConsecutiveErrors >= 3 {
+				task.Status = protocol.TaskFailed
+				task.NextRunAt = nil
+			} else {
+				advanceNext()
+			}
+			updateIfRunning(task)
 			return
 		}
-		bundle, _ := h.actors.loadDeploymentCode(ctx, dep)
+		bundle, err := h.actors.loadDeploymentCode(runCtx, dep)
+		if err != nil {
+			task.ConsecutiveErrors++
+			task.Error = err.Error()
+			task.UpdatedAt = now.UnixMilli()
+			if !isCron || task.ConsecutiveErrors >= 3 {
+				task.Status = protocol.TaskFailed
+				task.NextRunAt = nil
+			} else {
+				advanceNext()
+			}
+			updateIfRunning(task)
+			return
+		}
 		// One run of a scheduled script is journaled as "<task>/r<run>": a run cut off by a restart
 		// is still due, and is replayed when it fires again ([HAR-026]).
 		key := fmt.Sprintf("%s/r%d", task.ID, task.Runs)
-		e := h.runCodeScript(ctx, codeScriptJob{
+		e := h.runCodeScript(runCtx, codeScriptJob{
 			actor: actor, agent: agent, dep: dep, bundle: bundle,
 			key: key, script: spec.Code, timeout: codeDefaultTimeout,
 		})
-		if e.lost {
+		if e.lost || handle.stopped.Load() {
 			return
 		}
 		defer func() { _ = h.store.DeleteCodeScript(context.Background(), actor.ID, key) }()
@@ -520,14 +603,16 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			if !isCron || task.ConsecutiveErrors >= 3 {
 				task.Status = protocol.TaskFailed
 				task.NextRunAt = nil
-				_ = h.store.UpdateTask(ctx, task)
+				if !updateIfRunning(task) {
+					return
+				}
 				_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s failed after %d error(s): %s", task.ID, task.ConsecutiveErrors, msg))
 				h.Wake(task.ActorID)
 				return
 			}
 			// Cron tolerates < 3 consecutive errors silently and retries next tick.
 			advanceNext()
-			_ = h.store.UpdateTask(ctx, task)
+			updateIfRunning(task)
 			return
 		}
 		res := struct {
@@ -541,7 +626,9 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 		task.Error = ""
 		task.ResultJSON = res.Value
 		stillActive := advanceNext()
-		_ = h.store.UpdateTask(ctx, task)
+		if !updateIfRunning(task) {
+			return
+		}
 
 		if !res.IsFalsy && res.HasVal {
 			msg := fmt.Sprintf("Schedule %s triggered: %s", task.ID, string(res.Value))
@@ -563,7 +650,7 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 
 	// Case 3: bash schedule -> run on actor's machine, apply wake/quiet/3-error ceiling rules ([HAR-016]).
 	if spec.Bash != "" {
-		actor, _, err := h.actors.loadActorAndAgent(ctx, task.ActorID)
+		actor, agent, err := h.actors.loadActorAndAgent(runCtx, task.ActorID)
 		if err != nil || actor.Status == protocol.ActorArchived || actor.MachineID == nil || *actor.MachineID == "" || h.machines == nil {
 			task.Status = protocol.TaskStopped
 			task.NextRunAt = nil
@@ -571,16 +658,16 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			_ = h.store.UpdateTask(ctx, task)
 			return
 		}
-		agent, _ := h.store.GetAgent(ctx, actor.AgentID)
 		var hasTools bool
 		if agent != nil {
-			if dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID); err == nil {
+			if dep, err := h.store.GetDeployment(runCtx, agent.ID, actor.DeploymentID); err == nil {
 				hasTools = hasProgrammaticTools(dep.Definition)
 			}
 		}
-		env := h.unsealActorEnv(ctx, actor.ID)
-		execRes, execErr := h.machines.ExecOnMachine(ctx, *actor.MachineID, machines.MachineExecRequest{
-			CmdID:     fmt.Sprintf("%s-r%d", task.ID, task.Runs),
+		env := h.unsealActorEnv(runCtx, actor.ID)
+		cmdID := fmt.Sprintf("%s-r%d", task.ID, task.Runs)
+		execRes, execErr := h.machines.ExecOnMachine(runCtx, *actor.MachineID, machines.MachineExecRequest{
+			CmdID:     cmdID,
 			Command:   spec.Bash,
 			Cwd:       derefStr(actor.MachineCwd),
 			Env:       env,
@@ -590,6 +677,9 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			// Whether it wakes the actor is whether it printed anything on its stdout.
 			WantStdout: true,
 		})
+		if handle.stopped.Load() || (h.isClosing() && runCtx.Err() != nil) {
+			return
+		}
 		task.Logs = execRes.Tail
 		task.UpdatedAt = now.UnixMilli()
 
@@ -611,13 +701,15 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 			if !isCron || task.ConsecutiveErrors >= 3 {
 				task.Status = protocol.TaskFailed
 				task.NextRunAt = nil
-				_ = h.store.UpdateTask(ctx, task)
+				if !updateIfRunning(task) {
+					return
+				}
 				_ = h.enqueueNotice(ctx, task.ActorID, "", fmt.Sprintf("Schedule %s failed after %d error(s): %s", task.ID, task.ConsecutiveErrors, errMsg))
 				h.Wake(task.ActorID)
 				return
 			}
 			advanceNext()
-			_ = h.store.UpdateTask(ctx, task)
+			updateIfRunning(task)
 			return
 		}
 
@@ -625,7 +717,9 @@ func (h *Harness) fireSchedule(ctx context.Context, task TaskRecord, now time.Ti
 		task.ConsecutiveErrors = 0
 		task.Error = ""
 		stillActive := advanceNext()
-		_ = h.store.UpdateTask(ctx, task)
+		if !updateIfRunning(task) {
+			return
+		}
 
 		stdout := strings.TrimSpace(execRes.Stdout)
 		if stdout != "" {

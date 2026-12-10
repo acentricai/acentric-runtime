@@ -718,6 +718,79 @@ func (s *memEngineStore) ListActorStoreKV(_ context.Context, actorID, keyFilter 
 	return out, nil
 }
 
+func (s *memEngineStore) SetActorStoreKV(_ context.Context, actorID, key string, value []byte, updatedAt int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kv[actorID] == nil {
+		s.kv[actorID] = make(map[string]protocol.StoreEntry)
+	}
+	s.kv[actorID][key] = protocol.StoreEntry{Key: key, Value: append(json.RawMessage(nil), value...), UpdatedAt: updatedAt}
+	return nil
+}
+
+func (s *memEngineStore) ActorStoreTotalBytes(_ context.Context, actorID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var total int64
+	for k, e := range s.kv[actorID] {
+		total += int64(len(k) + len(e.Value))
+	}
+	return total, nil
+}
+
+func (s *memEngineStore) CreateTask(_ context.Context, task TaskRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tasks[task.ActorID] == nil {
+		s.tasks[task.ActorID] = make(map[string]TaskRecord)
+	}
+	s.tasks[task.ActorID][task.ID] = task
+	return nil
+}
+
+func (s *memEngineStore) GetTask(_ context.Context, actorID, taskID string) (*TaskRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tk, ok := s.tasks[actorID][taskID]
+	if !ok {
+		return nil, kit.ErrNotFound
+	}
+	cp := tk
+	return &cp, nil
+}
+
+func (s *memEngineStore) UpdateTask(_ context.Context, task TaskRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tasks[task.ActorID] == nil {
+		s.tasks[task.ActorID] = make(map[string]TaskRecord)
+	}
+	s.tasks[task.ActorID][task.ID] = task
+	return nil
+}
+
+func (s *memEngineStore) MarkActorStopping(_ context.Context, actorID string, at int64) error {
+	s.mu.Lock()
+	s.stopping[actorID] = at
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *memEngineStore) MarkPendingInputsQuiet(_ context.Context, actorID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	list := s.inputs[actorID]
+	for i := range list {
+		if list[i].Status == "pending" {
+			list[i].Status = "quiet"
+			n++
+		}
+	}
+	s.inputs[actorID] = list
+	return n, nil
+}
+
 // --- Inline stub executor & model provider ---
 
 type stubExecutor struct {

@@ -88,6 +88,9 @@ func (h *Harness) runTool(ctx context.Context, actor *ActorRecord, agent *agents
 	case "bash":
 		return h.toolBash(ctx, actor, dep, call.Arguments)
 	case "web_search":
+		if !dep.Definition.WebSearch {
+			return toolExecResult{text: "web_search is not enabled for this agent", isError: true}
+		}
 		return h.toolWebSearch(ctx, call.Arguments)
 	default:
 		return h.executeAgentBundleTool(ctx, actor, agent, dep, code, call.Name, call.Arguments)
@@ -132,30 +135,42 @@ func (h *Harness) toolStop(ctx context.Context, actor *ActorRecord, rawArgs json
 		return toolExecResult{text: "stop requires id", isError: true}
 	}
 	if rec, err := h.store.GetTask(ctx, actor.ID, args.ID); err == nil {
-		h.stopDetachedTask(actor.ID, rec.ID)
-		if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
-			h.machines.StopCommandInternal(ctx, *actor.MachineID, actor.ID, rec.ID)
+		if rec.Status == protocol.TaskRunning {
+			h.stopDetachedTask(actor.ID, rec.ID)
+			if rec.Kind == protocol.TaskBash && h.machines != nil && actor.MachineID != nil && *actor.MachineID != "" {
+				h.machines.StopCommandInternal(ctx, *actor.MachineID, actor.ID, rec.ID)
+			}
+			rec.Status = protocol.TaskStopped
+			rec.NextRunAt = nil
+			rec.UpdatedAt = h.now().UnixMilli()
+			_ = h.store.UpdateTask(ctx, *rec)
 		}
-		rec.Status = protocol.TaskStopped
-		rec.NextRunAt = nil
-		rec.UpdatedAt = h.now().UnixMilli()
-		_ = h.store.UpdateTask(ctx, *rec)
 		return toolExecResult{text: fmt.Sprintf("Stopped task %s.", rec.ID)}
 	}
-	// Otherwise try stopping a direct subagent by name or ID.
-	children, _, _ := h.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, "")
-	for _, c := range children {
-		if (c.Name != nil && *c.Name == args.ID) || c.ID == args.ID {
-			ownerP := protocol.Principal{Kind: protocol.PrincipalOwner}
-			_, _ = h.Abort(ctx, ownerP, c.ID)
-			return toolExecResult{text: fmt.Sprintf("Stopped subagent %q.", args.ID)}
+	// Otherwise try stopping a direct subagent by ParentName, Name, or ID (paginated).
+	cursor := ""
+	for {
+		children, next, err := h.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, cursor)
+		if err != nil {
+			break
 		}
+		for _, c := range children {
+			if (c.ParentName != nil && *c.ParentName == args.ID) || (c.Name != nil && *c.Name == args.ID) || c.ID == args.ID {
+				ownerP := protocol.Principal{Kind: protocol.PrincipalOwner}
+				_, _ = h.Abort(ctx, ownerP, c.ID)
+				return toolExecResult{text: fmt.Sprintf("Stopped subagent %q.", args.ID)}
+			}
+		}
+		if next == nil || *next == "" {
+			break
+		}
+		cursor = *next
 	}
 	return toolExecResult{text: fmt.Sprintf("no running task or subagent %q found", args.ID), isError: true}
 }
 
 // HandleToolProxy serves `tools` CLI requests forwarded from an acentric-machine daemon over WebSocket ([HAR-017]).
-func (h *Harness) HandleToolProxy(ctx context.Context, req protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
+func (h *Harness) HandleToolProxy(ctx context.Context, machineID string, req protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
 	if strings.TrimSpace(req.ActorID) == "" {
 		return nil, fmt.Errorf("%w: actorId is required", kit.ErrInvalidRequest)
 	}
@@ -163,9 +178,19 @@ func (h *Harness) HandleToolProxy(ctx context.Context, req protocol.DaemonToolPr
 	if err != nil {
 		return nil, err
 	}
+	// Strictly bind tool proxy requests to the actor's assigned machine and active capability set.
+	if machineID == "" || actor.MachineID == nil || *actor.MachineID != machineID {
+		return nil, fmt.Errorf("%w: actor is not assigned to this machine", kit.ErrForbidden)
+	}
+	if actor.Status == protocol.ActorArchived {
+		return nil, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
+	}
 	dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
 	if err != nil {
 		return nil, err
+	}
+	if !dep.Definition.Machine || !hasProgrammaticTools(dep.Definition) {
+		return nil, fmt.Errorf("%w: tools CLI is not enabled for this actor", kit.ErrForbidden)
 	}
 	bundle, err := h.actors.loadDeploymentCode(ctx, dep)
 	if err != nil {
@@ -385,6 +410,9 @@ type actorCodeHost struct {
 func (c *actorCodeHost) CallTool(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 	// MCP tool: mcp__<server>__<tool>
 	if strings.HasPrefix(name, "mcp__") {
+		if !c.dep.Definition.MCP {
+			return nil, errors.New("MCP is not enabled for this agent")
+		}
 		rest := strings.TrimPrefix(name, "mcp__")
 		serverName, toolName, ok := strings.Cut(rest, "__")
 		if !ok || serverName == "" || toolName == "" {
@@ -419,6 +447,9 @@ func (c *actorCodeHost) CallTool(ctx context.Context, name string, args json.Raw
 }
 
 func (c *actorCodeHost) ListServers(ctx context.Context) ([]mcp.ServerInfo, error) {
+	if !c.dep.Definition.MCP {
+		return []mcp.ServerInfo{}, nil
+	}
 	mcps, err := c.h.store.ListActorMCPs(ctx, c.actor.ID)
 	if err != nil {
 		return nil, err
@@ -474,13 +505,38 @@ func (c *actorCodeHost) SearchTools(ctx context.Context, query, server string, l
 }
 
 func (c *actorCodeHost) DescribeTool(ctx context.Context, name string) (*mcp.Tool, error) {
-	tools, err := c.SearchTools(ctx, name, "", 50)
-	if err != nil {
-		return nil, err
+	for _, t := range c.dep.Definition.Tools {
+		if t.Name == name {
+			return &mcp.Tool{Name: t.Name, Description: t.Description, Schema: t.Schema}, nil
+		}
 	}
-	for i := range tools {
-		if tools[i].Name == name {
-			return &tools[i], nil
+	if strings.HasPrefix(name, "mcp__") && c.h.mcp != nil && c.dep.Definition.MCP {
+		rest := strings.TrimPrefix(name, "mcp__")
+		serverName, toolName, ok := strings.Cut(rest, "__")
+		if ok && serverName != "" && toolName != "" {
+			mcps, err := c.h.store.ListActorMCPs(ctx, c.actor.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, m := range mcps {
+				if m.Name != serverName {
+					continue
+				}
+				tools, err := c.h.mcp.ListTools(ctx, m.URL, c.unsealHeaders(m.SealedHeaders))
+				if err != nil {
+					return nil, err
+				}
+				for _, mt := range tools {
+					if mt.Name == toolName {
+						return &mcp.Tool{
+							Name:        name,
+							Server:      m.Name,
+							Description: mt.Description,
+							Schema:      mt.Schema,
+						}, nil
+					}
+				}
+			}
 		}
 	}
 	return nil, kit.ErrNotFound
@@ -491,15 +547,29 @@ func (c *actorCodeHost) StoreGet(ctx context.Context, key string) (json.RawMessa
 	if err != nil || len(items) == 0 {
 		return nil, false, err
 	}
-	return items[0].Value, true, nil
+	// ListActorStoreKV treats "" as no filter; verify exact key match.
+	for _, it := range items {
+		if it.Key == key {
+			return it.Value, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 func (c *actorCodeHost) StoreSet(ctx context.Context, key string, value json.RawMessage) error {
+	c.h.storeMu.Lock()
+	defer c.h.storeMu.Unlock()
+
 	total, err := c.h.store.ActorStoreTotalBytes(ctx, c.actor.ID)
 	if err != nil {
 		return err
 	}
-	if total+int64(len(key)+len(value)) > actorStoreMaxBytes {
+	// Subtract existing key bytes on overwrite so in-place updates near the 10 MiB cap succeed.
+	var prevBytes int64
+	if prev, ok, err := c.StoreGet(ctx, key); err == nil && ok {
+		prevBytes = int64(len(key) + len(prev))
+	}
+	if total-prevBytes+int64(len(key)+len(value)) > actorStoreMaxBytes {
 		return fmt.Errorf("actor store exceeds 10 MiB cap")
 	}
 	return c.h.store.SetActorStoreKV(ctx, c.actor.ID, key, value, c.h.now().UnixMilli())

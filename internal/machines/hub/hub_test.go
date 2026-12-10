@@ -15,7 +15,7 @@ type blockingToolHost struct {
 	cancelled chan struct{}
 }
 
-func (b *blockingToolHost) HandleToolProxy(ctx context.Context, _ protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
+func (b *blockingToolHost) HandleToolProxy(ctx context.Context, _ string, _ protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
 	close(b.started)
 	<-ctx.Done()
 	close(b.cancelled)

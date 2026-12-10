@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -88,16 +89,27 @@ type codeCatalog struct {
 	Servers []mcp.ServerInfo  `json:"servers,omitempty"`
 	Down    []codeDownServer  `json:"down,omitempty"`
 	MCP     bool              `json:"mcp,omitempty"`
+
+	indexOnce sync.Once
+	byName    map[string]*codeCatalogTool
+}
+
+func (c *codeCatalog) buildIndex() {
+	c.byName = make(map[string]*codeCatalogTool, len(c.Tools)*2)
+	for i := range c.Tools {
+		t := &c.Tools[i]
+		if _, exists := c.byName[t.Name]; !exists {
+			c.byName[t.Name] = t
+		}
+		if _, exists := c.byName[t.JS]; !exists {
+			c.byName[t.JS] = t
+		}
+	}
 }
 
 func (c *codeCatalog) find(name string) *codeCatalogTool {
-	name = strings.TrimPrefix(name, "tools.")
-	for i := range c.Tools {
-		if c.Tools[i].Name == name || c.Tools[i].JS == name {
-			return &c.Tools[i]
-		}
-	}
-	return nil
+	c.indexOnce.Do(c.buildIndex)
+	return c.byName[strings.TrimPrefix(name, "tools.")]
 }
 
 func (c *codeCatalog) globals() []executors.CodeGlobal {
@@ -182,18 +194,34 @@ func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep 
 		return cat
 	}
 	host := &actorCodeHost{h: h, actor: actor, dep: dep}
-	for _, m := range mcps {
+	type mcpListRes struct {
+		tools []mcp.Tool
+		err   error
+	}
+	results := make([]mcpListRes, len(mcps))
+	if h.mcp != nil && len(mcps) > 0 {
+		var wg sync.WaitGroup
+		for i, m := range mcps {
+			wg.Add(1)
+			go func(idx int, rec ActorMCPRecord) {
+				defer wg.Done()
+				tools, lErr := h.mcp.ListTools(ctx, rec.URL, host.unsealHeaders(rec.SealedHeaders))
+				results[idx] = mcpListRes{tools: tools, err: lErr}
+			}(i, m)
+		}
+		wg.Wait()
+	}
+	for i, m := range mcps {
 		cat.Servers = append(cat.Servers, mcp.ServerInfo{Name: m.Name, Description: derefStr(m.Description)})
 		if h.mcp == nil {
 			cat.Down = append(cat.Down, codeDownServer{Server: m.Name, Reason: "MCP client unavailable"})
 			continue
 		}
-		tools, err := h.mcp.ListTools(ctx, m.URL, host.unsealHeaders(m.SealedHeaders))
-		if err != nil {
-			cat.Down = append(cat.Down, codeDownServer{Server: m.Name, Reason: err.Error()})
+		if results[i].err != nil {
+			cat.Down = append(cat.Down, codeDownServer{Server: m.Name, Reason: results[i].err.Error()})
 			continue
 		}
-		for _, mt := range tools {
+		for _, mt := range results[i].tools {
 			js := unique("mcp__" + codeSafe(m.Name) + "__" + codeSafe(mt.Name))
 			cat.Tools = append(cat.Tools, codeCatalogTool{
 				JS: js, Name: js, Description: mt.Description, Schema: mt.Schema, Server: m.Name, Tool: mt.Name,
@@ -271,8 +299,18 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 		return codeEnded{end: executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: err.Error()}}
 	}
 
+	host := &actorCodeHost{h: h, actor: job.actor, agent: job.agent, dep: job.dep, bundle: job.bundle}
+	mcpCache := map[string]cachedMCPServer{}
+	if cat.MCP && h.mcp != nil {
+		if mcps, mErr := h.store.ListActorMCPs(ctx, actorID); mErr == nil {
+			for _, m := range mcps {
+				mcpCache[m.Name] = cachedMCPServer{url: m.URL, headers: host.unsealHeaders(m.SealedHeaders)}
+			}
+		}
+	}
+
 	d := &codeDriver{
-		h: h, job: job, cat: &cat, rec: rec,
+		h: h, job: job, cat: &cat, rec: rec, host: host, mcpCache: mcpCache,
 		rows:    map[int]*CodeCallRecord{},
 		waiting: map[int]codeDelivery{},
 		issued:  map[int]bool{},
@@ -298,7 +336,7 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 	if timeout <= 0 {
 		timeout = codeDefaultTimeout
 	}
-	left := time.Duration(rec.StartedAt)*time.Millisecond + timeout - time.Duration(h.now().UnixMilli())*time.Millisecond
+	left := remainingDuration(rec.StartedAt, timeout, h.now().UnixMilli())
 	if left < time.Millisecond {
 		left = time.Millisecond
 	}
@@ -369,16 +407,23 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 	return out
 }
 
+type cachedMCPServer struct {
+	url     string
+	headers map[string]string
+}
+
 // codeDriver is the engine's side of one running script. Its state is touched only from the
 // journal goroutine, one thing at a time, in the order things happened.
 type codeDriver struct {
-	h     *Harness
-	job   codeScriptJob
-	cat   *codeCatalog
-	rec   *CodeScriptRecord
-	run   executors.CodeRun
-	abort context.CancelFunc
-	sem   chan struct{}
+	h        *Harness
+	job      codeScriptJob
+	cat      *codeCatalog
+	rec      *CodeScriptRecord
+	host     *actorCodeHost
+	mcpCache map[string]cachedMCPServer
+	run      executors.CodeRun
+	abort    context.CancelFunc
+	sem      chan struct{}
 
 	qmu   sync.Mutex
 	queue []func()
@@ -515,6 +560,23 @@ func (d *codeDriver) called(ctx context.Context, c executors.CodeCall) {
 		}
 		return
 	}
+	if c.ID > codeMaxCalls {
+		// Reject over-limit calls without persisting unbounded DB/memory rows.
+		if c.ID > codeMaxCalls+100 {
+			d.fail(fmt.Sprintf("A script may make %d calls, and this one kept calling after the limit", codeMaxCalls))
+			return
+		}
+		at := d.h.now().UnixMilli()
+		seq := d.lastSeq + 1
+		d.lastSeq = seq
+		d.waiting[seq] = codeDelivery{
+			id:      c.ID,
+			at:      at,
+			outcome: executors.CodeOutcome{Message: fmt.Sprintf("A script may make %d calls, and this one has", codeMaxCalls)},
+		}
+		d.hand()
+		return
+	}
 	retrySafe := c.Global
 	if !c.Global {
 		if t := d.cat.find(c.Name); t != nil {
@@ -528,10 +590,6 @@ func (d *codeDriver) called(ctx context.Context, c executors.CodeCall) {
 		return
 	}
 	d.rows[c.ID] = row
-	if c.ID > codeMaxCalls {
-		d.finish(c.ID, executors.CodeOutcome{Message: fmt.Sprintf("A script may make %d calls, and this one has", codeMaxCalls)})
-		return
-	}
 	d.make(ctx, c, row.StartedAt)
 }
 
@@ -568,7 +626,10 @@ func codeFail(format string, args ...any) executors.CodeOutcome {
 // answer makes a call, and returns what the script is told of it.
 func (d *codeDriver) answer(ctx context.Context, c executors.CodeCall, startedAt int64) executors.CodeOutcome {
 	h := d.h
-	host := &actorCodeHost{h: h, actor: d.job.actor, agent: d.job.agent, dep: d.job.dep, bundle: d.job.bundle}
+	host := d.host
+	if host == nil {
+		host = &actorCodeHost{h: h, actor: d.job.actor, agent: d.job.agent, dep: d.job.dep, bundle: d.job.bundle}
+	}
 	if c.Global {
 		switch c.Name {
 		case codeSearchTools:
@@ -602,11 +663,16 @@ func (d *codeDriver) answer(ctx context.Context, c executors.CodeCall, startedAt
 			return codeOK(servers)
 		case codeSleep:
 			var seconds float64
-			if json.Unmarshal(c.Args, &seconds) != nil || !(seconds >= 0) {
+			if json.Unmarshal(c.Args, &seconds) != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
 				return codeFail("sleep takes a number of seconds, 0 or more")
 			}
+			// Guard against int64 time.Duration overflow (max ~292 years; cap at 1 year per sleep).
+			const maxSleepSeconds = 365 * 24 * 3600
+			if seconds > maxSleepSeconds {
+				seconds = maxSleepSeconds
+			}
 			// Counted from when it was first asked for, which may have been before a restart.
-			left := time.Duration(startedAt)*time.Millisecond + time.Duration(seconds*float64(time.Second)) - time.Duration(h.now().UnixMilli())*time.Millisecond
+			left := remainingDuration(startedAt, time.Duration(seconds*float64(time.Second)), h.now().UnixMilli())
 			if left > 0 {
 				timer := time.NewTimer(left)
 				select {
@@ -681,15 +747,8 @@ func (d *codeDriver) answer(ctx context.Context, c executors.CodeCall, startedAt
 		if h.mcp == nil {
 			return codeFail("The call of %s did not go through: MCP client unavailable", tool.JS)
 		}
-		mcps, err := h.store.ListActorMCPs(ctx, d.job.actor.ID)
-		if err != nil {
-			return codeFail("%s", err.Error())
-		}
-		for _, m := range mcps {
-			if m.Name != tool.Server {
-				continue
-			}
-			raw, err := h.mcp.CallTool(ctx, m.URL, host.unsealHeaders(m.SealedHeaders), tool.Tool, args)
+		if srv, ok := d.mcpCache[tool.Server]; ok {
+			raw, err := h.mcp.CallTool(ctx, srv.url, srv.headers, tool.Tool, args)
 			if err != nil {
 				return codeFail("The call of %s did not go through: %s", tool.JS, err.Error())
 			}
@@ -742,10 +801,26 @@ func (d *codeDriver) readScript(ctx context.Context, what, id string) executors.
 		return executors.CodeOutcome{OK: true, Value: other.ResultJSON}
 	}
 	how := "failed"
-	if other.Status != protocol.TaskFailed {
+	if other.Status == protocol.TaskDone && other.Error != "" {
+		how = "timed out"
+	} else if other.Status != protocol.TaskFailed {
 		how = "was stopped"
 	}
 	return codeFail("The script %s %s, so it returned nothing. What it printed, and how it ended: %s(%q)", id, how, codeLogsOf, id)
+}
+
+// remainingDuration computes dur - elapsed(startedAtMs -> nowMs) without multiplying epoch
+// timestamps into int64 nanoseconds (avoiding int64 overflow on large durations).
+func remainingDuration(startedAtMs int64, dur time.Duration, nowMs int64) time.Duration {
+	elapsedMs := nowMs - startedAtMs
+	if elapsedMs <= 0 {
+		return dur
+	}
+	const maxMs = math.MaxInt64 / int64(time.Millisecond)
+	if elapsedMs >= maxMs {
+		return 0
+	}
+	return dur - time.Duration(elapsedMs)*time.Millisecond
 }
 
 // codeFound is what searchTools and describeTool answer with for one tool.

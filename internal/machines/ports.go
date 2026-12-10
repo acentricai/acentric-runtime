@@ -46,7 +46,7 @@ type MachineExecResult struct {
 
 // ToolProxyHandler serves `tools` CLI requests sent from a daemon back to the engine over WS.
 type ToolProxyHandler interface {
-	HandleToolProxy(ctx context.Context, req protocol.DaemonToolProxyRequest) (json.RawMessage, error)
+	HandleToolProxy(ctx context.Context, machineID string, req protocol.DaemonToolProxyRequest) (json.RawMessage, error)
 }
 
 // MachineTransport is the engine <-> daemon live WebSocket transport seam.
