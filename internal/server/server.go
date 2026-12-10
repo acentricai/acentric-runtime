@@ -16,7 +16,7 @@ const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON 
 
 // Deps supplies core services to the HTTP server without coupling server to concrete adapters.
 type Deps struct {
-	Auth      *core.AuthService
+	Auth      AuthService
 	Accounts  *core.AccountService
 	Agents    *core.AgentService
 	Actors    *core.ActorService

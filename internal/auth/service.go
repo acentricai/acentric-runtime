@@ -1,4 +1,4 @@
-package core
+package auth
 
 import (
 	"context"
@@ -29,20 +29,6 @@ const (
 	argonKeyLen  uint32 = 32
 )
 
-// AuthService manages single-owner setup, sessions, and scoped API keys.
-type AuthService struct {
-	store Store
-	audit AuditRecorder
-	now   func() time.Time
-
-	mu             sync.Mutex
-	setupTokenHash string
-	// adminKeyHash is the hash of the key the server was started with: "" for none ([SRV-037]).
-	adminKeyHash string
-	// failed is each email's failed sign-ins, while they count ([SRV-038]).
-	failed map[string]failedSignIns
-}
-
 // Signing in as an email that failed too many times is refused for a while, whatever is given
 // ([SRV-038]): after the fifth failure 30 s, doubling with each one after, at most 15 min.
 // Failures a day apart are no try at a password: the count starts again.
@@ -52,6 +38,9 @@ const (
 	signInLongest    = 15 * time.Minute
 	signInForgetting = 24 * time.Hour
 )
+
+// AdminKeyID is the ID of the key a server is started with, ACENTRIC_ADMIN_KEY ([SRV-037]).
+const AdminKeyID = "key_00000000000000000000000000"
 
 type failedSignIns struct {
 	count int
@@ -66,13 +55,82 @@ func (e *TooManyAttempts) Error() string {
 	return fmt.Sprintf("Signing in failed too many times: try again in %d seconds", int64(math.Ceil(e.Wait.Seconds())))
 }
 
-func (e *TooManyAttempts) Is(target error) bool { return target == ErrRateLimited }
+func (e *TooManyAttempts) Is(target error) bool { return target == kit.ErrRateLimited }
 
 // RetryAfter is how long until signing in is taken again.
 func (e *TooManyAttempts) RetryAfter() time.Duration { return e.Wait }
 
+// Service manages single-owner setup, sessions, and scoped API keys.
+type Service struct {
+	store Store
+	audit kit.AuditRecorder
+	now   func() time.Time
+
+	mu             sync.Mutex
+	setupTokenHash string
+	// adminKeyHash is the hash of the key the server was started with: "" for none ([SRV-037]).
+	adminKeyHash string
+	// failed is each email's failed sign-ins, while they count ([SRV-038]).
+	failed map[string]failedSignIns
+}
+
+// NewService creates an auth Service. If setupToken is empty, a cryptographically random
+// one-time setup token is generated and returned alongside the service.
+func NewService(store Store, setupToken string, now func() time.Time) (*Service, string, error) {
+	if now == nil {
+		now = time.Now
+	}
+	if setupToken == "" {
+		raw, err := kit.RandomHex(24)
+		if err != nil {
+			return nil, "", fmt.Errorf("generate setup token: %w", err)
+		}
+		setupToken = "setup_" + raw
+	}
+	return &Service{
+		store:          store,
+		now:            now,
+		setupTokenHash: kit.HashToken(setupToken),
+	}, setupToken, nil
+}
+
+// SetAdminKey is the key the server was started with, which may do everything.
+func (a *Service) SetAdminKey(token string) {
+	if token == "" {
+		a.adminKeyHash = ""
+		return
+	}
+	a.adminKeyHash = kit.HashToken(token)
+}
+
+// FirstKey makes the first key of a server that nothing can call yet: one started with no
+// admin key, which has none. It is the key, to be shown once, or "" when there is a way in.
+func (a *Service) FirstKey(ctx context.Context) (string, error) {
+	if a.adminKeyHash != "" {
+		return "", nil
+	}
+	keys, _, err := a.store.ListAPIKeys(ctx, 1, "")
+	if err != nil {
+		return "", err
+	}
+	if len(keys) > 0 {
+		return "", nil
+	}
+	made, err := a.CreateAPIKey(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, protocol.CreateKeyRequest{
+		Name:  "The first key, made when the server first started",
+		Scope: protocol.KeyScope{Kind: protocol.ScopeEngine},
+	})
+	if err != nil {
+		return "", err
+	}
+	return made.Token, nil
+}
+
+// SetAudit attaches an immutable audit recorder for key mutations.
+func (a *Service) SetAudit(audit kit.AuditRecorder) { a.audit = audit }
+
 // throttled is the refusal for signing in as email now, or nil.
-func (a *AuthService) throttled(email string, now time.Time) error {
+func (a *Service) throttled(email string, now time.Time) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// A wait is never longer than a day: failures as old as that are refused for nothing.
@@ -83,7 +141,7 @@ func (a *AuthService) throttled(email string, now time.Time) error {
 }
 
 // signInFailed counts a failed sign-in as email, and forgets those of a day ago.
-func (a *AuthService) signInFailed(email string, now time.Time) {
+func (a *Service) signInFailed(email string, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failed == nil {
@@ -109,88 +167,30 @@ func (a *AuthService) signInFailed(email string, now time.Time) {
 	}
 }
 
-// AdminKeyID is the ID of the key a server is started with, ACENTRIC_ADMIN_KEY ([SRV-037]).
-const AdminKeyID = "key_00000000000000000000000000"
-
-// SetAdminKey is the key the server was started with, which may do everything.
-func (a *AuthService) SetAdminKey(token string) {
-	if token == "" {
-		a.adminKeyHash = ""
-		return
-	}
-	a.adminKeyHash = hashToken(token)
-}
-
-// FirstKey makes the first key of a server that nothing can call yet: one started with no
-// admin key, which has none. It is the key, to be shown once, or "" when there is a way in.
-func (a *AuthService) FirstKey(ctx context.Context) (string, error) {
-	if a.adminKeyHash != "" {
-		return "", nil
-	}
-	keys, _, err := a.store.ListAPIKeys(ctx, 1, "")
-	if err != nil {
-		return "", err
-	}
-	if len(keys) > 0 {
-		return "", nil
-	}
-	made, err := a.CreateAPIKey(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, protocol.CreateKeyRequest{
-		Name:  "The first key, made when the server first started",
-		Scope: protocol.KeyScope{Kind: protocol.ScopeEngine},
-	})
-	if err != nil {
-		return "", err
-	}
-	return made.Token, nil
-}
-
-// SetAudit attaches an immutable audit recorder for key mutations.
-func (a *AuthService) SetAudit(audit AuditRecorder) { a.audit = audit }
-
-// NewAuthService creates an AuthService. If setupToken is empty, a cryptographically random
-// one-time setup token is generated and returned alongside the service.
-func NewAuthService(store Store, setupToken string, now func() time.Time) (*AuthService, string, error) {
-	if now == nil {
-		now = time.Now
-	}
-	if setupToken == "" {
-		raw, err := randomHex(24)
-		if err != nil {
-			return nil, "", fmt.Errorf("generate setup token: %w", err)
-		}
-		setupToken = "setup_" + raw
-	}
-	return &AuthService{
-		store:          store,
-		now:            now,
-		setupTokenHash: hashToken(setupToken),
-	}, setupToken, nil
-}
-
 // Setup creates the single owner account using the one-time setup token and starts a session.
-func (a *AuthService) Setup(ctx context.Context, req protocol.SetupRequest) (protocol.AuthResponse, string, error) {
+func (a *Service) Setup(ctx context.Context, req protocol.SetupRequest) (protocol.AuthResponse, string, error) {
 	existing, err := a.store.GetOwner(ctx)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return protocol.AuthResponse{}, "", err
 	}
 	if existing != nil {
-		return protocol.AuthResponse{}, "", fmt.Errorf("%w: owner account already exists", ErrConflict)
+		return protocol.AuthResponse{}, "", fmt.Errorf("%w: owner account already exists", kit.ErrConflict)
 	}
 
 	a.mu.Lock()
 	expectedHash := a.setupTokenHash
 	a.mu.Unlock()
 
-	if expectedHash == "" || req.Token == "" || !constantTimeEqual(hashToken(req.Token), expectedHash) {
-		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid setup token", ErrUnauthorized)
+	if expectedHash == "" || req.Token == "" || !kit.ConstantTimeEqual(kit.HashToken(req.Token), expectedHash) {
+		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid setup token", kit.ErrUnauthorized)
 	}
 
 	email, err := normalizeEmail(req.Email)
 	if err != nil {
-		return protocol.AuthResponse{}, "", fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		return protocol.AuthResponse{}, "", fmt.Errorf("%w: %v", kit.ErrInvalidRequest, err)
 	}
 	if len(req.Password) < minPasswordLen {
-		return protocol.AuthResponse{}, "", fmt.Errorf("%w: password must be at least %d characters", ErrInvalidRequest, minPasswordLen)
+		return protocol.AuthResponse{}, "", fmt.Errorf("%w: password must be at least %d characters", kit.ErrInvalidRequest, minPasswordLen)
 	}
 
 	pwHash, err := hashPassword(req.Password)
@@ -224,10 +224,10 @@ func (a *AuthService) Setup(ctx context.Context, req protocol.SetupRequest) (pro
 }
 
 // SignIn authenticates the single owner with email + password and creates a new session.
-func (a *AuthService) SignIn(ctx context.Context, req protocol.SignInRequest) (protocol.AuthResponse, string, error) {
+func (a *Service) SignIn(ctx context.Context, req protocol.SignInRequest) (protocol.AuthResponse, string, error) {
 	email, err := normalizeEmail(req.Email)
 	if err != nil {
-		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", ErrUnauthorized)
+		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", kit.ErrUnauthorized)
 	}
 	now := a.now()
 	if err := a.throttled(email, now); err != nil {
@@ -235,15 +235,15 @@ func (a *AuthService) SignIn(ctx context.Context, req protocol.SignInRequest) (p
 	}
 	owner, err := a.store.GetOwner(ctx)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, kit.ErrNotFound) {
 			a.signInFailed(email, now)
-			return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", ErrUnauthorized)
+			return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", kit.ErrUnauthorized)
 		}
 		return protocol.AuthResponse{}, "", err
 	}
 	if owner.Email != email || !verifyPassword(req.Password, owner.PasswordHash) {
 		a.signInFailed(email, now)
-		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", ErrUnauthorized)
+		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", kit.ErrUnauthorized)
 	}
 	a.mu.Lock()
 	delete(a.failed, email)
@@ -260,25 +260,25 @@ func (a *AuthService) SignIn(ctx context.Context, req protocol.SignInRequest) (p
 }
 
 // AuthenticateSession validates a raw session cookie token and returns the owner Principal.
-func (a *AuthService) AuthenticateSession(ctx context.Context, rawToken string) (protocol.Principal, error) {
+func (a *Service) AuthenticateSession(ctx context.Context, rawToken string) (protocol.Principal, error) {
 	if rawToken == "" {
-		return protocol.Principal{}, ErrUnauthorized
+		return protocol.Principal{}, kit.ErrUnauthorized
 	}
-	sess, err := a.store.GetSessionByTokenHash(ctx, hashToken(rawToken))
+	sess, err := a.store.GetSessionByTokenHash(ctx, kit.HashToken(rawToken))
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return protocol.Principal{}, ErrUnauthorized
+		if errors.Is(err, kit.ErrNotFound) {
+			return protocol.Principal{}, kit.ErrUnauthorized
 		}
 		return protocol.Principal{}, err
 	}
 	nowMs := a.now().UnixMilli()
 	if sess.ExpiresAt <= nowMs {
 		_ = a.store.DeleteSession(ctx, sess.ID)
-		return protocol.Principal{}, ErrUnauthorized
+		return protocol.Principal{}, kit.ErrUnauthorized
 	}
 	owner, err := a.store.GetOwner(ctx)
 	if err != nil {
-		return protocol.Principal{}, ErrUnauthorized
+		return protocol.Principal{}, kit.ErrUnauthorized
 	}
 	_ = a.store.TouchSession(ctx, sess.ID, nowMs)
 	return protocol.Principal{
@@ -289,25 +289,25 @@ func (a *AuthService) AuthenticateSession(ctx context.Context, rawToken string) 
 }
 
 // AuthenticateBearer validates a raw API key token and returns the key Principal.
-func (a *AuthService) AuthenticateBearer(ctx context.Context, rawToken string) (protocol.Principal, error) {
+func (a *Service) AuthenticateBearer(ctx context.Context, rawToken string) (protocol.Principal, error) {
 	if rawToken == "" {
-		return protocol.Principal{}, ErrUnauthorized
+		return protocol.Principal{}, kit.ErrUnauthorized
 	}
-	if a.adminKeyHash != "" && constantTimeEqual(hashToken(rawToken), a.adminKeyHash) {
+	if a.adminKeyHash != "" && kit.ConstantTimeEqual(kit.HashToken(rawToken), a.adminKeyHash) {
 		scope := protocol.KeyScope{Kind: protocol.ScopeEngine}
 		perms, _ := protocol.ResolvePermissions(protocol.ScopeEngine, nil)
 		return protocol.Principal{Kind: protocol.PrincipalKey, ID: AdminKeyID, Name: "admin", Scope: &scope, Permissions: perms}, nil
 	}
-	rec, err := a.store.GetAPIKeyByTokenHash(ctx, hashToken(rawToken))
+	rec, err := a.store.GetAPIKeyByTokenHash(ctx, kit.HashToken(rawToken))
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return protocol.Principal{}, ErrUnauthorized
+		if errors.Is(err, kit.ErrNotFound) {
+			return protocol.Principal{}, kit.ErrUnauthorized
 		}
 		return protocol.Principal{}, err
 	}
 	nowMs := a.now().UnixMilli()
 	if rec.ExpiresAt != nil && *rec.ExpiresAt <= nowMs {
-		return protocol.Principal{}, ErrUnauthorized
+		return protocol.Principal{}, kit.ErrUnauthorized
 	}
 	_ = a.store.TouchAPIKey(ctx, rec.ID, nowMs)
 	scope := rec.Scope
@@ -321,27 +321,27 @@ func (a *AuthService) AuthenticateBearer(ctx context.Context, rawToken string) (
 }
 
 // SignOut revokes the caller's active owner session.
-func (a *AuthService) SignOut(ctx context.Context, p protocol.Principal) error {
+func (a *Service) SignOut(ctx context.Context, p protocol.Principal) error {
 	if !p.IsOwner() || p.Session == "" {
-		return fmt.Errorf("%w: owner session required", ErrForbidden)
+		return fmt.Errorf("%w: owner session required", kit.ErrForbidden)
 	}
 	return a.store.DeleteSession(ctx, p.Session)
 }
 
 // ChangePassword updates the owner's password and revokes all other sessions.
-func (a *AuthService) ChangePassword(ctx context.Context, p protocol.Principal, req protocol.ChangePasswordRequest) error {
+func (a *Service) ChangePassword(ctx context.Context, p protocol.Principal, req protocol.ChangePasswordRequest) error {
 	if !p.IsOwner() {
-		return fmt.Errorf("%w: owner session required", ErrForbidden)
+		return fmt.Errorf("%w: owner session required", kit.ErrForbidden)
 	}
 	if len(req.NewPassword) < minPasswordLen {
-		return fmt.Errorf("%w: new password must be at least %d characters", ErrInvalidRequest, minPasswordLen)
+		return fmt.Errorf("%w: new password must be at least %d characters", kit.ErrInvalidRequest, minPasswordLen)
 	}
 	owner, err := a.store.GetOwner(ctx)
 	if err != nil {
 		return err
 	}
 	if !verifyPassword(req.CurrentPassword, owner.PasswordHash) {
-		return fmt.Errorf("%w: current password is incorrect", ErrUnauthorized)
+		return fmt.Errorf("%w: current password is incorrect", kit.ErrUnauthorized)
 	}
 	newHash, err := hashPassword(req.NewPassword)
 	if err != nil {
@@ -354,9 +354,9 @@ func (a *AuthService) ChangePassword(ctx context.Context, p protocol.Principal, 
 }
 
 // ListSessions lists all non-expired owner sessions.
-func (a *AuthService) ListSessions(ctx context.Context, p protocol.Principal) ([]protocol.Session, error) {
+func (a *Service) ListSessions(ctx context.Context, p protocol.Principal) ([]protocol.Session, error) {
 	if !p.IsOwner() {
-		return nil, fmt.Errorf("%w: owner session required", ErrForbidden)
+		return nil, fmt.Errorf("%w: owner session required", kit.ErrForbidden)
 	}
 	recs, err := a.store.ListSessions(ctx, a.now().UnixMilli())
 	if err != nil {
@@ -376,40 +376,40 @@ func (a *AuthService) ListSessions(ctx context.Context, p protocol.Principal) ([
 }
 
 // DeleteSession revokes a specific owner session.
-func (a *AuthService) DeleteSession(ctx context.Context, p protocol.Principal, sessionID string) error {
+func (a *Service) DeleteSession(ctx context.Context, p protocol.Principal, sessionID string) error {
 	if !p.IsOwner() {
-		return fmt.Errorf("%w: owner session required", ErrForbidden)
+		return fmt.Errorf("%w: owner session required", kit.ErrForbidden)
 	}
 	return a.store.DeleteSession(ctx, sessionID)
 }
 
 // CreateAPIKey issues a scoped API key and returns the full secret token exactly once.
-func (a *AuthService) CreateAPIKey(ctx context.Context, p protocol.Principal, req protocol.CreateKeyRequest) (protocol.CreateKeyResponse, error) {
+func (a *Service) CreateAPIKey(ctx context.Context, p protocol.Principal, req protocol.CreateKeyRequest) (protocol.CreateKeyResponse, error) {
 	if !p.CanEngine(protocol.PermKeysManage) {
-		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: requires engine keys:manage permission", ErrForbidden)
+		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: requires engine keys:manage permission", kit.ErrForbidden)
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: key name is required", ErrInvalidRequest)
+		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: key name is required", kit.ErrInvalidRequest)
 	}
 	if err := req.Scope.Validate(); err != nil {
-		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: %v", kit.ErrInvalidRequest, err)
 	}
 	perms, err := protocol.ResolvePermissions(req.Scope.Kind, req.Permissions)
 	if err != nil {
-		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: %v", kit.ErrInvalidRequest, err)
 	}
 
 	nowMs := a.now().UnixMilli()
 	if req.ExpiresAt != nil && *req.ExpiresAt <= nowMs {
-		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: expiresAt must be in the future", ErrInvalidRequest)
+		return protocol.CreateKeyResponse{}, fmt.Errorf("%w: expiresAt must be in the future", kit.ErrInvalidRequest)
 	}
 
-	idHex, err := randomHex(13) // 26 hex chars
+	idHex, err := kit.RandomHex(13) // 26 hex chars
 	if err != nil {
 		return protocol.CreateKeyResponse{}, err
 	}
-	tokenBody, err := randomHex(24) // 48 hex chars (192 bits entropy)
+	tokenBody, err := kit.RandomHex(24) // 48 hex chars (192 bits entropy)
 	if err != nil {
 		return protocol.CreateKeyResponse{}, err
 	}
@@ -420,7 +420,7 @@ func (a *AuthService) CreateAPIKey(ctx context.Context, p protocol.Principal, re
 		ID:          "key_" + idHex,
 		Name:        name,
 		Prefix:      prefix,
-		TokenHash:   hashToken(rawToken),
+		TokenHash:   kit.HashToken(rawToken),
 		Scope:       req.Scope,
 		Permissions: perms,
 		ExpiresAt:   req.ExpiresAt,
@@ -439,16 +439,11 @@ func (a *AuthService) CreateAPIKey(ctx context.Context, p protocol.Principal, re
 }
 
 // ListAPIKeys returns paginated API key metadata (never tokens or hashes).
-func (a *AuthService) ListAPIKeys(ctx context.Context, p protocol.Principal, limit int, cursor string) (protocol.KeyListResponse, error) {
+func (a *Service) ListAPIKeys(ctx context.Context, p protocol.Principal, limit int, cursor string) (protocol.KeyListResponse, error) {
 	if !p.CanEngine(protocol.PermKeysManage) {
-		return protocol.KeyListResponse{}, fmt.Errorf("%w: requires engine keys:manage permission", ErrForbidden)
+		return protocol.KeyListResponse{}, fmt.Errorf("%w: requires engine keys:manage permission", kit.ErrForbidden)
 	}
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
+	limit = kit.ClampLimit(limit)
 	recs, next, err := a.store.ListAPIKeys(ctx, limit, cursor)
 	if err != nil {
 		return protocol.KeyListResponse{}, err
@@ -461,9 +456,9 @@ func (a *AuthService) ListAPIKeys(ctx context.Context, p protocol.Principal, lim
 }
 
 // GetAPIKey returns metadata for one API key.
-func (a *AuthService) GetAPIKey(ctx context.Context, p protocol.Principal, id string) (protocol.APIKey, error) {
+func (a *Service) GetAPIKey(ctx context.Context, p protocol.Principal, id string) (protocol.APIKey, error) {
 	if !p.CanEngine(protocol.PermKeysManage) {
-		return protocol.APIKey{}, fmt.Errorf("%w: requires engine keys:manage permission", ErrForbidden)
+		return protocol.APIKey{}, fmt.Errorf("%w: requires engine keys:manage permission", kit.ErrForbidden)
 	}
 	rec, err := a.store.GetAPIKey(ctx, id)
 	if err != nil {
@@ -473,9 +468,9 @@ func (a *AuthService) GetAPIKey(ctx context.Context, p protocol.Principal, id st
 }
 
 // DeleteAPIKey revokes an API key immediately.
-func (a *AuthService) DeleteAPIKey(ctx context.Context, p protocol.Principal, id string) error {
+func (a *Service) DeleteAPIKey(ctx context.Context, p protocol.Principal, id string) error {
 	if !p.CanEngine(protocol.PermKeysManage) {
-		return fmt.Errorf("%w: requires engine keys:manage permission", ErrForbidden)
+		return fmt.Errorf("%w: requires engine keys:manage permission", kit.ErrForbidden)
 	}
 	if err := a.store.DeleteAPIKey(ctx, id); err != nil {
 		return err
@@ -486,19 +481,19 @@ func (a *AuthService) DeleteAPIKey(ctx context.Context, p protocol.Principal, id
 	return nil
 }
 
-func (a *AuthService) newSession(ctx context.Context) (protocol.Session, string, error) {
-	idHex, err := randomHex(13)
+func (a *Service) newSession(ctx context.Context) (protocol.Session, string, error) {
+	idHex, err := kit.RandomHex(13)
 	if err != nil {
 		return protocol.Session{}, "", err
 	}
-	rawToken, err := randomHex(32)
+	rawToken, err := kit.RandomHex(32)
 	if err != nil {
 		return protocol.Session{}, "", err
 	}
 	now := a.now()
 	rec := SessionRecord{
 		ID:        "ses_" + idHex,
-		TokenHash: hashToken(rawToken),
+		TokenHash: kit.HashToken(rawToken),
 		CreatedAt: now.UnixMilli(),
 		ExpiresAt: now.Add(sessionTTL).UnixMilli(),
 	}
@@ -569,9 +564,3 @@ func verifyPassword(password, encoded string) bool {
 	actual := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(expected)))
 	return subtle.ConstantTimeCompare(actual, expected) == 1
 }
-
-func hashToken(raw string) string { return kit.HashToken(raw) }
-
-func constantTimeEqual(a, b string) bool { return kit.ConstantTimeEqual(a, b) }
-
-func randomHex(nBytes int) (string, error) { return kit.RandomHex(nBytes) }

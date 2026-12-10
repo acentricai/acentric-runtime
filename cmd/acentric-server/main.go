@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
@@ -269,7 +270,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		store = sqStore
 	}
 
-	authSvc, setupToken, err := core.NewAuthService(store, "", nil)
+	authSvc, setupToken, err := auth.NewService(store, "", nil)
 	if err != nil {
 		logger.Error("initialize auth service", "error", err)
 		os.Exit(1)

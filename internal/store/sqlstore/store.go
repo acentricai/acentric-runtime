@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/core"
 )
 
@@ -25,7 +26,10 @@ type Store struct {
 	dialect Dialect
 }
 
-var _ core.Store = (*Store)(nil)
+var (
+	_ core.Store = (*Store)(nil)
+	_ auth.Store = (*Store)(nil)
+)
 
 // New wraps an open, migrated *sql.DB as a dialect-aware core.Store.
 func New(db *sql.DB, dialect Dialect) *Store {

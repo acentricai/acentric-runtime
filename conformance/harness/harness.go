@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
@@ -370,7 +371,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	}
 	rt.registry = core.NewProviderRegistry(providers...)
 
-	authSvc, setupToken, err := core.NewAuthService(store, "", rt.Now)
+	authSvc, setupToken, err := auth.NewService(store, "", rt.Now)
 	if err != nil {
 		t.Fatalf("init auth service: %v", err)
 	}

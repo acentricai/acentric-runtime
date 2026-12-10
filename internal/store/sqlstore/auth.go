@@ -10,16 +10,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/auth"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-func (s *Store) GetOwner(ctx context.Context) (*core.OwnerRecord, error) {
-	var rec core.OwnerRecord
+func (s *Store) GetOwner(ctx context.Context) (*auth.OwnerRecord, error) {
+	var rec auth.OwnerRecord
 	err := s.db.QueryRowContext(ctx, `SELECT email, password_hash, created_at FROM owner WHERE id = 1`).
 		Scan(&rec.Email, &rec.PasswordHash, &rec.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -27,14 +28,14 @@ func (s *Store) GetOwner(ctx context.Context) (*core.OwnerRecord, error) {
 	return &rec, nil
 }
 
-func (s *Store) CreateOwner(ctx context.Context, owner core.OwnerRecord) error {
+func (s *Store) CreateOwner(ctx context.Context, owner auth.OwnerRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO owner (id, email, password_hash, created_at) VALUES (1, ?, ?, ?)`,
 		owner.Email, owner.PasswordHash, owner.CreatedAt,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return fmt.Errorf("%w: owner already exists", core.ErrConflict)
+			return fmt.Errorf("%w: owner already exists", kit.ErrConflict)
 		}
 		return err
 	}
@@ -48,12 +49,12 @@ func (s *Store) UpdateOwnerPassword(ctx context.Context, passwordHash string) er
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) CreateSession(ctx context.Context, sess core.SessionRecord) error {
+func (s *Store) CreateSession(ctx context.Context, sess auth.SessionRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO sessions (id, token_hash, created_at, expires_at, last_used_at) VALUES (?, ?, ?, ?, ?)`,
 		sess.ID, sess.TokenHash, sess.CreatedAt, sess.ExpiresAt, sess.LastUsedAt,
@@ -61,15 +62,15 @@ func (s *Store) CreateSession(ctx context.Context, sess core.SessionRecord) erro
 	return err
 }
 
-func (s *Store) GetSessionByTokenHash(ctx context.Context, tokenHash string) (*core.SessionRecord, error) {
-	var rec core.SessionRecord
+func (s *Store) GetSessionByTokenHash(ctx context.Context, tokenHash string) (*auth.SessionRecord, error) {
+	var rec auth.SessionRecord
 	var lastUsed sql.NullInt64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, token_hash, created_at, expires_at, last_used_at FROM sessions WHERE token_hash = ?`,
 		tokenHash,
 	).Scan(&rec.ID, &rec.TokenHash, &rec.CreatedAt, &rec.ExpiresAt, &lastUsed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -86,7 +87,7 @@ func (s *Store) TouchSession(ctx context.Context, id string, usedAt int64) error
 	return err
 }
 
-func (s *Store) ListSessions(ctx context.Context, now int64) ([]core.SessionRecord, error) {
+func (s *Store) ListSessions(ctx context.Context, now int64) ([]auth.SessionRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, token_hash, created_at, expires_at, last_used_at FROM sessions WHERE expires_at > ? ORDER BY created_at DESC, id DESC`,
 		now,
@@ -96,9 +97,9 @@ func (s *Store) ListSessions(ctx context.Context, now int64) ([]core.SessionReco
 	}
 	defer rows.Close()
 
-	var out []core.SessionRecord
+	var out []auth.SessionRecord
 	for rows.Next() {
-		var rec core.SessionRecord
+		var rec auth.SessionRecord
 		var lastUsed sql.NullInt64
 		if err := rows.Scan(&rec.ID, &rec.TokenHash, &rec.CreatedAt, &rec.ExpiresAt, &lastUsed); err != nil {
 			return nil, err
@@ -119,7 +120,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
@@ -129,7 +130,7 @@ func (s *Store) DeleteOtherSessions(ctx context.Context, keepID string) error {
 	return err
 }
 
-func (s *Store) CreateAPIKey(ctx context.Context, key core.APIKeyRecord) error {
+func (s *Store) CreateAPIKey(ctx context.Context, key auth.APIKeyRecord) error {
 	scopeJSON, err := json.Marshal(key.Scope)
 	if err != nil {
 		return err
@@ -146,7 +147,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, key core.APIKeyRecord) error {
 	return err
 }
 
-func (s *Store) GetAPIKey(ctx context.Context, id string) (*core.APIKeyRecord, error) {
+func (s *Store) GetAPIKey(ctx context.Context, id string) (*auth.APIKeyRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, name, prefix, token_hash, scope_json, permissions_json, expires_at, last_used_at, created_at FROM api_keys WHERE id = ?`,
 		id,
@@ -154,7 +155,7 @@ func (s *Store) GetAPIKey(ctx context.Context, id string) (*core.APIKeyRecord, e
 	return scanAPIKey(row)
 }
 
-func (s *Store) GetAPIKeyByTokenHash(ctx context.Context, tokenHash string) (*core.APIKeyRecord, error) {
+func (s *Store) GetAPIKeyByTokenHash(ctx context.Context, tokenHash string) (*auth.APIKeyRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, name, prefix, token_hash, scope_json, permissions_json, expires_at, last_used_at, created_at FROM api_keys WHERE token_hash = ?`,
 		tokenHash,
@@ -167,7 +168,7 @@ func (s *Store) TouchAPIKey(ctx context.Context, id string, usedAt int64) error 
 	return err
 }
 
-func (s *Store) ListAPIKeys(ctx context.Context, limit int, cursor string) ([]core.APIKeyRecord, *string, error) {
+func (s *Store) ListAPIKeys(ctx context.Context, limit int, cursor string) ([]auth.APIKeyRecord, *string, error) {
 	var (
 		rows *sql.Rows
 		err  error
@@ -183,7 +184,7 @@ func (s *Store) ListAPIKeys(ctx context.Context, limit int, cursor string) ([]co
 	} else {
 		curTime, curID, parseErr := decodeKeyCursor(cursor)
 		if parseErr != nil {
-			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+			return nil, nil, fmt.Errorf("%w: invalid cursor", kit.ErrInvalidRequest)
 		}
 		rows, err = s.db.QueryContext(ctx,
 			`SELECT id, name, prefix, token_hash, scope_json, permissions_json, expires_at, last_used_at, created_at
@@ -199,7 +200,7 @@ func (s *Store) ListAPIKeys(ctx context.Context, limit int, cursor string) ([]co
 	}
 	defer rows.Close()
 
-	var items []core.APIKeyRecord
+	var items []auth.APIKeyRecord
 	for rows.Next() {
 		rec, err := scanAPIKey(rows)
 		if err != nil {
@@ -228,7 +229,7 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
@@ -237,9 +238,9 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanAPIKey(row rowScanner) (*core.APIKeyRecord, error) {
+func scanAPIKey(row rowScanner) (*auth.APIKeyRecord, error) {
 	var (
-		rec       core.APIKeyRecord
+		rec       auth.APIKeyRecord
 		scopeJSON string
 		permsJSON string
 		expiresAt sql.NullInt64
@@ -250,7 +251,7 @@ func scanAPIKey(row rowScanner) (*core.APIKeyRecord, error) {
 		&scopeJSON, &permsJSON, &expiresAt, &lastUsed, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,22 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
+
+// AuthService is the narrow authentication contract consumed by the HTTP server.
+type AuthService interface {
+	Setup(ctx context.Context, req protocol.SetupRequest) (protocol.AuthResponse, string, error)
+	SignIn(ctx context.Context, req protocol.SignInRequest) (protocol.AuthResponse, string, error)
+	AuthenticateSession(ctx context.Context, rawToken string) (protocol.Principal, error)
+	AuthenticateBearer(ctx context.Context, rawToken string) (protocol.Principal, error)
+	SignOut(ctx context.Context, p protocol.Principal) error
+	ChangePassword(ctx context.Context, p protocol.Principal, req protocol.ChangePasswordRequest) error
+	ListSessions(ctx context.Context, p protocol.Principal) ([]protocol.Session, error)
+	DeleteSession(ctx context.Context, p protocol.Principal, sessionID string) error
+	CreateAPIKey(ctx context.Context, p protocol.Principal, req protocol.CreateKeyRequest) (protocol.CreateKeyResponse, error)
+	ListAPIKeys(ctx context.Context, p protocol.Principal, limit int, cursor string) (protocol.KeyListResponse, error)
+	GetAPIKey(ctx context.Context, p protocol.Principal, id string) (protocol.APIKey, error)
+	DeleteAPIKey(ctx context.Context, p protocol.Principal, id string) error
+}
 
 const (
 	sessionCookieName = "acentric_session"
