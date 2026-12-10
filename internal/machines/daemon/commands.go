@@ -23,6 +23,7 @@ package daemon
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -241,7 +242,7 @@ func (c *commands) byToken(token string) (commandMeta, string, bool) {
 		return commandMeta{}, "", false
 	}
 	for _, r := range c.running {
-		if r.meta.Token == token {
+		if subtle.ConstantTimeCompare([]byte(r.meta.Token), []byte(token)) == 1 {
 			return r.meta, r.dir, true
 		}
 	}
@@ -692,7 +693,11 @@ func measure(path string, tailBytes int64) (int64, int, string) {
 	var size int64
 	newlines := 0
 	last := byte('\n')
-	chunk := make([]byte, 1<<20)
+	bufSize := 32 << 10
+	if info, err := file.Stat(); err == nil && info.Size() > 0 && info.Size() < int64(bufSize) {
+		bufSize = int(info.Size())
+	}
+	chunk := make([]byte, bufSize)
 	for {
 		n, err := file.Read(chunk)
 		if n > 0 {

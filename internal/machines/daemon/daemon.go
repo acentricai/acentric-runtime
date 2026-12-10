@@ -419,13 +419,29 @@ func enrol(ctx context.Context, stateDir string, prov Provision, client *http.Cl
 		PrivateKey: base64.StdEncoding.EncodeToString(priv),
 	}
 	rawID, _ := json.MarshalIndent(id, "", "  ")
-	// Written whole or not at all: a daemon that stops part way is not left with half an identity.
+	// Written whole and fsynced before rename: a daemon that stops part way is not left with half an identity.
 	idPath := filepath.Join(stateDir, IdentityFileName)
 	tmp := idPath + ".new"
-	if err := os.WriteFile(tmp, rawID, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return Identity{}, nil, err
+	}
+	if _, err := f.Write(rawID); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return Identity{}, nil, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return Identity{}, nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return Identity{}, nil, err
 	}
 	if err := os.Rename(tmp, idPath); err != nil {
+		_ = os.Remove(tmp)
 		return Identity{}, nil, err
 	}
 	return id, priv, nil
@@ -555,6 +571,16 @@ func (d *Daemon) handleIPCConn(conn net.Conn) {
 	}
 }
 
+func (d *Daemon) failAllProxy(msg string) {
+	d.proxyMu.Lock()
+	pending := d.proxyWait
+	d.proxyWait = make(map[string]chan protocol.DaemonFrame)
+	d.proxyMu.Unlock()
+	for id, ch := range pending {
+		ch <- protocol.DaemonFrame{Type: "tool_proxy_result", ID: id, Error: msg}
+	}
+}
+
 func (d *Daemon) forwardToolProxy(ctx context.Context, req protocol.DaemonToolProxyRequest) (json.RawMessage, error) {
 	id := fmt.Sprintf("tp_%d", d.proxySeq.Add(1))
 	ch := make(chan protocol.DaemonFrame, 1)
@@ -573,18 +599,23 @@ func (d *Daemon) forwardToolProxy(ctx context.Context, req protocol.DaemonToolPr
 		return nil, err
 	}
 
+	timer := time.NewTimer(60 * time.Second)
+	defer timer.Stop()
 	select {
 	case resp := <-ch:
 		if resp.Error != "" {
 			return nil, errors.New(resp.Error)
 		}
 		return resp.ToolResp, nil
-	case <-time.After(60 * time.Second):
+	case <-timer.C:
 		d.proxyMu.Lock()
 		delete(d.proxyWait, id)
 		d.proxyMu.Unlock()
 		return nil, errors.New("tool proxy request timed out")
 	case <-ctx.Done():
+		d.proxyMu.Lock()
+		delete(d.proxyWait, id)
+		d.proxyMu.Unlock()
 		return nil, ctx.Err()
 	}
 }
@@ -708,6 +739,7 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 			d.ws = nil
 		}
 		d.wsMu.Unlock()
+		d.failAllProxy("daemon websocket disconnected")
 		_ = ws.Close(websocket.StatusNormalClosure, "closed")
 	}()
 
@@ -863,18 +895,18 @@ func (d *Daemon) handleExec(ctx context.Context, f protocol.DaemonFrame) {
 }
 
 func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
-	path := expandHome(f.Path)
-	info, err := os.Stat(path)
-	if err != nil {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
-		return
-	}
+	path := expandHomeIn(d.opts.Home, f.Path)
 	file, err := os.Open(path)
 	if err != nil {
 		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
 		return
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
+		return
+	}
 
 	if f.From > 0 {
 		if _, err := file.Seek(f.From, io.SeekStart); err != nil {
@@ -901,7 +933,7 @@ func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
 }
 
 func (d *Daemon) handleFileWrite(_ context.Context, f protocol.DaemonFrame) {
-	path := expandHome(f.Path)
+	path := expandHomeIn(d.opts.Home, f.Path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_write_result", ID: f.ID, Error: err.Error()})
 		return
@@ -941,21 +973,6 @@ func (d *Daemon) handleFileWrite(_ context.Context, f protocol.DaemonFrame) {
 		ID:   f.ID,
 		Size: size,
 	})
-}
-
-func expandHome(p string) string {
-	if p == "" {
-		return ""
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, strings.TrimPrefix(p, "~"))
-	}
-	if !filepath.IsAbs(p) {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, p)
-	}
-	return p
 }
 
 func detectImageMediaType(data []byte) string {

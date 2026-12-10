@@ -338,10 +338,12 @@ func (s *MachineService) doWakeSandbox(ctx context.Context, rec *MachineRecord) 
 		if !errors.Is(err, ErrSandboxBusy) || time.Now().After(until) {
 			return asleepError(rec.Name, fmt.Sprintf("is a sandbox that could not be started: %v. Nothing was run.", err))
 		}
+		retryTimer := time.NewTimer(times.Stopping)
 		select {
 		case <-ctx.Done():
+			retryTimer.Stop()
 			return ctx.Err()
-		case <-time.After(times.Stopping):
+		case <-retryTimer.C:
 		}
 	}
 	s.recordSandboxState(ctx, rec.ID, protocol.SandboxRunning)
@@ -575,7 +577,10 @@ func rebuildSnapshotName(first string, current *string) string {
 // startTemplateBuild stores a template as building, and builds it in the background. It is
 // answered with the template as it is building.
 func (s *MachineService) startTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, name string, base bool, script string) (SandboxTemplateRecord, error) {
-	idHex, _ := kit.RandomHex(13)
+	idHex, err := kit.RandomHex(13)
+	if err != nil {
+		return SandboxTemplateRecord{}, err
+	}
 	rec := SandboxTemplateRecord{
 		ID:        "tpl_" + idHex,
 		AccountID: acc.ID,

@@ -181,7 +181,10 @@ func (b *BoatProvider) call(
 	}
 	defer resp.Body.Close()
 
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return fmt.Errorf("read Boat response: %w", err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return parseBoatError(resp.StatusCode, respBytes)
 	}

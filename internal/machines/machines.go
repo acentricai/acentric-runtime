@@ -21,6 +21,11 @@ const (
 	maxFileChunkBytes = protocol.BundleFilePartBytes // 8 MiB
 )
 
+type wakeFlight struct {
+	done chan struct{}
+	err  error
+}
+
 // MachineService manages connected machines, Ed25519 enrollment, direct commands/files,
 // sandbox providers/accounts/templates/sandboxes, coalesced auto-wake, and idle sleep.
 type MachineService struct {
@@ -35,7 +40,7 @@ type MachineService struct {
 	now       func() time.Time
 
 	wakeMu  sync.Mutex
-	waking  map[string]chan error
+	waking  map[string]*wakeFlight
 	stateMu sync.Mutex
 	life    *sandboxLife
 	// direct are the direct commands whose ending is waited for: each closed once it is stored.
@@ -72,7 +77,7 @@ func NewMachineService(
 		sandboxes: sandboxes,
 		serverURL: serverURL,
 		now:       now,
-		waking:    make(map[string]chan error),
+		waking:    make(map[string]*wakeFlight),
 		life:      newSandboxLife(),
 		direct:    make(map[string]chan struct{}),
 	}
@@ -447,7 +452,7 @@ func (s *MachineService) BulkUpgradeMachines(ctx context.Context, p protocol.Pri
 	if err != nil {
 		return protocol.BulkMachineUpgradeResponse{}, err
 	}
-	items := make([]protocol.MachineUpdate, 0)
+	var targets []*MachineRecord
 	for i := range recs {
 		r := &recs[i]
 		if s.transport == nil || !s.transport.IsOnline(r.ID) {
@@ -456,8 +461,22 @@ func (s *MachineService) BulkUpgradeMachines(ctx context.Context, p protocol.Pri
 		if r.Version != nil && *r.Version == protocol.Version {
 			continue
 		}
-		items = append(items, s.upgradeOneOnline(ctx, p, r))
+		targets = append(targets, r)
 	}
+	items := make([]protocol.MachineUpdate, len(targets))
+	const maxConcurrentUpgrades = 4
+	sem := make(chan struct{}, maxConcurrentUpgrades)
+	var wg sync.WaitGroup
+	for i, r := range targets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, rec *MachineRecord) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			items[idx] = s.upgradeOneOnline(ctx, p, rec)
+		}(i, r)
+	}
+	wg.Wait()
 	return protocol.BulkMachineUpgradeResponse{Items: items}, nil
 }
 
@@ -553,26 +572,26 @@ func (s *MachineService) ensureOnline(ctx context.Context, idOrName string) (*Ma
 // with whatever else is asked of its provider.
 func (s *MachineService) wakeSandbox(ctx context.Context, rec *MachineRecord) error {
 	s.wakeMu.Lock()
-	if ch, inFlight := s.waking[rec.ID]; inFlight {
+	if flight, inFlight := s.waking[rec.ID]; inFlight {
 		s.wakeMu.Unlock()
 		select {
-		case err := <-ch:
-			return err
+		case <-flight.done:
+			return flight.err
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	doneCh := make(chan error, 1)
-	s.waking[rec.ID] = doneCh
+	flight := &wakeFlight{done: make(chan struct{})}
+	s.waking[rec.ID] = flight
 	s.wakeMu.Unlock()
 
 	err := s.exclusive(rec.ID, func() error { return s.doWakeSandbox(ctx, rec) })
+	flight.err = err
 
 	s.wakeMu.Lock()
 	delete(s.waking, rec.ID)
 	s.wakeMu.Unlock()
-	doneCh <- err
-	close(doneCh)
+	close(flight.done)
 	return err
 }
 

@@ -88,6 +88,8 @@ func (h *Hub) Bind(auth DaemonAuthenticator, toolHost machines.ToolProxyHandler)
 type daemonConn struct {
 	machineID string
 	ws        *websocket.Conn
+	ctx       context.Context
+	cancel    context.CancelFunc
 	// info is what its daemon said of its machine when it connected.
 	info protocol.DaemonInfo
 	// since is when it connected; heard is when its daemon last said anything, in Unix nanoseconds.
@@ -95,6 +97,7 @@ type daemonConn struct {
 	heard   atomic.Int64
 	writeMu sync.Mutex
 	pendMu  sync.Mutex
+	closed  bool
 	pending map[string]chan protocol.DaemonFrame
 	nextID  atomic.Int64
 	done    chan struct{}
@@ -127,12 +130,16 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	}
 	ws.SetReadLimit(32 << 20)
 
+	connCtx, connCancel := context.WithCancel(context.Background())
 	dc := &daemonConn{
 		machineID: machineID,
 		ws:        ws,
+		ctx:       connCtx,
+		cancel:    connCancel,
 		pending:   make(map[string]chan protocol.DaemonFrame),
 		done:      make(chan struct{}),
 	}
+	defer connCancel()
 
 	// Step 1: Send random challenge nonce.
 	nonceBytes := make([]byte, 32)
@@ -191,6 +198,7 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 	h.mu.Unlock()
 
 	defer func() {
+		connCancel()
 		close(dc.done)
 		dc.failAllPending("daemon disconnected")
 		h.mu.Lock()
@@ -241,7 +249,7 @@ func (h *Hub) HandleConnect(w http.ResponseWriter, r *http.Request, machineID st
 		case "tool_proxy":
 			go h.handleToolProxy(dc, f)
 		case "ping":
-			_ = dc.send(context.Background(), protocol.DaemonFrame{Type: "pong", ID: f.ID})
+			_ = dc.send(dc.ctx, protocol.DaemonFrame{Type: "pong", ID: f.ID})
 		}
 	}
 }
@@ -251,18 +259,25 @@ func (h *Hub) handleToolProxy(dc *daemonConn, f protocol.DaemonFrame) {
 	th := h.toolHost
 	h.mu.RUnlock()
 
+	ctx := dc.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	resp := protocol.DaemonFrame{Type: "tool_proxy_result", ID: f.ID}
 	if th == nil || f.ToolReq == nil {
 		resp.Error = "tool proxy unavailable"
 	} else {
-		out, err := th.HandleToolProxy(context.Background(), *f.ToolReq)
+		out, err := th.HandleToolProxy(ctx, *f.ToolReq)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			resp.Error = err.Error()
 		} else {
 			resp.ToolResp = out
 		}
 	}
-	_ = dc.send(context.Background(), resp)
+	_ = dc.send(ctx, resp)
 }
 
 // watchSilence closes the connection once its daemon has said nothing for the hub's silence timeout.
@@ -301,6 +316,7 @@ const frameLost = "lost"
 
 func (c *daemonConn) failAllPending(msg string) {
 	c.pendMu.Lock()
+	c.closed = true
 	pend := c.pending
 	c.pending = make(map[string]chan protocol.DaemonFrame)
 	c.pendMu.Unlock()
@@ -315,6 +331,10 @@ func (c *daemonConn) roundTrip(ctx context.Context, req protocol.DaemonFrame) (p
 	}
 	ch := make(chan protocol.DaemonFrame, 1)
 	c.pendMu.Lock()
+	if c.closed {
+		c.pendMu.Unlock()
+		return protocol.DaemonFrame{Type: frameLost, ID: req.ID, Error: "daemon disconnected"}, errors.New("daemon disconnected")
+	}
 	c.pending[req.ID] = ch
 	c.pendMu.Unlock()
 
@@ -331,6 +351,11 @@ func (c *daemonConn) roundTrip(ctx context.Context, req protocol.DaemonFrame) (p
 			return resp, errors.New(resp.Error)
 		}
 		return resp, nil
+	case <-c.done:
+		c.pendMu.Lock()
+		delete(c.pending, req.ID)
+		c.pendMu.Unlock()
+		return protocol.DaemonFrame{Type: frameLost, ID: req.ID, Error: "daemon disconnected"}, errors.New("daemon disconnected")
 	case <-ctx.Done():
 		c.pendMu.Lock()
 		delete(c.pending, req.ID)
@@ -382,6 +407,23 @@ func (h *Hub) WaitOnline(ctx context.Context, machineID string, since time.Time)
 		select {
 		case <-ch:
 		case <-ctx.Done():
+			h.mu.Lock()
+			if ws := h.waiters[machineID]; len(ws) > 0 {
+				for i, w := range ws {
+					if w == ch {
+						ws[i] = ws[len(ws)-1]
+						ws[len(ws)-1] = nil
+						ws = ws[:len(ws)-1]
+						break
+					}
+				}
+				if len(ws) == 0 {
+					delete(h.waiters, machineID)
+				} else {
+					h.waiters[machineID] = ws
+				}
+			}
+			h.mu.Unlock()
 			return ctx.Err()
 		}
 	}

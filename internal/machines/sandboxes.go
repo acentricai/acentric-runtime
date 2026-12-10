@@ -38,23 +38,24 @@ func (s *MachineService) CreateSandboxAccount(ctx context.Context, p protocol.Pr
 	if name == "" {
 		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox account name is required", kit.ErrInvalidRequest)
 	}
-	if strings.TrimSpace(req.APIKey) == "" {
+	apiKey := strings.TrimSpace(req.APIKey)
+	if apiKey == "" {
 		return protocol.SandboxAccount{}, fmt.Errorf("%w: apiKey is required for provider %q", kit.ErrInvalidRequest, req.Provider)
 	}
 
-	label, err := prov.WhoAmI(ctx, protocol.NewSecret(req.APIKey), req.Config)
+	label, err := prov.WhoAmI(ctx, protocol.NewSecret(apiKey), req.Config)
 	if err != nil {
 		return protocol.SandboxAccount{}, fmt.Errorf("%w: %v", kit.ErrSandboxProviderError, err)
 	}
 
-	var sealed []byte
-	if req.APIKey != "" {
-		sealed, err = s.sealer.Seal([]byte(req.APIKey))
-		if err != nil {
-			return protocol.SandboxAccount{}, err
-		}
+	sealed, err := s.sealer.Seal([]byte(apiKey))
+	if err != nil {
+		return protocol.SandboxAccount{}, err
 	}
-	idHex, _ := kit.RandomHex(13)
+	idHex, err := kit.RandomHex(13)
+	if err != nil {
+		return protocol.SandboxAccount{}, err
+	}
 	var labelPtr *string
 	if label != "" {
 		labelPtr = &label
@@ -135,7 +136,10 @@ func (s *MachineService) UpdateSandboxAccount(ctx context.Context, p protocol.Pr
 	needVerify := false
 	rawKey := ""
 	if req.APIKey != nil {
-		rawKey = *req.APIKey
+		rawKey = strings.TrimSpace(*req.APIKey)
+		if rawKey == "" {
+			return protocol.SandboxAccount{}, fmt.Errorf("%w: apiKey cannot be empty", kit.ErrInvalidRequest)
+		}
 		needVerify = true
 	}
 	if req.Config != nil {
@@ -400,11 +404,17 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		return protocol.Machine{}, err
 	}
 
-	idHex, _ := kit.RandomHex(13)
+	idHex, err := kit.RandomHex(13)
+	if err != nil {
+		return protocol.Machine{}, err
+	}
 	machineID := "mch_" + idHex
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		suffix, _ := kit.RandomHex(4)
+		suffix, err := kit.RandomHex(4)
+		if err != nil {
+			return protocol.Machine{}, err
+		}
 		name = "sandbox-" + suffix
 	} else if !kit.IsValidSlug(name) {
 		return protocol.Machine{}, fmt.Errorf("%w: invalid sandbox name %q", kit.ErrInvalidRequest, req.Name)
@@ -438,7 +448,10 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		provTplID = *base.ProviderTemplateID
 	}
 
-	rawTok, _ := kit.RandomHex(24)
+	rawTok, err := kit.RandomHex(24)
+	if err != nil {
+		return protocol.Machine{}, err
+	}
 	now := s.now()
 	exp := now.Add(enrolTokenTTL).UnixMilli()
 	rec := MachineRecord{

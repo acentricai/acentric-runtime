@@ -417,3 +417,133 @@ func TestConnectedMachineEnrollmentAuthCommandsAndFiles(t *testing.T) {
 		t.Fatalf("ReadFileInternal = (%q, %d, %v), want (world, 5, nil)", data, total, err)
 	}
 }
+
+type failingWakeProvider struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (f *failingWakeProvider) Describe() protocol.SandboxProvider {
+	return protocol.SandboxProvider{ID: "mock", Name: "Mock", Idle: protocol.SandboxIdleEngine}
+}
+func (f *failingWakeProvider) WhoAmI(context.Context, protocol.Secret, map[string]string) (string, error) {
+	return "acct", nil
+}
+func (f *failingWakeProvider) Create(context.Context, SandboxCreateParams) (string, error) {
+	return "sb_1", nil
+}
+func (f *failingWakeProvider) State(context.Context, protocol.Secret, map[string]string, string) (protocol.SandboxState, error) {
+	select {
+	case <-f.started:
+	default:
+		close(f.started)
+	}
+	<-f.release
+	return protocol.SandboxUnknown, errors.New("provider down")
+}
+func (f *failingWakeProvider) Start(context.Context, protocol.Secret, map[string]string, string, int) error {
+	return nil
+}
+func (f *failingWakeProvider) Stop(context.Context, protocol.Secret, map[string]string, string) error {
+	return nil
+}
+func (f *failingWakeProvider) KeepFor(context.Context, protocol.Secret, map[string]string, string, int) error {
+	return nil
+}
+func (f *failingWakeProvider) Delete(context.Context, protocol.Secret, map[string]string, string) error {
+	return nil
+}
+func (f *failingWakeProvider) List(context.Context, protocol.Secret, map[string]string, string, string) ([]ProviderSandbox, error) {
+	return nil, nil
+}
+func (f *failingWakeProvider) BuildTemplate(context.Context, TemplateBuildParams) (string, string, error) {
+	return "", "", nil
+}
+func (f *failingWakeProvider) DeleteTemplate(context.Context, protocol.Secret, map[string]string, string) error {
+	return nil
+}
+
+type stubBinaries struct{}
+
+func (stubBinaries) GetBinary(string, string) ([]byte, string, error) {
+	return []byte("bin"), "deadbeef", nil
+}
+
+func TestWakeBroadcastSandboxValidationAndBulkUpgrade(t *testing.T) {
+	ctx := context.Background()
+	sealer, _ := kit.NewAESGCMSealer(bytes.Repeat([]byte{0x66}, 32))
+	store := newMemoryMachineStore()
+	prov := &failingWakeProvider{started: make(chan struct{}), release: make(chan struct{})}
+	transport := &stubTransport{online: map[string]bool{}, files: map[string][]byte{}}
+	svc := NewMachineService(store, sealer, transport, NewSandboxProviderRegistry(prov), "https://engine.example", time.Now)
+	svc.SetOps(nil, stubBinaries{})
+	owner := protocol.Principal{Kind: protocol.PrincipalOwner}
+
+	// 1. CreateSandboxAccount trims API key; UpdateSandboxAccount rejects empty apiKey.
+	acc, err := svc.CreateSandboxAccount(ctx, owner, protocol.CreateSandboxAccountRequest{
+		Provider: "mock", Name: "acc1", APIKey: "  secret-k \n",
+	})
+	if err != nil {
+		t.Fatalf("CreateSandboxAccount: %v", err)
+	}
+	empty := "   "
+	if _, err := svc.UpdateSandboxAccount(ctx, owner, acc.ID, protocol.UpdateSandboxAccountRequest{
+		APIKey: &empty,
+	}); !errors.Is(err, kit.ErrInvalidRequest) {
+		t.Fatalf("UpdateSandboxAccount(empty key) err = %v, want ErrInvalidRequest", err)
+	}
+
+	// 2. Coalesced wakeSandbox broadcasts errors to ALL 4 concurrent waiters (none gets nil).
+	sbID := "sb_1"
+	rec := MachineRecord{
+		ID:   "mch_sb1",
+		Name: "sb1",
+		Kind: protocol.MachineSandbox,
+		Sandbox: &protocol.SandboxDetails{
+			Account:            acc.ID,
+			Provider:           "mock",
+			ProviderSandboxID:  &sbID,
+			IdleTimeoutSeconds: 300,
+			State:              protocol.SandboxStopped,
+		},
+	}
+	_ = store.CreateMachine(ctx, rec)
+
+	errs := make([]error, 4)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = svc.wakeSandbox(ctx, &rec)
+		}(i)
+	}
+	<-prov.started
+	time.Sleep(15 * time.Millisecond)
+	close(prov.release)
+	wg.Wait()
+	for i, e := range errs {
+		if !errors.Is(e, kit.ErrMachineOffline) {
+			t.Fatalf("waiter %d got err = %v, want ErrMachineOffline", i, e)
+		}
+	}
+
+	// 3. BulkUpgradeMachines upgrades multiple outdated online machines concurrently.
+	osName, arch, oldVer := "linux", "amd64", "0.0.1-old"
+	for _, id := range []string{"mch_u1", "mch_u2", "mch_u3"} {
+		_ = store.CreateMachine(ctx, MachineRecord{
+			ID: id, Name: id, Kind: protocol.MachineConnected,
+			OS: &osName, Arch: &arch, Version: &oldVer,
+		})
+		transport.online[id] = true
+	}
+	bulk, err := svc.BulkUpgradeMachines(ctx, owner)
+	if err != nil || len(bulk.Items) != 3 {
+		t.Fatalf("BulkUpgradeMachines = (%+v, %v), want 3 upgraded items", bulk, err)
+	}
+	for _, it := range bulk.Items {
+		if it.Status != "upgraded" {
+			t.Fatalf("unexpected upgrade item: %+v", it)
+		}
+	}
+}
