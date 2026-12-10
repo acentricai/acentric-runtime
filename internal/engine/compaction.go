@@ -24,7 +24,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -154,6 +156,10 @@ func estimateMessageTokens(m providers.ConversationMessage) int {
 		}
 		return ceilDiv(len(m.Text), 4)
 	}
+	if m.Role == "native" && m.Native != nil {
+		raw, _ := json.Marshal(m.Native)
+		return ceilDiv(len(raw), 4)
+	}
 	if len(m.Parts) == 0 {
 		return ceilDiv(len(m.Text), 4)
 	}
@@ -190,7 +196,7 @@ func summaryIn(e sentEntry, reader providers.ModelProvider) (string, bool) {
 	switch e.item.Role {
 	case itemSummary:
 		text := e.msg.Text
-		if strings.HasPrefix(text, summaryPrefix) && strings.HasSuffix(text, summarySuffix) {
+		if len(text) >= len(summaryPrefix)+len(summarySuffix) && strings.HasPrefix(text, summaryPrefix) && strings.HasSuffix(text, summarySuffix) {
 			return text[len(summaryPrefix) : len(text)-len(summarySuffix)], true
 		}
 		return text, true
@@ -322,9 +328,10 @@ func recentUserItems(entries []sentEntry, budget int) []storedItem {
 		if tokens > left {
 			break
 		}
-		kept = append([]storedItem{e.item}, kept...)
+		kept = append(kept, e.item)
 		left -= tokens
 	}
+	slices.Reverse(kept)
 	return kept
 }
 
@@ -394,7 +401,8 @@ func serialize(entries []sentEntry, reader providers.ModelProvider) string {
 				continue
 			}
 			if len(text) > summaryToolResultChars {
-				text = fmt.Sprintf("%s\n\n[... %d more characters truncated]", text[:summaryToolResultChars], len(text)-summaryToolResultChars)
+				head := truncateUTF8Head(text, summaryToolResultChars)
+				text = fmt.Sprintf("%s\n\n[... %d more bytes truncated]", head, len(text)-len(head))
 			}
 			parts = append(parts, "[Tool result]: "+text)
 		}
@@ -463,31 +471,24 @@ type summarySplit struct {
 
 func splitForSummary(entries []sentEntry, reserve int, nextSeq int64, reader providers.ModelProvider) (summarySplit, bool) {
 	var s summarySplit
-	if len(entries) > 0 {
-		s.previous, s.hasPrevious = summaryIn(entries[0], reader)
-	}
-	from := -1
-	if !s.hasPrevious && len(entries) > 0 && entries[0].seq > 0 {
-		from = 0
-	} else {
-		for i, e := range entries {
-			if e.seq > 0 {
-				from = i
-				break
-			}
+	from := len(entries)
+	for i, e := range entries {
+		if e.seq > 0 {
+			from = i
+			break
 		}
 	}
-	var body []sentEntry
-	if from >= 0 {
-		body = entries[from:]
-	}
-	// What an earlier compaction left that cannot be read, such as an opaque item, stays where
-	// it is, before the summary: it still holds what came before it.
-	if !s.hasPrevious && from > 0 {
-		for _, e := range entries[:from] {
-			s.lead = append(s.lead, e.item)
+	// Separate earlier replacement entries (seq == 0) into any prior summary to update vs.
+	// unreadable lead items (e.g. an opaque provider compaction block) so repeated summaries
+	// fold cleanly instead of accumulating unbounded summary entries in s.lead.
+	for _, e := range entries[:from] {
+		if prev, ok := summaryIn(e, reader); ok {
+			s.previous, s.hasPrevious = prev, true
+			continue
 		}
+		s.lead = append(s.lead, e.item)
 	}
+	body := entries[from:]
 	cut := summaryCut(body, reserve)
 	s.earlier = serialize(body[:cut], reader)
 	if s.earlier == "" {
@@ -516,7 +517,7 @@ func planSummary(entries []sentEntry, reserve int, nextSeq int64, reader provide
 	}
 	earlier := s.earlier
 	if maxChars > 0 && len(earlier) > maxChars {
-		earlier = "[... the oldest part of the conversation is left out: it was too long to read ...]\n\n" + earlier[len(earlier)-maxChars:]
+		earlier = "[... the oldest part of the conversation is left out: it was too long to read ...]\n\n" + truncateUTF8Tail(earlier, maxChars)
 	}
 	prompt := summaryPrompt(earlier, s.previous, s.hasPrevious)
 	return &compactionPlan{
@@ -559,14 +560,61 @@ type chunkedSummary struct {
 
 func planChunkedSummary(entries []sentEntry, reserve int, nextSeq int64, reader providers.ModelProvider, maxChars int) *chunkedSummary {
 	s, ok := splitForSummary(entries, reserve, nextSeq, reader)
-	if !ok || len(s.earlier) <= maxChars {
+	if !ok || maxChars <= 0 || len(s.earlier) <= maxChars {
 		return nil
 	}
-	var chunks []string
-	for at := 0; at < len(s.earlier); at += maxChars {
-		chunks = append(chunks, s.earlier[at:min(at+maxChars, len(s.earlier))])
-	}
+	chunks := chunkUTF8(s.earlier, maxChars)
 	return &chunkedSummary{split: s, chunks: chunks}
+}
+
+func truncateUTF8Head(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		if maxBytes <= 0 {
+			return ""
+		}
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func truncateUTF8Tail(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		if maxBytes <= 0 {
+			return ""
+		}
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+func chunkUTF8(s string, maxBytes int) []string {
+	var chunks []string
+	for at := 0; at < len(s); {
+		end := min(at+maxBytes, len(s))
+		if end < len(s) {
+			for end > at && !utf8.RuneStart(s[end]) {
+				end--
+			}
+			if end == at {
+				_, size := utf8.DecodeRuneInString(s[at:])
+				if size <= 0 {
+					size = 1
+				}
+				end = min(at+size, len(s))
+			}
+		}
+		chunks = append(chunks, s[at:end])
+		at = end
+	}
+	return chunks
 }
 
 func (c *chunkedSummary) finish(summary string) []storedItem {

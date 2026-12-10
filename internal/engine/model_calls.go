@@ -69,7 +69,9 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 			}
 			wrapped := tag + "\n" + p.Text + "\n</notice>"
 			raw, _ := json.Marshal(map[string]any{"text": wrapped})
-			_, _ = h.actors.AppendMessage(ctx, actor.ID, "notice", raw)
+			if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "notice", raw); err != nil {
+				return err
+			}
 		case "agent":
 			var p struct {
 				From string `json:"from"`
@@ -78,7 +80,9 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 			_ = json.Unmarshal(in.Payload, &p)
 			wrapped := fmt.Sprintf("<message from=%q at=%q>\n%s\n</message>", p.From, ts, p.Text)
 			raw, _ := json.Marshal(map[string]any{"text": wrapped})
-			_, _ = h.actors.AppendMessage(ctx, actor.ID, "input", raw)
+			if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "input", raw); err != nil {
+				return err
+			}
 		default:
 			// What the handler made of it as it was sent ([ACT-010]).
 			if len(in.Content) > 0 {
@@ -93,7 +97,9 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 					payload["parts"] = handled.Parts
 				}
 				raw, _ := json.Marshal(payload)
-				_, _ = h.actors.AppendMessage(ctx, actor.ID, "input", raw)
+				if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "input", raw); err != nil {
+					return err
+				}
 				continue
 			}
 			text := string(in.Payload)
@@ -115,7 +121,9 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 				payload["parts"] = parts
 			}
 			raw, _ := json.Marshal(payload)
-			_, _ = h.actors.AppendMessage(ctx, actor.ID, "input", raw)
+			if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "input", raw); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -180,7 +188,16 @@ func (h *Harness) generateWithRetry(ctx context.Context, prov providers.ModelPro
 		}
 		wait := backoff
 		if pErr.RetryAfterMs > 0 {
-			wait = time.Duration(pErr.RetryAfterMs) * time.Millisecond
+			maxWait := h.opts.MaxBackoff
+			if maxWait <= 0 {
+				maxWait = 30 * time.Second
+			}
+			maxMs := maxWait.Milliseconds()
+			if pErr.RetryAfterMs >= maxMs {
+				wait = maxWait
+			} else {
+				wait = time.Duration(pErr.RetryAfterMs) * time.Millisecond
+			}
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -259,49 +276,48 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 	if rec.BaseURL != nil {
 		baseURL = *rec.BaseURL
 	}
-	sec := protocol.NewSecret(string(raw))
+	var sec protocol.Secret
 	switch rec.Credential {
 	case protocol.CredentialAPIKey:
 		var payload providers.SealedAPIKeyPayload
 		if err := json.Unmarshal(raw, &payload); err == nil && payload.APIKey != "" {
 			sec = protocol.NewSecret(payload.APIKey)
+		} else if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] != '{' {
+			// Legacy/plain sealed API key string.
+			sec = protocol.NewSecret(string(raw))
+		} else {
+			return resolvedCredential{}, fmt.Errorf("account %q has malformed API key credential", rec.ID)
 		}
 	case protocol.CredentialAccessToken:
 		var env providers.AccessTokenEnvelope
-		if err := json.Unmarshal(raw, &env); err == nil {
-			// An access token is renewed when it has ended, or ends within the time its provider
-			// renews before.
-			prov, known := h.registry.Get(rec.Provider)
-			if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(time.Duration(prov.Describe().RenewBefore)*time.Millisecond).UnixMilli() {
-				if renewer, ok := prov.(providers.CredentialRenewer); ok {
-					renewed, rErr := renewer.RenewAccount(ctx, raw)
-					if rErr != nil {
-						var pErr *providers.ProviderError
-						if errors.As(rErr, &pErr) && pErr.Kind == protocol.FailureAuth {
-							rec.SignInSignedOut = pErr.Message
-							_, _ = h.store.UpdateAccount(ctx, *rec)
-						}
-						return resolvedCredential{}, rErr
-					}
-					if sealed, sErr := h.sealer.Seal(renewed.Payload); sErr == nil {
-						rec.SealedCredential = sealed
-						rec.SignInSignedOut = ""
-						if renewed.Email != nil {
-							rec.SignInEmail = renewed.Email
-						}
-						_, _ = h.store.UpdateAccount(ctx, *rec)
-					}
-					raw = renewed.Payload
-					var updatedEnv providers.AccessTokenEnvelope
-					if err := json.Unmarshal(raw, &updatedEnv); err == nil {
-						env = updatedEnv
-					}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return resolvedCredential{}, fmt.Errorf("account %q has malformed access-token credential: %w", rec.ID, err)
+		}
+		// An access token is renewed when it has ended, or ends within the time its provider
+		// renews before. Coalesce concurrent renewals per account so rotating refresh tokens
+		// are never double-spent or clobbered by stale snapshots.
+		prov, known := h.registry.Get(rec.Provider)
+		if known && env.ExpiresAt > 0 && env.ExpiresAt <= h.now().Add(time.Duration(prov.Describe().RenewBefore)*time.Millisecond).UnixMilli() {
+			if renewer, ok := prov.(providers.CredentialRenewer); ok {
+				refreshedRec, refreshedRaw, rErr := h.renewAccountCoalesced(ctx, renewer, rec, raw)
+				if rErr != nil {
+					return resolvedCredential{}, rErr
 				}
-			}
-			if env.AccessToken != "" {
-				sec = protocol.NewSecret(env.AccessToken)
+				rec = refreshedRec
+				raw = refreshedRaw
+				var updatedEnv providers.AccessTokenEnvelope
+				if err := json.Unmarshal(raw, &updatedEnv); err != nil {
+					return resolvedCredential{}, fmt.Errorf("account %q renewed credential is malformed: %w", rec.ID, err)
+				}
+				env = updatedEnv
 			}
 		}
+		if env.AccessToken == "" {
+			return resolvedCredential{}, fmt.Errorf("account %q has empty access token", rec.ID)
+		}
+		sec = protocol.NewSecret(env.AccessToken)
+	default:
+		sec = protocol.NewSecret(string(raw))
 	}
 	return resolvedCredential{
 		Secret:    sec,
@@ -310,6 +326,84 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 		CredKind:  rec.Credential,
 		Sealed:    rec.SealedCredential,
 	}, nil
+}
+
+// renewAccountCoalesced serializes/coalesces OAuth token refreshes per account ID and compares
+// SealedCredential before writing back so concurrent refreshes or re-sign-ins never clobber fresh tokens.
+func (h *Harness) renewAccountCoalesced(ctx context.Context, renewer providers.CredentialRenewer, rec *providers.AccountRecord, raw []byte) (*providers.AccountRecord, []byte, error) {
+	h.renewMu.Lock()
+	if h.renewFlights == nil {
+		h.renewFlights = make(map[string]*renewFlight)
+	}
+	if flight, ok := h.renewFlights[rec.ID]; ok {
+		h.renewMu.Unlock()
+		select {
+		case <-flight.done:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+		if flight.err != nil {
+			return nil, nil, flight.err
+		}
+		// Reload the fresh credential persisted by the leader.
+		fresh, gErr := h.store.GetAccount(ctx, rec.ID)
+		if gErr != nil {
+			return nil, nil, gErr
+		}
+		if fresh.SignInSignedOut != "" {
+			return nil, nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: fresh.SignInSignedOut}
+		}
+		freshRaw, oErr := h.sealer.Open(fresh.SealedCredential)
+		if oErr != nil {
+			return nil, nil, oErr
+		}
+		return fresh, freshRaw, nil
+	}
+	flight := &renewFlight{done: make(chan struct{})}
+	h.renewFlights[rec.ID] = flight
+	h.renewMu.Unlock()
+
+	origSealed := append([]byte(nil), rec.SealedCredential...)
+	defer func() {
+		h.renewMu.Lock()
+		delete(h.renewFlights, rec.ID)
+		h.renewMu.Unlock()
+		close(flight.done)
+	}()
+
+	renewed, rErr := renewer.RenewAccount(ctx, raw)
+	if rErr != nil {
+		var pErr *providers.ProviderError
+		if errors.As(rErr, &pErr) && pErr.Kind == protocol.FailureAuth {
+			if latest, gErr := h.store.GetAccount(context.Background(), rec.ID); gErr == nil && bytes.Equal(latest.SealedCredential, origSealed) {
+				latest.SignInSignedOut = pErr.Message
+				_, _ = h.store.UpdateAccount(context.Background(), *latest)
+			}
+		}
+		flight.err = rErr
+		return nil, nil, rErr
+	}
+
+	if sealed, sErr := h.sealer.Seal(renewed.Payload); sErr == nil {
+		if latest, gErr := h.store.GetAccount(context.Background(), rec.ID); gErr == nil {
+			if bytes.Equal(latest.SealedCredential, origSealed) {
+				latest.SealedCredential = sealed
+				latest.SignInSignedOut = ""
+				if renewed.Email != nil {
+					latest.SignInEmail = renewed.Email
+				}
+				if updated, uErr := h.store.UpdateAccount(context.Background(), *latest); uErr == nil {
+					rec = &updated
+				} else {
+					rec = latest
+				}
+			} else if opened, oErr := h.sealer.Open(latest.SealedCredential); oErr == nil {
+				// Account was re-signed-in concurrently; keep the newer credential.
+				return latest, opened, nil
+			}
+		}
+	}
+	return rec, renewed.Payload, nil
 }
 
 func (h *Harness) recordModelUsage(ctx context.Context, actor *ActorRecord, rc resolvedCredential, kind string, res providers.GenerateResult, genErr error, elapsedMs int64) {

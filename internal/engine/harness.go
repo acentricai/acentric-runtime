@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/agents"
@@ -69,6 +70,14 @@ type Harness struct {
 
 	mailMu   sync.Mutex
 	mailSubs map[string]map[chan struct{}]struct{}
+
+	renewMu      sync.Mutex
+	renewFlights map[string]*renewFlight
+}
+
+type renewFlight struct {
+	done chan struct{}
+	err  error
 }
 
 var _ machines.ToolProxyHandler = (*Harness)(nil)
@@ -86,7 +95,9 @@ func (h *Harness) SetOps(usage kit.UsageRecorder, audit kit.AuditRecorder) {
 
 type activeTurn struct {
 	cancel      context.CancelFunc
-	interrupted bool
+	interrupted atomic.Bool
+	rewake      bool
+	forceRewake bool
 	done        chan struct{}
 }
 
@@ -142,9 +153,10 @@ func NewHarness(
 		now:      now,
 		opts:     opts,
 		sem:      make(chan struct{}, opts.MaxConcurrentTurns),
-		running:  make(map[string]*activeTurn),
-		bgTasks:  make(map[string]*bgTaskHandle),
-		mailSubs: make(map[string]map[chan struct{}]struct{}),
+		running:      make(map[string]*activeTurn),
+		bgTasks:      make(map[string]*bgTaskHandle),
+		mailSubs:     make(map[string]map[chan struct{}]struct{}),
+		renewFlights: make(map[string]*renewFlight),
 	}
 	if actors != nil {
 		actors.SetWakeHook(h.Wake)
@@ -206,6 +218,10 @@ func (h *Harness) RecoverActor(ctx context.Context, actorID string) error {
 	}
 
 	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return nil
+	}
 	if _, active := h.running[actorID]; active {
 		h.mu.Unlock()
 		return nil
@@ -215,26 +231,15 @@ func (h *Harness) RecoverActor(ctx context.Context, actorID string) error {
 	h.running[actorID] = at
 	h.mu.Unlock()
 
-	defer func() {
-		cancel()
-		h.mu.Lock()
-		delete(h.running, actorID)
-		close(at.done)
-		h.mu.Unlock()
-	}()
-
-	h.runLoop(turnCtx, actorID, at, true)
+	h.driveTurnRunner(turnCtx, cancel, actorID, at, true)
 	return nil
 }
 
 // Interrupt ends an active turn cleanly while keeping pending mailbox & running tasks intact.
 func (h *Harness) Interrupt(ctx context.Context, p protocol.Principal, actorID string) (protocol.Actor, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsStop, actorID)
 	if err != nil {
 		return protocol.Actor{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsStop, agent.ID, agent.Name, actor.ID) {
-		return protocol.Actor{}, fmt.Errorf("%w: requires actors:stop permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
 		return protocol.Actor{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
@@ -247,22 +252,26 @@ func (h *Harness) Interrupt(ctx context.Context, p protocol.Principal, actorID s
 // Abort hard-stops an actor: interrupts active turn, stops all running tasks & direct subagents,
 // and marks waiting mailbox inputs quiet.
 func (h *Harness) Abort(ctx context.Context, p protocol.Principal, actorID string) (protocol.AbortResponse, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsStop, actorID)
 	if err != nil {
 		return protocol.AbortResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsStop, agent.ID, agent.Name, actor.ID) {
-		return protocol.AbortResponse{}, fmt.Errorf("%w: requires actors:stop permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
 		return protocol.AbortResponse{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 
 	_ = h.store.MarkActorStopping(ctx, actor.ID, h.now().UnixMilli())
-	defer func() { _ = h.store.ClearActorStopping(context.Background(), actor.ID) }()
+	abortCompleted := false
+	defer func() {
+		if abortCompleted {
+			_ = h.store.ClearActorStopping(context.Background(), actor.ID)
+		}
+	}()
 
 	interrupted := h.cancelActive(actor.ID)
-	_ = h.WaitIdle(ctx, actor.ID)
+	if err := h.WaitIdle(ctx, actor.ID); err != nil {
+		return protocol.AbortResponse{}, err
+	}
 
 	// If the actor was left in status="working" in durable storage (e.g. crash before abort finished),
 	// clear any owed tool calls and transition it cleanly to idle/interrupted.
@@ -292,23 +301,31 @@ func (h *Harness) Abort(ctx context.Context, p protocol.Principal, actorID strin
 		_ = h.store.UpdateTask(ctx, t)
 	}
 
-	// Abort direct subagents
-	children, _, err := h.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, "")
-	if err != nil {
-		return protocol.AbortResponse{}, err
-	}
+	// Abort direct subagents (paginated so >200 children are never missed).
 	stoppedAgents := 0
-	for _, child := range children {
-		if child.Status == protocol.ActorArchived {
-			continue
+	cursor := ""
+	for {
+		children, next, err := h.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, cursor)
+		if err != nil {
+			return protocol.AbortResponse{}, err
 		}
-		if _, err := h.Abort(ctx, p, child.ID); err == nil {
-			stoppedAgents++
+		for _, child := range children {
+			if child.Status == protocol.ActorArchived {
+				continue
+			}
+			if _, err := h.Abort(ctx, p, child.ID); err == nil {
+				stoppedAgents++
+			}
 		}
+		if next == nil || *next == "" {
+			break
+		}
+		cursor = *next
 	}
 
 	// Mark waiting mailbox inputs quiet
 	_, _ = h.store.MarkPendingInputsQuiet(ctx, actor.ID)
+	abortCompleted = true
 	if h.audit != nil {
 		h.audit.RecordAudit(ctx, p, "actor.abort", "actor", actor.ID, derefStr(actor.Name), map[string]any{
 			"interrupted": interrupted,
@@ -331,12 +348,9 @@ func (h *Harness) Abort(ctx context.Context, p protocol.Principal, actorID strin
 
 // Retry re-runs a failed turn (lastTurn.end == "failed").
 func (h *Harness) Retry(ctx context.Context, p protocol.Principal, actorID string) (protocol.Actor, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsSend, actorID)
 	if err != nil {
 		return protocol.Actor{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsSend, agent.ID, agent.Name, actor.ID) {
-		return protocol.Actor{}, fmt.Errorf("%w: requires actors:send permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
 		return protocol.Actor{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
@@ -349,6 +363,10 @@ func (h *Harness) Retry(ctx context.Context, p protocol.Principal, actorID strin
 	}
 
 	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return protocol.Actor{}, fmt.Errorf("%w: engine is shutting down", kit.ErrUnavailable)
+	}
 	if _, active := h.running[actor.ID]; active {
 		h.mu.Unlock()
 		return protocol.Actor{}, fmt.Errorf("%w: actor is already working", kit.ErrActorBusy)
@@ -358,28 +376,16 @@ func (h *Harness) Retry(ctx context.Context, p protocol.Principal, actorID strin
 	h.running[actor.ID] = at
 	h.mu.Unlock()
 
-	go func() {
-		defer func() {
-			cancel()
-			h.mu.Lock()
-			delete(h.running, actor.ID)
-			close(at.done)
-			h.mu.Unlock()
-		}()
-		h.runLoop(turnCtx, actor.ID, at, true)
-	}()
+	go h.driveTurnRunner(turnCtx, cancel, actor.ID, at, true)
 
 	return h.actors.GetActor(ctx, p, actor.ID)
 }
 
 // Compact performs non-destructive conversation compaction between turns and appends a post-compaction <notice>.
 func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID string) (protocol.CompactResponse, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, agent, err := h.actors.resolveActor(ctx, p, protocol.PermActorsWrite, actorID)
 	if err != nil {
 		return protocol.CompactResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return protocol.CompactResponse{}, fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
 		return protocol.CompactResponse{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
@@ -388,15 +394,54 @@ func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID str
 		return protocol.CompactResponse{}, fmt.Errorf("%w: cannot compact while actor is working", kit.ErrActorBusy)
 	}
 
+	// Reserve the actor's running slot so a concurrent Wake/Retry/Compact cannot race with compaction.
+	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return protocol.CompactResponse{}, fmt.Errorf("%w: engine is shutting down", kit.ErrUnavailable)
+	}
+	if _, active := h.running[actor.ID]; active {
+		h.mu.Unlock()
+		return protocol.CompactResponse{}, fmt.Errorf("%w: cannot compact while actor is working", kit.ErrActorBusy)
+	}
+	compactCtx, cancel := context.WithCancel(ctx)
+	at := &activeTurn{cancel: cancel, done: make(chan struct{})}
+	h.running[actor.ID] = at
+	h.mu.Unlock()
+
+	defer func() {
+		cancel()
+		h.mu.Lock()
+		rewake := at.rewake && !h.closing
+		force := at.forceRewake
+		delete(h.running, actor.ID)
+		close(at.done)
+		h.mu.Unlock()
+		if rewake {
+			h.wakeInternal(actor.ID, force)
+		}
+	}()
+
+	// Re-check status after acquiring the running slot.
+	if fresh, gErr := h.store.GetActor(compactCtx, actor.ID); gErr == nil {
+		actor = fresh
+		if actor.Status == protocol.ActorArchived {
+			return protocol.CompactResponse{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
+		}
+		if actor.Status == protocol.ActorWorking {
+			return protocol.CompactResponse{}, fmt.Errorf("%w: cannot compact while actor is working", kit.ErrActorBusy)
+		}
+	}
+
 	prov, ok := h.registry.Get(actor.Model.Provider)
 	if !ok {
 		return protocol.CompactResponse{}, fmt.Errorf("%w: provider %q not registered", kit.ErrUnavailable, actor.Model.Provider)
 	}
-	dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
+	dep, err := h.store.GetDeployment(compactCtx, agent.ID, actor.DeploymentID)
 	if err != nil {
 		return protocol.CompactResponse{}, err
 	}
-	st, err := h.prepareStep(ctx, actor, dep, prov)
+	st, err := h.prepareStep(compactCtx, actor, dep, prov)
 	if err != nil {
 		return protocol.CompactResponse{}, err
 	}
@@ -404,9 +449,9 @@ func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID str
 		return protocol.CompactResponse{Compacted: false}, nil
 	}
 	// The recent turns are kept as they are, as in any compaction ([HAR-013]).
-	rec, err := h.compactNow(ctx, actor, dep, prov, st)
+	rec, err := h.compactNow(compactCtx, actor, dep, prov, st)
 	if err != nil {
-		if ctx.Err() != nil {
+		if compactCtx.Err() != nil {
 			return protocol.CompactResponse{}, err
 		}
 		return protocol.CompactResponse{}, fmt.Errorf("%w: the conversation could not be compacted: %v", kit.ErrProviderFailed, err)
@@ -420,12 +465,9 @@ func (h *Harness) Compact(ctx context.Context, p protocol.Principal, actorID str
 
 // ListCompactions returns past compaction records, newest first.
 func (h *Harness) ListCompactions(ctx context.Context, p protocol.Principal, actorID string) (protocol.CompactionListResponse, error) {
-	actor, agent, err := h.actors.loadActorAndAgent(ctx, actorID)
+	actor, _, err := h.actors.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.CompactionListResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.CompactionListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	recs, err := h.store.ListCompactions(ctx, actor.ID)
 	if err != nil {
@@ -542,11 +584,33 @@ func (h *Harness) cancelActive(actorID string) bool {
 	h.mu.Lock()
 	at := h.running[actorID]
 	if at != nil {
-		at.interrupted = true
+		at.interrupted.Store(true)
 		at.cancel()
 	}
 	h.mu.Unlock()
 	return at != nil
+}
+
+// driveTurnRunner runs runLoop and atomically checks for any Wake that arrived while exiting
+// before releasing h.running[actorID], eliminating lost-wakeup races.
+func (h *Harness) driveTurnRunner(ctx context.Context, cancel context.CancelFunc, actorID string, at *activeTurn, forceStart bool) {
+	defer cancel()
+	force := forceStart
+	for {
+		h.runLoop(ctx, actorID, at, force)
+		h.mu.Lock()
+		if !h.closing && ctx.Err() == nil && at.rewake {
+			at.rewake = false
+			force = at.forceRewake
+			at.forceRewake = false
+			h.mu.Unlock()
+			continue
+		}
+		delete(h.running, actorID)
+		close(at.done)
+		h.mu.Unlock()
+		return
+	}
 }
 
 func (h *Harness) runLoop(ctx context.Context, actorID string, at *activeTurn, forceStart bool) {
@@ -587,8 +651,25 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 	}
 	defer h.releaseTurnSlot()
 
-	// 1. Auto-upgrade unpinned actor to latest activeDeployment before draining mailbox.
-	if !actor.Pinned && actor.DeploymentID != agent.ActiveDeployID {
+	endTurn := func(end, reason string) {
+		nowMs := h.now().UnixMilli()
+		lt := &protocol.TurnEnd{End: end, Reason: reason, At: nowMs}
+		for attempt := 0; attempt < 8; attempt++ {
+			latest, err := h.store.GetActor(context.Background(), actor.ID)
+			if err != nil || latest.Status == protocol.ActorArchived {
+				return
+			}
+			_, err = h.actors.TransitionStatus(context.Background(), actor.ID, latest.Epoch, protocol.ActorIdle, lt)
+			if err == nil || !errors.Is(err, kit.ErrConflict) {
+				return
+			}
+		}
+	}
+
+	// A turn that goes on after a restart keeps where it started and stays on its current
+	// deployment until settled; a fresh turn may auto-upgrade before draining mailbox ([HAR-029]).
+	goesOn := recovering && actor.Status == protocol.ActorWorking
+	if !goesOn && !actor.Pinned && actor.DeploymentID != agent.ActiveDeployID {
 		h.tryAutoUpgrade(ctx, actor, agent)
 		if reloaded, err := h.store.GetActor(ctx, actor.ID); err == nil {
 			actor = reloaded
@@ -597,24 +678,33 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 
 	dep, err := h.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
 	if err != nil {
+		if goesOn {
+			endTurn("failed", err.Error())
+		}
 		return
 	}
 	code, err := h.actors.loadDeploymentCode(ctx, dep)
 	if err != nil {
+		if goesOn {
+			endTurn("failed", err.Error())
+		}
 		return
 	}
 
-	// 2. Transition to working. A turn that goes on after a restart keeps where it started; a new
-	// one starts at the conversation's next place ([HAR-029]).
-	goesOn := recovering && actor.Status == protocol.ActorWorking
 	turn, err := h.store.GetActorTurn(ctx, actor.ID)
 	if !goesOn || errors.Is(err, kit.ErrNotFound) {
 		next, nErr := h.nextSeqOf(ctx, actor.ID)
 		if nErr != nil {
+			if goesOn {
+				endTurn("failed", nErr.Error())
+			}
 			return
 		}
 		turn = ActorTurnRecord{ActorID: actor.ID, StartSeq: next}
 	} else if err != nil {
+		if goesOn {
+			endTurn("failed", err.Error())
+		}
 		return
 	}
 	if actor.Status != protocol.ActorWorking {
@@ -625,12 +715,16 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		actor = &saved
 	}
 
-	endTurn := func(end, reason string) {
-		nowMs := h.now().UnixMilli()
-		lt := &protocol.TurnEnd{End: end, Reason: reason, At: nowMs}
-		if latest, err := h.store.GetActor(context.Background(), actor.ID); err == nil {
-			_, _ = h.actors.TransitionStatus(context.Background(), actor.ID, latest.Epoch, protocol.ActorIdle, lt)
+	handleCtxErr := func(err error) {
+		if ctx.Err() != nil {
+			if h.isClosing() && !at.interrupted.Load() {
+				// Graceful shutdown timeout: preserve working state for next boot RecoverAll.
+				return
+			}
+			endTurn("interrupted", "turn interrupted")
+			return
 		}
+		endTurn("failed", err.Error())
 	}
 
 	// 3. A restart cut off the turn. Owed tool calls are settled BEFORE the model is called again;
@@ -644,16 +738,18 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		turn.CutOffs++
 	}
 	if err := h.store.PutActorTurn(ctx, turn); err != nil {
-		endTurn("failed", err.Error())
+		handleCtxErr(err)
 		return
 	}
 	if len(recoveringCalls) > 0 {
-		h.recoverPendingCalls(ctx, actor, agent, dep, code, recoveringCalls)
+		if !h.recoverPendingCalls(ctx, actor, agent, dep, code, at, recoveringCalls) {
+			return
+		}
 	}
 
 	// 4. Drain any pending inputs (and quiet notices) into conversation messages.
 	if err := h.drainMailboxToMessages(ctx, actor, agent, dep, code); err != nil {
-		endTurn("failed", err.Error())
+		handleCtxErr(err)
 		return
 	}
 
@@ -668,7 +764,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 	justCompacted := false
 	for {
 		if ctx.Err() != nil {
-			if h.isClosing() && !at.interrupted {
+			if h.isClosing() && !at.interrupted.Load() {
 				// Graceful shutdown timeout: preserve working state in SQLite for next boot RecoverAll.
 				return
 			}
@@ -678,20 +774,13 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 
 		st, err := h.prepareStep(ctx, actor, dep, prov)
 		if err != nil {
-			endTurn("failed", err.Error())
+			handleCtxErr(err)
 			return
 		}
 
 		// Proactive context-window compaction ([HAR-021]); a failed one fails the turn.
 		if err := h.compactWhenDue(ctx, actor, dep, prov, st); err != nil {
-			if ctx.Err() != nil {
-				if h.isClosing() && !at.interrupted {
-					return
-				}
-				endTurn("interrupted", "turn interrupted")
-				return
-			}
-			endTurn("failed", err.Error())
+			handleCtxErr(err)
 			return
 		}
 		threshold, _, _ := compactionNumbers(dep, prov, actor.Model.ID)
@@ -758,10 +847,10 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			break
 		}
 		if err != nil {
-			if h.isClosing() && !at.interrupted {
+			if h.isClosing() && !at.interrupted.Load() {
 				return
 			}
-			if ctx.Err() != nil || at.interrupted {
+			if ctx.Err() != nil || at.interrupted.Load() {
 				endTurn("interrupted", "turn interrupted")
 				return
 			}
@@ -773,17 +862,19 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		// Persist the provider-native AssistantMessage verbatim, with the prompt fingerprint it
 		// was answered under and the size of the call ([HAR-023], [HAR-021]), and then what the
 		// call was sent, for deciding which reasoning the next call may be sent back.
+		// Use context.Background() across this persistence sequence so a turn cancellation cannot
+		// leave an unanswered assistant tool_use without its corresponding pending tool calls.
 		genRes.Message.PromptFingerprint = st.reasoning.Fingerprint
 		genRes.Message.Tokens = genRes.Usage.TotalInput + genRes.Usage.Output
 		if genRes.Usage.TotalInput == 0 {
 			genRes.Message.Tokens = genRes.Usage.Input + genRes.Usage.Output
 		}
 		msgBytes, _ := json.Marshal(genRes.Message)
-		if _, err := h.actors.AppendMessage(ctx, actor.ID, "assistant", msgBytes); err != nil {
+		if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "assistant", msgBytes); err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
-		if err := h.store.PutActorReasoning(ctx, st.reasoning); err != nil {
+		if err := h.store.PutActorReasoning(context.Background(), st.reasoning); err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
@@ -829,7 +920,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				Ordinal:   i,
 			}
 		}
-		if err := h.store.SavePendingToolCalls(ctx, actor.ID, owed); err != nil {
+		if err := h.store.SavePendingToolCalls(context.Background(), actor.ID, owed); err != nil {
 			endTurn("failed", err.Error())
 			return
 		}
@@ -837,23 +928,26 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		// Each result is kept as its call finishes, so that a restart before the others finish
 		// does not run it again, or lose it ([HAR-004]).
 		results := h.executeToolCalls(ctx, actor, agent, dep, code, view.ToolCalls, func(i int, res toolExecResult) {
-			if ctx.Err() != nil && h.isClosing() && !at.interrupted {
+			if ctx.Err() != nil && h.isClosing() && !at.interrupted.Load() {
 				return
 			}
 			tc := view.ToolCalls[i]
 			_ = h.store.SetPendingToolCallResult(context.Background(), actor.ID, tc.ID, toolResultPayload(tc.ID, tc.Name, res))
 		})
-		if h.isClosing() && !at.interrupted && ctx.Err() != nil {
+		if h.isClosing() && !at.interrupted.Load() && ctx.Err() != nil {
 			// Shutdown timed out while tools were executing: leave owed calls in SQLite for RecoverAll.
 			return
 		}
 		for i, tc := range view.ToolCalls {
-			_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", toolResultPayload(tc.ID, tc.Name, results[i]))
+			if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "tool", toolResultPayload(tc.ID, tc.Name, results[i])); err != nil {
+				endTurn("failed", err.Error())
+				return
+			}
 			_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, tc.ID)
 		}
 
-		if ctx.Err() != nil || at.interrupted {
-			if h.isClosing() && !at.interrupted {
+		if ctx.Err() != nil || at.interrupted.Load() {
+			if h.isClosing() && !at.interrupted.Load() {
 				return
 			}
 			endTurn("interrupted", "turn interrupted")
@@ -880,13 +974,19 @@ func toolResultPayload(callID, name string, res toolExecResult) []byte {
 	return b
 }
 
-func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code string, pending []PendingToolCallRecord) {
-	for _, pc := range pending {
-		// A call that had finished: its result is what it was.
+// recoverPendingCalls settles owed tool calls after a restart (Phase 1 spawn_agent before
+// Phase 2 sibling calls, appended in Ordinal order). Returns false if graceful shutdown
+// interrupted recovery and owed calls were preserved for next boot.
+func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code string, at *activeTurn, pending []PendingToolCallRecord) bool {
+	payloads := make([][]byte, len(pending))
+	runOne := func(i int) bool {
+		pc := pending[i]
 		if len(pc.ResultJSON) > 0 {
-			_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", pc.ResultJSON)
-			_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, pc.CallID)
-			continue
+			payloads[i] = pc.ResultJSON
+			return true
+		}
+		if h.isClosing() && !at.interrupted.Load() && ctx.Err() != nil {
+			return false
 		}
 		var res toolExecResult
 		if pc.ToolName == "code" && hasCodeMode(dep.Definition) {
@@ -903,9 +1003,38 @@ func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, a
 				isError: true,
 			}
 		}
-		_, _ = h.actors.AppendMessage(context.Background(), actor.ID, "tool", toolResultPayload(pc.CallID, pc.ToolName, res))
+		if h.isClosing() && !at.interrupted.Load() && ctx.Err() != nil {
+			return false
+		}
+		payload := toolResultPayload(pc.CallID, pc.ToolName, res)
+		payloads[i] = payload
+		_ = h.store.SetPendingToolCallResult(context.Background(), actor.ID, pc.CallID, payload)
+		return true
+	}
+
+	// Phase 1: settle spawn_agent calls first so recovered message_agent calls find the child ([HAR-002]).
+	for i, pc := range pending {
+		if pc.ToolName == "spawn_agent" {
+			if !runOne(i) {
+				return false
+			}
+		}
+	}
+	// Phase 2: settle remaining owed calls.
+	for i, pc := range pending {
+		if pc.ToolName != "spawn_agent" {
+			if !runOne(i) {
+				return false
+			}
+		}
+	}
+	for i, pc := range pending {
+		if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "tool", payloads[i]); err != nil {
+			return false
+		}
 		_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, pc.CallID)
 	}
+	return true
 }
 
 // remadeAfterRestart is whether a tool of the engine's own is made again when a restart cut its

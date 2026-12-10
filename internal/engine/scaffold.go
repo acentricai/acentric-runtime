@@ -10,6 +10,7 @@ type ScaffoldParams struct {
 	HasCode        bool
 	HasBash        bool
 	HasMCP         bool
+	HasToolsCLI    bool
 	HasSubagents   bool
 	IsSpawnedChild bool
 	HasImages      bool
@@ -46,19 +47,24 @@ func BuildScaffold(p ScaffoldParams) string {
 
 	if p.HasBash {
 		lines := []string{"## Machine (`bash`)"}
-		meta := fmt.Sprintf("Working directory `%s`.", p.MachineCwd)
+		var metaParts []string
 		if p.MachineOS != "" {
-			meta = p.MachineOS + ", " + meta
+			metaParts = append(metaParts, p.MachineOS)
+		}
+		if p.MachineCwd != "" {
+			metaParts = append(metaParts, fmt.Sprintf("Working directory `%s`.", p.MachineCwd))
 		}
 		if p.ActorDir != "" {
-			meta += fmt.Sprintf(" Persistent scratch dir outside git: `$ACTOR_DIR` (`%s`).", p.ActorDir)
+			metaParts = append(metaParts, fmt.Sprintf("Persistent scratch dir outside git: `$ACTOR_DIR` (`%s`).", p.ActorDir))
 		}
-		lines = append(lines, meta)
+		if len(metaParts) > 0 {
+			lines = append(lines, strings.Join(metaParts, " "))
+		}
 		lines = append(lines, "- Each command is a fresh non-interactive process (`cd` and variables do not persist; files do). Use `bash` for all file reading, searching, editing, and scripts.")
 		if p.HasImages {
 			lines = append(lines, "- `show <file>...` attaches images to your command result.")
 		}
-		if p.HasMCP {
+		if p.HasMCP || p.HasToolsCLI {
 			lines = append(lines, "- `tools` CLI calls programmatic tools and MCP servers (`tools servers`, `tools search <q>`, `tools describe <name>`, `tools call <name> '<json>'`).")
 		}
 		sections = append(sections, strings.Join(lines, "\n"))

@@ -272,7 +272,7 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *agent
 	}
 	view := st.view
 	// Nothing was said since the last one, but the line it left: there is nothing new to compact.
-	if view.hasLatest && view.latestAtSeq >= view.nextSeq-1 {
+	if view.hasLatest && !view.hasNewSinceLatest {
 		return nil, nil
 	}
 	_, reserve, window := compactionNumbers(dep, prov, actor.Model.ID)
@@ -415,23 +415,26 @@ func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov 
 	if err := h.store.CreateCompaction(ctx, rec); err != nil {
 		return nil, err
 	}
-	notice, _ := json.Marshal(map[string]any{"text": h.buildPostCompactionNotice(ctx, actor)})
-	if _, err := h.actors.AppendMessage(ctx, actor.ID, itemNotice, notice); err != nil {
+	// Once the compaction is stored, finish appending its notice and updating reasoning state
+	// with context.Background() so cancellation cannot leave the compaction half-recorded.
+	notice, _ := json.Marshal(map[string]any{"text": h.buildPostCompactionNotice(context.Background(), actor)})
+	if _, err := h.actors.AppendMessage(context.Background(), actor.ID, itemNotice, notice); err != nil {
 		return nil, err
 	}
 	// The conversation starts anew: its calls are sent with the actor's own level again
 	// ([HAR-033]).
-	st.reasoning.Sent = ""
 	state := st.reasoning
+	state.Sent = ""
 	if kind == protocol.CompactionSummary && len(st.model.Reasoning.BoundTo) > 0 {
-		next, err := h.nextSeqOf(ctx, actor.ID)
+		next, err := h.nextSeqOf(context.Background(), actor.ID)
 		if err != nil {
 			return nil, err
 		}
 		state.ReasoningFrom = max(state.ReasoningFrom, next)
 	}
-	if err := h.store.PutActorReasoning(ctx, state); err != nil {
+	if err := h.store.PutActorReasoning(context.Background(), state); err != nil {
 		return nil, err
 	}
+	st.reasoning = state
 	return &rec, nil
 }

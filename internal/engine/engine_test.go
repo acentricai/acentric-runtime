@@ -100,6 +100,7 @@ type memEngineStore struct {
 	agentSecrets map[string]map[string]kit.SealedSecretRecord
 	accounts     map[string]providers.AccountRecord
 	actors       map[string]ActorRecord
+	actorBlobs   map[string]map[string]string
 	actorSecrets map[string]map[string]kit.SealedSecretRecord
 	actorMCPs    map[string]map[string]ActorMCPRecord
 	actorEnv     map[string]map[string]kit.SealedSecretRecord
@@ -122,6 +123,7 @@ func newMemEngineStore() *memEngineStore {
 		agentSecrets: make(map[string]map[string]kit.SealedSecretRecord),
 		accounts:     make(map[string]providers.AccountRecord),
 		actors:       make(map[string]ActorRecord),
+		actorBlobs:   make(map[string]map[string]string),
 		actorSecrets: make(map[string]map[string]kit.SealedSecretRecord),
 		actorMCPs:    make(map[string]map[string]ActorMCPRecord),
 		actorEnv:     make(map[string]map[string]kit.SealedSecretRecord),
@@ -221,9 +223,51 @@ func (s *memEngineStore) ListAccounts(_ context.Context, providerFilter string, 
 	return out, nil, nil
 }
 
+func (s *memEngineStore) UpdateAccount(_ context.Context, acc providers.AccountRecord) (providers.AccountRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.accounts[acc.ID]; !ok {
+		return providers.AccountRecord{}, kit.ErrNotFound
+	}
+	s.accounts[acc.ID] = acc
+	return acc, nil
+}
+
+func (s *memEngineStore) LinkActorBlob(_ context.Context, actorID, digest, mediaType string, _ int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.actorBlobs[actorID] == nil {
+		s.actorBlobs[actorID] = make(map[string]string)
+	}
+	s.actorBlobs[actorID][digest] = mediaType
+	return nil
+}
+
+func (s *memEngineStore) HasActorBlob(_ context.Context, actorID, digest string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mt, ok := s.actorBlobs[actorID][digest]
+	return mt, ok, nil
+}
+
+func (s *memEngineStore) CreateCompaction(_ context.Context, comp CompactionRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Store newest-first to match sqlstore.ListCompactions ordering.
+	s.compactions[comp.ActorID] = append([]CompactionRecord{comp}, s.compactions[comp.ActorID]...)
+	return nil
+}
+
 func (s *memEngineStore) CreateActor(_ context.Context, actor ActorRecord, secrets []kit.SealedSecretRecord, mcps []ActorMCPRecord, env []kit.SealedSecretRecord) (ActorRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if actor.ExternalID != nil {
+		for _, prev := range s.actors {
+			if prev.AgentID == actor.AgentID && prev.ExternalID != nil && *prev.ExternalID == *actor.ExternalID {
+				return ActorRecord{}, kit.ErrConflict
+			}
+		}
+	}
 	s.actors[actor.ID] = actor
 	if len(secrets) > 0 {
 		s.actorSecrets[actor.ID] = make(map[string]kit.SealedSecretRecord, len(secrets))
@@ -235,13 +279,6 @@ func (s *memEngineStore) CreateActor(_ context.Context, actor ActorRecord, secre
 		s.actorMCPs[actor.ID] = make(map[string]ActorMCPRecord, len(mcps))
 		for _, m := range mcps {
 			s.actorMCPs[actor.ID][m.Name] = m
-		}
-	}
-	if actor.ExternalID != nil {
-		for _, prev := range s.actors {
-			if prev.AgentID == actor.AgentID && prev.ExternalID != nil && *prev.ExternalID == *actor.ExternalID {
-				return ActorRecord{}, kit.ErrConflict
-			}
 		}
 	}
 	if len(env) > 0 {

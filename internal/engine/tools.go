@@ -229,6 +229,7 @@ func (h *Harness) buildSystemPrompt(actor *ActorRecord, dep *agents.DeploymentRe
 		HasCode:        hasCodeMode(dep.Definition),
 		HasBash:        dep.Definition.Machine,
 		HasMCP:         dep.Definition.MCP,
+		HasToolsCLI:    hasProgrammaticTools(dep.Definition),
 		HasSubagents:   len(dep.Definition.Subagents) > 0,
 		IsSpawnedChild: actor.ParentID != nil,
 		HasImages:      modelTakes(prov, actor.Model.ID, protocol.InputImage),

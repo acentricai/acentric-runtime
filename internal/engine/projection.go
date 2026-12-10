@@ -32,9 +32,10 @@ type historyView struct {
 	// not send, so its size is estimated rather than taken from a provider's count.
 	mixed bool
 	// latestAtSeq is where the newest compaction was made, whether the view uses it or not.
-	latestAtSeq int64
-	hasLatest   bool
-	nextSeq     int64
+	latestAtSeq       int64
+	hasLatest         bool
+	hasNewSinceLatest bool
+	nextSeq           int64
 }
 
 // size is how large the conversation is, in tokens: what the provider counted for its newest
@@ -156,6 +157,15 @@ func selectCompaction(comps []CompactionRecord, provider, account string, summar
 			kind = protocol.CompactionSummary
 		}
 		if kind == protocol.CompactionSummary {
+			// If a summary compaction carries an opaque provider-native compaction item in its
+			// lead (from an earlier CompactionAll), bind it to the originating provider/account.
+			if hasOpaqueAssistant(items, summaryFn) {
+				origin := compactionOrigin(c, items)
+				if !((origin == "" || origin == provider) && (c.Account == "" || c.Account == account)) {
+					skipped = true
+					continue
+				}
+			}
 			return items, c.KeepFromSeq, skipped
 		}
 		origin := compactionOrigin(c, items)
@@ -203,7 +213,23 @@ func (h *Harness) projectHistory(ctx context.Context, actorID string, target pro
 		return view, err
 	}
 
-	p := projector{h: h, ctx: ctx, target: target, model: model, reasoningFrom: reasoningFrom,
+	if !view.hasLatest {
+		view.hasNewSinceLatest = len(stored) > 0
+	} else {
+		for _, e := range stored {
+			if e.LeftOut || e.Seq <= view.latestAtSeq {
+				continue
+			}
+			// Ignore the single post-compaction <notice> appended immediately at latestAtSeq+1.
+			if e.Seq == view.latestAtSeq+1 && e.Role == itemNotice {
+				continue
+			}
+			view.hasNewSinceLatest = true
+			break
+		}
+	}
+
+	p := projector{h: h, ctx: ctx, actorID: actorID, target: target, model: model, reasoningFrom: reasoningFrom,
 		idMap: map[string]string{}, foreignCalls: map[string]bool{}, keptCalls: map[string]bool{}}
 	for _, item := range replacement {
 		p.add(0, item)
@@ -220,9 +246,26 @@ func (h *Harness) projectHistory(ctx context.Context, actorID string, target pro
 	return view, nil
 }
 
+func hasOpaqueAssistant(items []storedItem, summaryFn func(protocol.AssistantMessage) (string, bool)) bool {
+	for _, item := range items {
+		if item.Role != itemAssistant {
+			continue
+		}
+		var am protocol.AssistantMessage
+		if json.Unmarshal(item.Data, &am) != nil {
+			continue
+		}
+		if _, ok := summaryFn(am); !ok {
+			return true
+		}
+	}
+	return false
+}
+
 type projector struct {
 	h             *Harness
 	ctx           context.Context
+	actorID       string
 	target        providers.ModelProvider
 	model         string
 	reasoningFrom int64
@@ -230,6 +273,7 @@ type projector struct {
 	entries      []sentEntry
 	foreign      bool
 	idMap        map[string]string
+	nextMappedID int
 	foreignCalls map[string]bool
 	keptCalls    map[string]bool
 }
@@ -248,9 +292,14 @@ func (p *projector) mapCallID(id string) string {
 	if mapped, ok := p.idMap[id]; ok {
 		return mapped
 	}
-	mapped := fmt.Sprintf("tc_%d", len(p.idMap)+1)
-	p.idMap[id] = mapped
-	return mapped
+	for {
+		p.nextMappedID++
+		mapped := fmt.Sprintf("tc_%d", p.nextMappedID)
+		if !p.keptCalls[mapped] {
+			p.idMap[id] = mapped
+			return mapped
+		}
+	}
 }
 
 func (p *projector) add(seq int64, item storedItem) {
@@ -261,7 +310,7 @@ func (p *projector) add(seq int64, item storedItem) {
 			Parts []protocol.ContentPart `json:"parts,omitempty"`
 		}
 		_ = json.Unmarshal(item.Data, &m)
-		p.push(seq, item, providers.ConversationMessage{Role: "user", Text: m.Text, Parts: p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target, p.model)})
+		p.push(seq, item, providers.ConversationMessage{Role: "user", Text: m.Text, Parts: p.h.hydratePartsForProvider(p.ctx, p.actorID, m.Parts, p.target, p.model)})
 	case itemSummary:
 		var m struct {
 			Text string `json:"text"`
@@ -289,21 +338,20 @@ func (p *projector) add(seq int64, item storedItem) {
 		_ = json.Unmarshal(item.Data, &m)
 		id := m.ToolCallID
 		if p.foreignCalls[id] {
-			id = p.idMap[id]
-			if id == "" {
-				id = m.ToolCallID
+			if mapped := p.idMap[id]; mapped != "" {
+				id = mapped
 			}
-			// A call that could not be sent is not, and so neither is its result.
-			if !p.keptCalls[id] {
-				return
-			}
+		}
+		// Never emit an orphaned tool_result whose assistant tool_use was dropped or not kept.
+		if id != "" && !p.keptCalls[id] {
+			return
 		}
 		p.push(seq, item, providers.ConversationMessage{
 			Role:       "tool",
 			ToolCallID: id,
 			ToolName:   m.ToolName,
 			Text:       m.Text,
-			Parts:      p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target, p.model),
+			Parts:      p.h.hydratePartsForProvider(p.ctx, p.actorID, m.Parts, p.target, p.model),
 			IsError:    m.IsError,
 		})
 	case itemAssistant:

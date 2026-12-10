@@ -29,6 +29,7 @@ const (
 
 type bgTaskHandle struct {
 	cancel    context.CancelFunc
+	done      chan struct{}
 	stopped   atomic.Bool
 	delivered atomic.Bool
 }
@@ -75,6 +76,9 @@ func (h *Harness) RecoverAll(ctx context.Context) (int, error) {
 	}
 	nowMs := h.now().UnixMilli()
 	for _, t := range runningTasks {
+		if actor, gErr := h.store.GetActor(ctx, t.ActorID); gErr != nil || actor.Status == protocol.ActorArchived {
+			continue
+		}
 		h.bgMu.Lock()
 		_, live := h.bgTasks[bgTaskKey(t.ActorID, t.ID)]
 		h.bgMu.Unlock()
@@ -163,12 +167,33 @@ func (h *Harness) Close(ctx context.Context) error {
 		<-allDone
 	}
 
-	// Cancel any detached background task goroutines cleanly (their DB rows stay running for next boot).
+	// Cancel any detached background task goroutines cleanly (their DB rows stay running for next boot)
+	// and wait briefly for them to unwind so they don't touch closed stores.
 	h.bgMu.Lock()
+	bgs := make([]*bgTaskHandle, 0, len(h.bgTasks))
 	for _, bg := range h.bgTasks {
+		bgs = append(bgs, bg)
 		bg.cancel()
 	}
 	h.bgMu.Unlock()
+
+	if len(bgs) > 0 {
+		bgDone := make(chan struct{})
+		go func() {
+			for _, bg := range bgs {
+				if bg.done != nil {
+					<-bg.done
+				}
+			}
+			close(bgDone)
+		}()
+		drainTimer := time.NewTimer(2 * time.Second)
+		select {
+		case <-bgDone:
+		case <-drainTimer.C:
+		}
+		drainTimer.Stop()
+	}
 
 	return waitErr
 }
@@ -198,7 +223,12 @@ func (h *Harness) wakeInternal(actorID string, forceStart bool) {
 		h.mu.Unlock()
 		return
 	}
-	if _, active := h.running[actorID]; active {
+	if at, active := h.running[actorID]; active {
+		// Record rewake so driveTurnRunner loops if the active runner is about to exit.
+		at.rewake = true
+		if forceStart {
+			at.forceRewake = true
+		}
 		h.mu.Unlock()
 		return
 	}
@@ -207,16 +237,7 @@ func (h *Harness) wakeInternal(actorID string, forceStart bool) {
 	h.running[actorID] = at
 	h.mu.Unlock()
 
-	go func() {
-		defer func() {
-			cancel()
-			h.mu.Lock()
-			delete(h.running, actorID)
-			close(at.done)
-			h.mu.Unlock()
-		}()
-		h.runLoop(ctx, actorID, at, forceStart)
-	}()
+	go h.driveTurnRunner(ctx, cancel, actorID, at, forceStart)
 }
 
 // --- Detached Async Task Execution ([HAR-020]) ---
@@ -243,7 +264,7 @@ func (h *Harness) runWaitableTask(
 	work func(bgCtx context.Context) bgTaskOutcome,
 ) toolExecResult {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	handle := &bgTaskHandle{cancel: bgCancel}
+	handle := &bgTaskHandle{cancel: bgCancel, done: make(chan struct{})}
 	key := bgTaskKey(actorID, taskRec.ID)
 
 	h.bgMu.Lock()
@@ -264,6 +285,7 @@ func (h *Harness) runWaitableTask(
 				delete(h.bgTasks, key)
 			}
 			h.bgMu.Unlock()
+			close(handle.done)
 		}()
 
 		outcome := work(bgCtx)
@@ -289,13 +311,15 @@ func (h *Harness) runWaitableTask(
 			return
 		}
 
-		// Persist final task record.
-		taskRec.Status = outcome.status
-		taskRec.ResultJSON = outcome.resultJSON
-		taskRec.Logs = outcome.logs
-		taskRec.Error = outcome.errText
-		taskRec.UpdatedAt = h.now().UnixMilli()
-		_ = h.store.UpdateTask(context.Background(), taskRec)
+		// Persist final task record (re-checking stopped right before writing to avoid overwriting TaskStopped).
+		if !handle.stopped.Load() {
+			taskRec.Status = outcome.status
+			taskRec.ResultJSON = outcome.resultJSON
+			taskRec.Logs = outcome.logs
+			taskRec.Error = outcome.errText
+			taskRec.UpdatedAt = h.now().UnixMilli()
+			_ = h.store.UpdateTask(context.Background(), taskRec)
+		}
 		if outcome.onPersisted != nil {
 			outcome.onPersisted()
 		}
@@ -308,7 +332,7 @@ func (h *Harness) runWaitableTask(
 		close(doneCh)
 
 		// Only if caller already detached (or wait == 0), deliver exactly ONE <notice> and wake actor.
-		if wasDetached && !handle.stopped.Load() && handle.delivered.CompareAndSwap(false, true) {
+		if wasDetached && !h.isClosing() && !handle.stopped.Load() && handle.delivered.CompareAndSwap(false, true) {
 			noticeText := fmt.Sprintf("Background task %s (%s) finished (%s):\n%s", taskRec.ID, taskRec.Kind, taskRec.Status, outcome.text)
 			_ = h.enqueueNotice(context.Background(), actorID, "", noticeText)
 			h.Wake(actorID)
@@ -333,13 +357,19 @@ func (h *Harness) runWaitableTask(
 	if taskRec.CreatedAt == 0 {
 		startedAt = h.now()
 	}
+	var floorTimer *time.Timer
+	defer func() {
+		if floorTimer != nil {
+			floorTimer.Stop()
+		}
+	}()
 	var floor <-chan time.Time
 	steer := func() {
 		if floor != nil || !h.hasUserMail(actorID) {
 			return
 		}
-		ft := time.NewTimer(max(0, h.opts.TaskFloor-h.now().Sub(startedAt)))
-		floor = ft.C
+		floorTimer = time.NewTimer(max(0, h.opts.TaskFloor-h.now().Sub(startedAt)))
+		floor = floorTimer.C
 	}
 	steer()
 
@@ -369,6 +399,10 @@ func (h *Harness) runWaitableTask(
 		case <-timer.C:
 			return detach(fmt.Sprintf("[%s] Still running in background after %s (still active; call stop({ id: %q }) to cancel).", taskRec.ID, waitDur.Round(time.Millisecond), taskRec.ID))
 		case <-turnCtx.Done():
+			if h.isClosing() {
+				// During graceful shutdown, keep pending tool call owed for recovery rather than detaching a notice.
+				return toolExecResult{text: fmt.Sprintf("[%s] Engine shutting down.", taskRec.ID), isError: true}
+			}
 			return detach(fmt.Sprintf("[%s] Turn interrupted while task continues in background.", taskRec.ID))
 		}
 	}
@@ -443,7 +477,7 @@ func compactAtFor(prov providers.ModelProvider, threshold int) int {
 
 func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw json.RawMessage) (string, []protocol.ContentPart) {
 	var parts []protocol.ContentPart
-	if err := json.Unmarshal(raw, &parts); err == nil && len(parts) > 0 && parts[0].Type != "" {
+	if err := json.Unmarshal(raw, &parts); err == nil && len(parts) > 0 && isValidContentPartArray(parts) {
 		var textLines []string
 		stored := make([]protocol.ContentPart, 0, len(parts))
 		for _, p := range parts {
@@ -452,9 +486,16 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 				textLines = append(textLines, p.Text)
 				stored = append(stored, protocol.ContentPart{Type: "text", Text: p.Text})
 			case "image", "file":
+				blobDigest := ""
+				if p.Blob != "" && h.store != nil {
+					// Only permit digests explicitly linked to this actor (prevents cross-actor/bundle exfiltration).
+					if _, linked, err := h.store.HasActorBlob(ctx, actorID, p.Blob); err == nil && linked {
+						blobDigest = p.Blob
+					}
+				}
 				cp := protocol.ContentPart{
 					Type:      p.Type,
-					Blob:      p.Blob,
+					Blob:      blobDigest,
 					MediaType: p.MediaType,
 					Filename:  p.Filename,
 					URL:       p.URL,
@@ -479,7 +520,18 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 	return formatContentJSON(raw), nil
 }
 
-func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.ContentPart, target providers.ModelProvider, model string) []protocol.ContentPart {
+func isValidContentPartArray(parts []protocol.ContentPart) bool {
+	for _, p := range parts {
+		switch p.Type {
+		case "text", "image", "file":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Harness) hydratePartsForProvider(ctx context.Context, actorID string, parts []protocol.ContentPart, target providers.ModelProvider, model string) []protocol.ContentPart {
 	if len(parts) == 0 {
 		return nil
 	}
@@ -497,7 +549,7 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 				continue
 			}
 			hydrated := p
-			if hydrated.Data == "" && hydrated.Blob != "" && h.blobs != nil {
+			if hydrated.Data == "" && hydrated.Blob != "" && h.blobs != nil && h.actorOwnsBlob(ctx, actorID, hydrated.Blob) {
 				if raw, err := h.blobs.Get(ctx, hydrated.Blob); err == nil {
 					hydrated.Data = base64.StdEncoding.EncodeToString(raw)
 				}
@@ -512,7 +564,7 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 				continue
 			}
 			hydrated := p
-			if hydrated.Data == "" && hydrated.Blob != "" && h.blobs != nil {
+			if hydrated.Data == "" && hydrated.Blob != "" && h.blobs != nil && h.actorOwnsBlob(ctx, actorID, hydrated.Blob) {
 				if raw, err := h.blobs.Get(ctx, hydrated.Blob); err == nil {
 					hydrated.Data = base64.StdEncoding.EncodeToString(raw)
 				}
@@ -521,6 +573,14 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 		}
 	}
 	return out
+}
+
+func (h *Harness) actorOwnsBlob(ctx context.Context, actorID, digest string) bool {
+	if h.store == nil || actorID == "" {
+		return false
+	}
+	_, linked, err := h.store.HasActorBlob(ctx, actorID, digest)
+	return err == nil && linked
 }
 
 // --- Reasoning-Binding Prompt Fingerprint ([HAR-023]) ---
