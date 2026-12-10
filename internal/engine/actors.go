@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/agents"
@@ -35,6 +36,9 @@ type ActorService struct {
 	handleInput func(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)
 	settings    SearchSettings
 	observing   kit.Observing
+
+	bundleMu    sync.RWMutex
+	bundleCache map[string]string
 }
 
 // SetSettings attaches the server settings actors are checked against: the fallback search.
@@ -1041,12 +1045,33 @@ func (s *ActorService) loadActorAndAgent(ctx context.Context, actorID string) (*
 	return actor, agent, nil
 }
 
+const maxCachedBundles = 64
+
 func (s *ActorService) loadDeploymentCode(ctx context.Context, dep *agents.DeploymentRecord) (string, error) {
+	if dep.BlobDigest != "" {
+		s.bundleMu.RLock()
+		cached, ok := s.bundleCache[dep.BlobDigest]
+		s.bundleMu.RUnlock()
+		if ok {
+			return cached, nil
+		}
+	}
 	raw, err := s.blobs.Get(ctx, dep.BlobDigest)
 	if err != nil {
 		return "", err
 	}
-	return string(raw), nil
+	code := string(raw)
+	if dep.BlobDigest != "" {
+		s.bundleMu.Lock()
+		if s.bundleCache == nil {
+			s.bundleCache = make(map[string]string, 8)
+		} else if len(s.bundleCache) >= maxCachedBundles {
+			clear(s.bundleCache)
+		}
+		s.bundleCache[dep.BlobDigest] = code
+		s.bundleMu.Unlock()
+	}
+	return code, nil
 }
 
 func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protocol.ActorModel) error {

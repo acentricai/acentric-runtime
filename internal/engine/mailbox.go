@@ -142,8 +142,13 @@ func (s *ActorService) AppendMessage(ctx context.Context, actorID, role string, 
 	if err != nil {
 		return protocol.ConversationEntry{}, err
 	}
-	s.publishEvent(ctx, actorID, protocol.ActorEvent{Type: "message", Entry: &entry})
+	s.publishMessageEvent(ctx, actorID, entry)
 	return entry, nil
+}
+
+func (s *ActorService) publishMessageEvent(ctx context.Context, actorID string, entry protocol.ConversationEntry) {
+	e := entry
+	s.publishEvent(ctx, actorID, protocol.ActorEvent{Type: "message", Entry: &e})
 }
 
 // TransitionStatus atomically updates an actor's status using optimistic epoch checking and publishes `status`.

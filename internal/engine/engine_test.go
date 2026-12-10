@@ -568,6 +568,42 @@ func (s *memEngineStore) ClearPendingToolCalls(_ context.Context, actorID string
 	return nil
 }
 
+func (s *memEngineStore) CommitAssistantStep(ctx context.Context, actorID string, msgData []byte, createdAt int64, reasoning *ReasoningRecord, owed []PendingToolCallRecord, resetTurn *ActorTurnRecord) (protocol.ConversationEntry, error) {
+	entry, err := s.AppendMessage(ctx, actorID, "assistant", msgData, createdAt)
+	if err != nil {
+		return protocol.ConversationEntry{}, err
+	}
+	if reasoning != nil {
+		if err := s.PutActorReasoning(ctx, *reasoning); err != nil {
+			return protocol.ConversationEntry{}, err
+		}
+	}
+	if len(owed) > 0 {
+		if err := s.SavePendingToolCalls(ctx, actorID, owed); err != nil {
+			return protocol.ConversationEntry{}, err
+		}
+	}
+	if resetTurn != nil {
+		if err := s.PutActorTurn(ctx, *resetTurn); err != nil {
+			return protocol.ConversationEntry{}, err
+		}
+	}
+	return entry, nil
+}
+
+func (s *memEngineStore) CommitToolResults(ctx context.Context, actorID string, payloads [][]byte, createdAt int64) ([]protocol.ConversationEntry, error) {
+	entries := make([]protocol.ConversationEntry, 0, len(payloads))
+	for _, p := range payloads {
+		e, err := s.AppendMessage(ctx, actorID, "tool", p, createdAt)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	_ = s.ClearPendingToolCalls(ctx, actorID)
+	return entries, nil
+}
+
 func (s *memEngineStore) SetPendingToolCallResult(_ context.Context, actorID, callID string, result []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

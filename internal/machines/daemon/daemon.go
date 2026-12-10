@@ -276,6 +276,7 @@ func (d *Daemon) watchCommands(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-d.commands.notify:
 		}
 		d.announceMu.Lock()
 		ended := d.commands.tick()

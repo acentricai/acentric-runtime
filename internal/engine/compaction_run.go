@@ -29,8 +29,13 @@ type stepContext struct {
 	model protocol.ProviderModel
 	// reasoning is what is stored once the call is answered: the provider, account and prompt
 	// fingerprint it was made with, and the watermark it sent reasoning from.
-	reasoning ReasoningRecord
-	view      historyView
+	reasoning       ReasoningRecord
+	storedReasoning *ReasoningRecord
+	view            historyView
+}
+
+func (st *stepContext) reasoningChanged() bool {
+	return st.storedReasoning == nil || *st.storedReasoning != st.reasoning
 }
 
 // prepareStep resolves what the actor's next call is sent: its instructions and tools, and its
@@ -56,9 +61,13 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *agen
 		webSearch:    dep.Definition.WebSearch && desc.WebSearch,
 		model:        model,
 	}
-	state, err := h.loadReasoning(ctx, actor.ID)
+	state, persisted, err := h.loadReasoning(ctx, actor.ID)
 	if err != nil {
 		return nil, err
+	}
+	if persisted {
+		saved := state
+		st.storedReasoning = &saved
 	}
 	// Where the model takes a change of tools in its conversation, its calls go on being sent
 	// with the tools they were sent with, as long as nothing else they are bound to changed.
@@ -201,20 +210,20 @@ func (h *Harness) changeToolsInPlace(ctx context.Context, actor *ActorRecord, pr
 
 // loadReasoning is the actor's stored reasoning record. An actor from before the record was
 // kept takes the provider and fingerprint of its newest answer.
-func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningRecord, error) {
+func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningRecord, bool, error) {
 	rec, err := h.store.GetActorReasoning(ctx, actorID)
 	if err == nil {
-		return *rec, nil
+		return *rec, true, nil
 	}
 	if !errors.Is(err, kit.ErrNotFound) {
-		return ReasoningRecord{}, err
+		return ReasoningRecord{}, false, err
 	}
 	state := ReasoningRecord{ActorID: actorID}
 	var before int64
 	for {
 		page, next, err := h.store.ListMessages(ctx, actorID, 0, before, false, 200)
 		if err != nil {
-			return ReasoningRecord{}, err
+			return ReasoningRecord{}, false, err
 		}
 		for _, e := range page {
 			if e.Role != itemAssistant {
@@ -223,11 +232,11 @@ func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningR
 			var am protocol.AssistantMessage
 			if json.Unmarshal(e.Data, &am) == nil {
 				state.Provider, state.Fingerprint = am.Provider, am.PromptFingerprint
-				return state, nil
+				return state, false, nil
 			}
 		}
 		if next == nil || len(page) == 0 {
-			return state, nil
+			return state, false, nil
 		}
 		before = page[len(page)-1].Seq
 	}

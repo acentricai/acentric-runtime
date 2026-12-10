@@ -866,20 +866,40 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			genRes.Message.Tokens = genRes.Usage.Input + genRes.Usage.Output
 		}
 		msgBytes, _ := json.Marshal(genRes.Message)
-		if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "assistant", msgBytes); err != nil {
-			endTurn("failed", err.Error())
-			return
-		}
-		if err := h.store.PutActorReasoning(context.Background(), st.reasoning); err != nil {
-			endTurn("failed", err.Error())
-			return
-		}
 
-		// The call was answered: what cut it off before no longer counts.
+		view := prov.Read(genRes.Message)
+		var owed []PendingToolCallRecord
+		if genRes.StopReason != providers.StopRefusal && len(view.ToolCalls) > 0 {
+			owed = make([]PendingToolCallRecord, len(view.ToolCalls))
+			for i, tc := range view.ToolCalls {
+				owed[i] = PendingToolCallRecord{
+					ActorID:   actor.ID,
+					CallID:    tc.ID,
+					ToolName:  tc.Name,
+					ArgsJSON:  tc.Arguments,
+					RetrySafe: isToolRetrySafe(dep.Definition, tc.Name),
+					Ordinal:   i,
+				}
+			}
+		}
+		var reasoningToSave *ReasoningRecord
+		if st.reasoningChanged() {
+			r := st.reasoning
+			reasoningToSave = &r
+		}
+		var resetTurn *ActorTurnRecord
 		if turn.CutOffs != 0 {
 			turn.CutOffs = 0
-			_ = h.store.PutActorTurn(context.Background(), turn)
+			t := turn
+			resetTurn = &t
 		}
+		// Atomically persist assistant message + reasoning (if changed) + owed tool calls + cutOff reset in 1 tx.
+		entry, err := h.store.CommitAssistantStep(context.Background(), actor.ID, msgBytes, h.now().UnixMilli(), reasoningToSave, owed, resetTurn)
+		if err != nil {
+			endTurn("failed", err.Error())
+			return
+		}
+		h.actors.publishMessageEvent(context.Background(), actor.ID, entry)
 
 		// The model declined: its answer is kept, and the turn, from the mail it began with, is
 		// left out of what the model is sent from now on ([HAR-029]).
@@ -892,7 +912,6 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
-		view := prov.Read(genRes.Message)
 		if len(view.ToolCalls) == 0 {
 			// The provider paused in the middle of its own work (a search it runs itself):
 			// sent its answer back, it goes on.
@@ -904,42 +923,35 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
-		// Persist ALL owed tool calls BEFORE executing any of them (crash-recovery invariant [HAR-004]).
-		owed := make([]PendingToolCallRecord, len(view.ToolCalls))
-		for i, tc := range view.ToolCalls {
-			owed[i] = PendingToolCallRecord{
-				ActorID:   actor.ID,
-				CallID:    tc.ID,
-				ToolName:  tc.Name,
-				ArgsJSON:  tc.Arguments,
-				RetrySafe: isToolRetrySafe(dep.Definition, tc.Name),
-				Ordinal:   i,
+		// When a step has multiple tool calls, persist each result as it finishes so a restart
+		// before slower siblings finish never re-runs completed calls ([HAR-004]). For a single
+		// tool call, CommitToolResults commits the result and clears pending calls immediately.
+		var onToolDone func(int, toolExecResult)
+		if len(view.ToolCalls) > 1 {
+			onToolDone = func(i int, res toolExecResult) {
+				if ctx.Err() != nil && h.isClosing() && !at.interrupted.Load() {
+					return
+				}
+				tc := view.ToolCalls[i]
+				_ = h.store.SetPendingToolCallResult(context.Background(), actor.ID, tc.ID, toolResultPayload(tc.ID, tc.Name, res))
 			}
 		}
-		if err := h.store.SavePendingToolCalls(context.Background(), actor.ID, owed); err != nil {
-			endTurn("failed", err.Error())
-			return
-		}
-
-		// Each result is kept as its call finishes, so that a restart before the others finish
-		// does not run it again, or lose it ([HAR-004]).
-		results := h.executeToolCalls(ctx, actor, agent, dep, code, view.ToolCalls, func(i int, res toolExecResult) {
-			if ctx.Err() != nil && h.isClosing() && !at.interrupted.Load() {
-				return
-			}
-			tc := view.ToolCalls[i]
-			_ = h.store.SetPendingToolCallResult(context.Background(), actor.ID, tc.ID, toolResultPayload(tc.ID, tc.Name, res))
-		})
+		results := h.executeToolCalls(ctx, actor, agent, dep, code, view.ToolCalls, onToolDone)
 		if h.isClosing() && !at.interrupted.Load() && ctx.Err() != nil {
 			// Shutdown timed out while tools were executing: leave owed calls in SQLite for RecoverAll.
 			return
 		}
+		payloads := make([][]byte, len(view.ToolCalls))
 		for i, tc := range view.ToolCalls {
-			if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "tool", toolResultPayload(tc.ID, tc.Name, results[i])); err != nil {
-				endTurn("failed", err.Error())
-				return
-			}
-			_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, tc.ID)
+			payloads[i] = toolResultPayload(tc.ID, tc.Name, results[i])
+		}
+		entries, err := h.store.CommitToolResults(context.Background(), actor.ID, payloads, h.now().UnixMilli())
+		if err != nil {
+			endTurn("failed", err.Error())
+			return
+		}
+		for _, te := range entries {
+			h.actors.publishMessageEvent(context.Background(), actor.ID, te)
 		}
 
 		if ctx.Err() != nil || at.interrupted.Load() {

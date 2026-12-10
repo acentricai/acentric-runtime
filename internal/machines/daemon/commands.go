@@ -171,6 +171,8 @@ type commands struct {
 	// unacked are the endings the engine has not acknowledged.
 	unacked map[string]ending
 	swept   time.Time
+	// notify wakes watchCommands immediately when a spawned command process exits.
+	notify chan struct{}
 }
 
 func keyOf(actor, task string) string { return actor + "/" + task }
@@ -198,7 +200,12 @@ func openCommands(opts commandsOptions) (*commands, error) {
 	if err := os.MkdirAll(opts.dir, 0o700); err != nil {
 		return nil, err
 	}
-	c := &commands{opts: opts, running: map[string]*runningCommand{}, unacked: map[string]ending{}}
+	c := &commands{
+		opts:    opts,
+		running: map[string]*runningCommand{},
+		unacked: map[string]ending{},
+		notify:  make(chan struct{}, 1),
+	}
 	c.scan()
 	return c, nil
 }
@@ -327,8 +334,14 @@ func (c *commands) run(f protocol.DaemonFrame) (string, error) {
 	// The shell writes this too, for a daemon that ends between the start and this line. Each
 	// writes a file of its own and moves it into place, so that it is whole when read.
 	_ = writeWhole(filepath.Join(dir, "pid"), []byte(strconv.Itoa(pid)+"\n"))
-	// Waited for only to take leave of it once it ends: how it ended is in its folder.
-	go func() { _ = cmd.Wait() }()
+	// Waited for to reap the shell and wake watchCommands immediately once `status` is written.
+	go func() {
+		_ = cmd.Wait()
+		select {
+		case c.notify <- struct{}{}:
+		default:
+		}
+	}()
 	c.running[key] = &runningCommand{meta: meta, dir: dir, pid: pid, sizedAt: time.Now()}
 	return logPath, nil
 }

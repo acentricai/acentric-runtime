@@ -32,7 +32,9 @@ func (h *Harness) executeToolCalls(ctx context.Context, actor *ActorRecord, agen
 	for i, tc := range calls {
 		if tc.Name == "spawn_agent" {
 			results[i] = h.executeSingleTool(ctx, actor, agent, dep, code, tc)
-			done(i, results[i])
+			if done != nil {
+				done(i, results[i])
+			}
 		}
 	}
 
@@ -46,7 +48,9 @@ func (h *Harness) executeToolCalls(ctx context.Context, actor *ActorRecord, agen
 		go func(idx int, call protocol.ToolCall) {
 			defer wg.Done()
 			results[idx] = h.executeSingleTool(ctx, actor, agent, dep, code, call)
-			done(idx, results[idx])
+			if done != nil {
+				done(idx, results[idx])
+			}
 		}(i, tc)
 	}
 	wg.Wait()

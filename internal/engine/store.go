@@ -281,4 +281,9 @@ type Store interface {
 	// has none yet.
 	GetActorReasoning(ctx context.Context, actorID string) (*ReasoningRecord, error)
 	PutActorReasoning(ctx context.Context, rec ReasoningRecord) error
+
+	// Atomic turn-step persistence batches (reduces per-turn DB write transactions while
+	// strengthening crash atomicity across assistant message, reasoning, and pending calls).
+	CommitAssistantStep(ctx context.Context, actorID string, msgData []byte, createdAt int64, reasoning *ReasoningRecord, owed []PendingToolCallRecord, resetTurn *ActorTurnRecord) (protocol.ConversationEntry, error)
+	CommitToolResults(ctx context.Context, actorID string, payloads [][]byte, createdAt int64) ([]protocol.ConversationEntry, error)
 }
