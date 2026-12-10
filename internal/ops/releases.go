@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -13,6 +14,10 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
+
+const maxReleaseFeedBytes = 8 << 20
+
+var defaultReleaseHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // HTTPReleaseFeed fetches available releases from a JSON release feed endpoint.
 type HTTPReleaseFeed struct {
@@ -28,9 +33,16 @@ func (f *HTTPReleaseFeed) Fetch(ctx context.Context, channel string) ([]protocol
 	}
 	client := f.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = defaultReleaseHTTPClient
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL+"?channel="+channel, nil)
+	parsed, err := url.Parse(f.URL)
+	if err != nil {
+		return nil, err
+	}
+	q := parsed.Query()
+	q.Set("channel", channel)
+	parsed.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +57,7 @@ func (f *HTTPReleaseFeed) Fetch(ctx context.Context, channel string) ([]protocol
 	var payload struct {
 		Releases []protocol.ReleaseInfo `json:"releases"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleaseFeedBytes)).Decode(&payload); err != nil {
 		return nil, err
 	}
 	return payload.Releases, nil
@@ -109,7 +121,7 @@ func (f *GitHubReleaseFeed) Fetch(ctx context.Context, channel string) ([]protoc
 	}
 	client := f.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = defaultReleaseHTTPClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -133,7 +145,7 @@ func (f *GitHubReleaseFeed) Fetch(ctx context.Context, channel string) ([]protoc
 		PublishedAt string `json:"published_at"`
 		Body        string `json:"body"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&listed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleaseFeedBytes)).Decode(&listed); err != nil {
 		return nil, fmt.Errorf("GitHub did not answer with a list of releases: %w", err)
 	}
 	out := []protocol.ReleaseInfo{}

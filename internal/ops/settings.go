@@ -69,12 +69,13 @@ func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.P
 	if !isValidSearchProvider(prov) {
 		return protocol.SearchSettings{}, fmt.Errorf("%w: search provider must be exa, tavily, or brave", kit.ErrInvalidRequest)
 	}
-	if strings.TrimSpace(req.APIKey) == "" {
+	apiKey := strings.TrimSpace(req.APIKey)
+	if apiKey == "" {
 		return protocol.SearchSettings{}, fmt.Errorf("%w: apiKey is required", kit.ErrInvalidRequest)
 	}
 	// The key is tried with a search before it is kept ([SRV-036]).
 	if s.searchValidator != nil {
-		if err := s.searchValidator(ctx, prov, req.APIKey); err != nil {
+		if err := s.searchValidator(ctx, prov, apiKey); err != nil {
 			if errors.Is(err, kit.ErrSearchKeyRejected) {
 				return protocol.SearchSettings{}, fmt.Errorf("%w: %s refused the API key", kit.ErrInvalidRequest, prov)
 			}
@@ -86,7 +87,7 @@ func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.P
 	if err != nil {
 		return protocol.SearchSettings{}, err
 	}
-	sealed, err := s.sealer.Seal([]byte(req.APIKey))
+	sealed, err := s.sealer.Seal([]byte(apiKey))
 	if err != nil {
 		return protocol.SearchSettings{}, err
 	}
@@ -152,7 +153,9 @@ func (s *SettingsService) readSearchSettings(ctx context.Context) (protocol.Sear
 	rec, err := s.store.GetServerSetting(ctx, searchSettingKey)
 	if err == nil {
 		var val searchSettingValue
-		_ = json.Unmarshal(rec.ValueJSON, &val)
+		if err := json.Unmarshal(rec.ValueJSON, &val); err != nil {
+			return protocol.SearchSettings{}, err
+		}
 		p := val.Provider
 		ts := rec.UpdatedAt
 		return protocol.SearchSettings{Provider: &p, Source: "api", UpdatedAt: &ts}, nil

@@ -1,8 +1,6 @@
 package ops
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -76,8 +75,11 @@ func (u *UpdaterFolder) Status() *protocol.UpdaterStatus {
 	}
 }
 
-// WriteRequest atomically writes `<dir>/request` via temp-file + rename so the sidecar never reads a partial file.
+// WriteRequest atomically writes `<dir>/request` via temp-file + fsync + rename so the sidecar never reads a partial file.
 func (u *UpdaterFolder) WriteRequest(req protocol.UpdateRequestRecord) error {
+	if strings.ContainsAny(req.Version, "\r\n") {
+		return fmt.Errorf("invalid update version %q", req.Version)
+	}
 	if err := os.MkdirAll(u.dir, 0o755); err != nil {
 		return err
 	}
@@ -85,15 +87,33 @@ func (u *UpdaterFolder) WriteRequest(req protocol.UpdateRequestRecord) error {
 	if req.ScheduledAt != nil && *req.ScheduledAt > 0 {
 		atSec = *req.ScheduledAt / 1000
 	}
-	idBytes := make([]byte, 8)
-	_, _ = rand.Read(idBytes)
-	tmpBytes := make([]byte, 4)
-	_, _ = rand.Read(tmpBytes)
+	idHex, err := kit.RandomHex(8)
+	if err != nil {
+		return err
+	}
+	tmpHex, err := kit.RandomHex(4)
+	if err != nil {
+		return err
+	}
 
-	content := fmt.Sprintf("id=%s\naction=install\nversion=%s\nat=%d\n",
-		hex.EncodeToString(idBytes), req.Version, atSec)
-	tmpPath := filepath.Join(u.dir, ".request-"+hex.EncodeToString(tmpBytes))
-	if err := os.WriteFile(tmpPath, []byte(content), 0o644); err != nil {
+	content := fmt.Sprintf("id=%s\naction=install\nversion=%s\nat=%d\n", idHex, req.Version, atSec)
+	tmpPath := filepath.Join(u.dir, ".request-"+tmpHex)
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := os.Rename(tmpPath, filepath.Join(u.dir, "request")); err != nil {

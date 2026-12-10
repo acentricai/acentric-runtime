@@ -23,6 +23,9 @@ type Observing struct {
 
 // NewObserving tells logger, and metrics when it is not nil.
 func NewObserving(logger *slog.Logger, metrics *Metrics) *Observing {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Observing{logger: logger, metrics: metrics}
 }
 

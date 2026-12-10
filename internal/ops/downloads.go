@@ -32,25 +32,31 @@ func (p *DirBinaryProvider) GetBinary(osName, arch string) ([]byte, string, erro
 	return data, hex.EncodeToString(sum[:]), nil
 }
 
+type memoryBinary struct {
+	data []byte
+	sha  string
+}
+
 // MemoryBinaryProvider serves in-memory binaries indexed by "<os>/<arch>" (for conformance tests).
 type MemoryBinaryProvider struct {
 	mu   sync.RWMutex
-	bins map[string][]byte
+	bins map[string]memoryBinary
 }
 
 var _ kit.MachineBinaryProvider = (*MemoryBinaryProvider)(nil)
 
 func NewMemoryBinaryProvider() *MemoryBinaryProvider {
-	return &MemoryBinaryProvider{bins: make(map[string][]byte)}
+	return &MemoryBinaryProvider{bins: make(map[string]memoryBinary)}
 }
 
 func (p *MemoryBinaryProvider) Put(osName, arch string, data []byte) string {
+	cp := append([]byte(nil), data...)
+	sum := sha256.Sum256(cp)
+	sha := hex.EncodeToString(sum[:])
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	cp := append([]byte(nil), data...)
-	p.bins[osName+"/"+arch] = cp
-	sum := sha256.Sum256(cp)
-	return hex.EncodeToString(sum[:])
+	p.bins[osName+"/"+arch] = memoryBinary{data: cp, sha: sha}
+	return sha
 }
 
 func (p *MemoryBinaryProvider) GetBinary(osName, arch string) ([]byte, string, error) {
@@ -58,13 +64,12 @@ func (p *MemoryBinaryProvider) GetBinary(osName, arch string) ([]byte, string, e
 		return nil, "", fmt.Errorf("%w: invalid platform %s/%s", kit.ErrNotFound, osName, arch)
 	}
 	p.mu.RLock()
-	data, ok := p.bins[osName+"/"+arch]
+	b, ok := p.bins[osName+"/"+arch]
 	p.mu.RUnlock()
 	if !ok {
 		return nil, "", fmt.Errorf("%w: binary for %s/%s not found", kit.ErrNotFound, osName, arch)
 	}
-	sum := sha256.Sum256(data)
-	return append([]byte(nil), data...), hex.EncodeToString(sum[:]), nil
+	return append([]byte(nil), b.data...), b.sha, nil
 }
 
 func isSafePlatformPart(s string) bool {

@@ -190,11 +190,7 @@ func (s *OpsService) QueryUsage(ctx context.Context, p protocol.Principal, filte
 		loc = loaded
 	}
 
-	calls, _, err := s.store.ListUsageCalls(ctx, scoped, 100000, "")
-	if err != nil {
-		return protocol.UsageReport{}, err
-	}
-	return aggregateUsage(calls, by, split, loc), nil
+	return s.aggregateUsageStream(ctx, scoped, by, split, loc)
 }
 
 func (s *OpsService) ListUsageCalls(ctx context.Context, p protocol.Principal, filter kit.UsageFilter, limit int, cursor string) (protocol.UsageCallListResponse, error) {
@@ -230,11 +226,7 @@ func (s *OpsService) GetActorUsage(ctx context.Context, p protocol.Principal, ac
 	if !kit.CanActorByAgent(p, protocol.PermUsageRead, agent.ID, agent.Name, actor.ID) {
 		return protocol.UsageReport{}, fmt.Errorf("%w: requires usage:read permission for this actor", kit.ErrForbidden)
 	}
-	calls, _, err := s.store.ListUsageCalls(ctx, kit.UsageFilter{Actor: actor.ID}, 100000, "")
-	if err != nil {
-		return protocol.UsageReport{}, err
-	}
-	return aggregateUsage(calls, "", "", time.UTC), nil
+	return s.aggregateUsageStream(ctx, kit.UsageFilter{Actor: actor.ID}, "", "", time.UTC)
 }
 
 func (s *OpsService) enforceUsageScope(ctx context.Context, p protocol.Principal, filter kit.UsageFilter) (kit.UsageFilter, error) {
@@ -408,19 +400,31 @@ func (s *OpsService) GetUpdates(ctx context.Context, p protocol.Principal, refre
 	stale := state.CheckedAt == nil || nowMs-*state.CheckedAt >= releasesFreshMs
 	again := refresh && (state.CheckedAt == nil || nowMs-*state.CheckedAt >= releasesAgainMs)
 	if (stale || again) && s.releases != nil {
-		rels, err := s.releases.Fetch(ctx, protocol.Channel)
+		rels, fetchErr := s.releases.Fetch(ctx, protocol.Channel)
 		s.releasesMu.Lock()
-		if err != nil {
-			s.releasesFailed = err.Error()
+		// Re-read the latest persisted state so a concurrent RequestUpdate/CancelUpdate
+		// executed while Fetch was in flight is never overwritten.
+		latest, getErr := s.store.GetUpdateState(ctx)
+		if getErr != nil && !errors.Is(getErr, kit.ErrNotFound) {
+			s.releasesMu.Unlock()
+			return protocol.UpdatesResponse{}, getErr
+		}
+		if latest == nil {
+			latest = &UpdateStateRecord{Releases: []protocol.ReleaseInfo{}}
+		}
+		if fetchErr != nil {
+			s.releasesFailed = fetchErr.Error()
 		} else {
 			s.releasesFailed = ""
-			state.Releases = rels
+			latest.Releases = rels
 		}
+		latest.CheckedAt = &nowMs
+		putErr := s.store.PutUpdateState(ctx, *latest)
 		s.releasesMu.Unlock()
-		state.CheckedAt = &nowMs
-		if err := s.store.PutUpdateState(ctx, *state); err != nil {
-			return protocol.UpdatesResponse{}, err
+		if putErr != nil {
+			return protocol.UpdatesResponse{}, putErr
 		}
+		state = latest
 	}
 	res := toUpdatesDTO(*state)
 	s.releasesMu.Lock()
@@ -466,6 +470,9 @@ func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, re
 			nowMs := s.now().UnixMilli()
 			state.CheckedAt = &nowMs
 			state.Releases = rels
+			s.releasesMu.Lock()
+			s.releasesFailed = ""
+			s.releasesMu.Unlock()
 		}
 	}
 	found := false
@@ -489,10 +496,25 @@ func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, re
 			return protocol.UpdatesResponse{}, fmt.Errorf("%w: write updater request: %v", kit.ErrUnavailable, err)
 		}
 	}
-	state.Request = &rec
-	if err := s.store.PutUpdateState(ctx, *state); err != nil {
-		return protocol.UpdatesResponse{}, err
+	s.releasesMu.Lock()
+	latest, getErr := s.store.GetUpdateState(ctx)
+	if getErr != nil && !errors.Is(getErr, kit.ErrNotFound) {
+		s.releasesMu.Unlock()
+		return protocol.UpdatesResponse{}, getErr
 	}
+	if latest == nil {
+		latest = state
+	} else if len(latest.Releases) == 0 && len(state.Releases) > 0 {
+		latest.Releases = state.Releases
+		latest.CheckedAt = state.CheckedAt
+	}
+	latest.Request = &rec
+	putErr := s.store.PutUpdateState(ctx, *latest)
+	s.releasesMu.Unlock()
+	if putErr != nil {
+		return protocol.UpdatesResponse{}, putErr
+	}
+	state = latest
 	s.RecordAudit(ctx, p, "updates.request", "server", version, version, map[string]any{
 		"scheduledAt": req.ScheduledAt,
 	})
@@ -513,8 +535,10 @@ func (s *OpsService) CancelUpdate(ctx context.Context, p protocol.Principal) (pr
 		}
 		_ = s.updater.CancelRequest()
 	}
+	s.releasesMu.Lock()
 	state, err := s.store.GetUpdateState(ctx)
 	if err != nil && !errors.Is(err, kit.ErrNotFound) {
+		s.releasesMu.Unlock()
 		return protocol.UpdatesResponse{}, err
 	}
 	if state == nil {
@@ -525,8 +549,10 @@ func (s *OpsService) CancelUpdate(ctx context.Context, p protocol.Principal) (pr
 		prevVer = state.Request.Version
 	}
 	state.Request = nil
-	if err := s.store.PutUpdateState(ctx, *state); err != nil {
-		return protocol.UpdatesResponse{}, err
+	putErr := s.store.PutUpdateState(ctx, *state)
+	s.releasesMu.Unlock()
+	if putErr != nil {
+		return protocol.UpdatesResponse{}, putErr
 	}
 	s.RecordAudit(ctx, p, "updates.cancel", "server", prevVer, prevVer, nil)
 	res := toUpdatesDTO(*state)
@@ -558,17 +584,20 @@ func (s *OpsService) SweepRetention(ctx context.Context, policy RetentionPolicy)
 			if err != nil {
 				return res, err
 			}
+			deletedInBatch := 0
 			for _, id := range ids {
 				if s.deleteActor != nil {
 					if err := s.deleteActor(ctx, id); err == nil {
 						res.ArchivedActors++
+						deletedInBatch++
 					}
 				} else if err := s.store.DeleteActor(ctx, id); err == nil {
 					res.ArchivedActors++
+					deletedInBatch++
 				}
 			}
 			seen += len(ids)
-			if len(ids) < batchSize {
+			if len(ids) < batchSize || deletedInBatch == 0 {
 				break
 			}
 		}
@@ -687,60 +716,102 @@ func addUsageToTotals(t *protocol.UsageTotals, c kit.UsageCallRecord) {
 	}
 }
 
-func aggregateUsage(calls []kit.UsageCallRecord, by, split string, loc *time.Location) protocol.UsageReport {
-	rep := protocol.UsageReport{By: by, Split: split}
-	type bucket struct {
-		totals protocol.UsageTotals
-		splits map[string]*protocol.UsageTotals
-	}
-	groups := make(map[string]*bucket)
-	for _, c := range calls {
-		addUsageToTotals(&rep.Totals, c)
-		if by == "" {
-			continue
-		}
-		k := usageDimKey(c, by, loc)
-		b := groups[k]
-		if b == nil {
-			b = &bucket{splits: make(map[string]*protocol.UsageTotals)}
-			groups[k] = b
-		}
-		addUsageToTotals(&b.totals, c)
-		if split != "" {
-			sk := usageDimKey(c, split, loc)
-			st := b.splits[sk]
-			if st == nil {
-				st = &protocol.UsageTotals{}
-				b.splits[sk] = st
-			}
-			addUsageToTotals(st, c)
-		}
-	}
+const usageAggregatePageSize = 5000
+
+type usageBucket struct {
+	totals protocol.UsageTotals
+	splits map[string]*protocol.UsageTotals
+}
+
+type usageAggregator struct {
+	by     string
+	split  string
+	loc    *time.Location
+	totals protocol.UsageTotals
+	groups map[string]*usageBucket
+}
+
+func newUsageAggregator(by, split string, loc *time.Location) *usageAggregator {
+	a := &usageAggregator{by: by, split: split, loc: loc}
 	if by != "" {
-		keys := make([]string, 0, len(groups))
-		for k := range groups {
-			keys = append(keys, k)
+		a.groups = make(map[string]*usageBucket)
+	}
+	return a
+}
+
+func (a *usageAggregator) add(c kit.UsageCallRecord) {
+	addUsageToTotals(&a.totals, c)
+	if a.by == "" {
+		return
+	}
+	k := usageDimKey(c, a.by, a.loc)
+	b := a.groups[k]
+	if b == nil {
+		b = &usageBucket{}
+		if a.split != "" {
+			b.splits = make(map[string]*protocol.UsageTotals)
 		}
-		sort.Strings(keys)
-		rep.Groups = make([]protocol.UsageGroup, 0, len(keys))
-		for _, k := range keys {
-			b := groups[k]
-			g := protocol.UsageGroup{Key: k, Totals: b.totals}
-			if split != "" {
-				skeys := make([]string, 0, len(b.splits))
-				for sk := range b.splits {
-					skeys = append(skeys, sk)
-				}
-				sort.Strings(skeys)
-				g.Splits = make([]protocol.UsageGroup, 0, len(skeys))
-				for _, sk := range skeys {
-					g.Splits = append(g.Splits, protocol.UsageGroup{Key: sk, Totals: *b.splits[sk]})
-				}
+		a.groups[k] = b
+	}
+	addUsageToTotals(&b.totals, c)
+	if a.split != "" {
+		sk := usageDimKey(c, a.split, a.loc)
+		st := b.splits[sk]
+		if st == nil {
+			st = &protocol.UsageTotals{}
+			b.splits[sk] = st
+		}
+		addUsageToTotals(st, c)
+	}
+}
+
+func (a *usageAggregator) finish() protocol.UsageReport {
+	rep := protocol.UsageReport{By: a.by, Split: a.split, Totals: a.totals}
+	if a.by == "" {
+		return rep
+	}
+	keys := make([]string, 0, len(a.groups))
+	for k := range a.groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rep.Groups = make([]protocol.UsageGroup, 0, len(keys))
+	for _, k := range keys {
+		b := a.groups[k]
+		g := protocol.UsageGroup{Key: k, Totals: b.totals}
+		if a.split != "" {
+			skeys := make([]string, 0, len(b.splits))
+			for sk := range b.splits {
+				skeys = append(skeys, sk)
 			}
-			rep.Groups = append(rep.Groups, g)
+			sort.Strings(skeys)
+			g.Splits = make([]protocol.UsageGroup, 0, len(skeys))
+			for _, sk := range skeys {
+				g.Splits = append(g.Splits, protocol.UsageGroup{Key: sk, Totals: *b.splits[sk]})
+			}
 		}
+		rep.Groups = append(rep.Groups, g)
 	}
 	return rep
+}
+
+func (s *OpsService) aggregateUsageStream(ctx context.Context, filter kit.UsageFilter, by, split string, loc *time.Location) (protocol.UsageReport, error) {
+	agg := newUsageAggregator(by, split, loc)
+	cursor := ""
+	for {
+		calls, next, err := s.store.ListUsageCalls(ctx, filter, usageAggregatePageSize, cursor)
+		if err != nil {
+			return protocol.UsageReport{}, err
+		}
+		for _, c := range calls {
+			agg.add(c)
+		}
+		if next == nil || *next == "" || *next == cursor {
+			break
+		}
+		cursor = *next
+	}
+	return agg.finish(), nil
 }
 
 // EstimateModelCost is a call's cost as its provider worked it out from its model's price, and

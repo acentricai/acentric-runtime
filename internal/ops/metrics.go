@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"runtime/metrics"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,10 +47,18 @@ type value struct {
 }
 
 func (s *series) at(labels []string) *value {
-	key := strings.Join(labels, "\x00")
+	var key string
+	switch len(labels) {
+	case 0:
+		key = ""
+	case 1:
+		key = labels[0]
+	default:
+		key = strings.Join(labels, "\x00")
+	}
 	v, ok := s.values[key]
 	if !ok {
-		v = &value{labels: labels}
+		v = &value{labels: slices.Clone(labels)}
 		if s.kind == "histogram" {
 			v.counts = make([]uint64, len(s.bounds))
 		}
@@ -105,22 +115,21 @@ func (m *Metrics) histogram(name, help string, bounds []float64, labels ...strin
 	return s
 }
 
-func (m *Metrics) inc(s *series, by float64, labels ...string) {
-	if m == nil {
+func (m *Metrics) incLocked(s *series, by float64, labels ...string) {
+	if math.IsNaN(by) || math.IsInf(by, 0) {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	v := s.at(labels)
 	v.sum += by
 }
 
-func (m *Metrics) observe(s *series, seconds float64, labels ...string) {
-	if m == nil {
+func (m *Metrics) observeLocked(s *series, seconds float64, labels ...string) {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if seconds < 0 {
+		seconds = 0
+	}
 	v := s.at(labels)
 	for i, bound := range s.bounds {
 		if seconds <= bound {
@@ -133,13 +142,21 @@ func (m *Metrics) observe(s *series, seconds float64, labels ...string) {
 
 // ObserveHTTPRequest records one completed HTTP API request.
 func (m *Metrics) ObserveHTTPRequest(method, route string, status int, dur time.Duration) {
-	m.inc(m.requests, 1, route, method, strconv.Itoa(status))
-	m.observe(m.requestSeconds, dur.Seconds(), route)
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.incLocked(m.requests, 1, route, method, strconv.Itoa(status))
+	m.observeLocked(m.requestSeconds, dur.Seconds(), route)
 }
 
 // ObserveModelCall records one call of a model: its outcome, how long it took, its tokens and
 // what it cost.
 func (m *Metrics) ObserveModelCall(rec kit.UsageCallRecord) {
+	if m == nil {
+		return
+	}
 	outcome := "ok"
 	if rec.Failed {
 		outcome = "failed"
@@ -151,57 +168,86 @@ func (m *Metrics) ObserveModelCall(rec kit.UsageCallRecord) {
 	if kind == "" {
 		kind = "turn"
 	}
-	m.inc(m.modelCalls, 1, rec.Provider, rec.Model, kind, outcome)
-	m.observe(m.modelSeconds, float64(rec.DurationMs)/1000, rec.Provider)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.incLocked(m.modelCalls, 1, rec.Provider, rec.Model, kind, outcome)
+	m.observeLocked(m.modelSeconds, float64(rec.DurationMs)/1000, rec.Provider)
 	if rec.Failed {
 		return
 	}
-	for _, t := range []struct {
-		name string
-		n    int64
-	}{{"input", rec.Input}, {"output", rec.Output}, {"cache_read", rec.CacheRead}, {"cache_write", rec.CacheWrite}} {
-		m.inc(m.modelTokens, float64(t.n), rec.Provider, rec.Model, t.name)
-	}
+	m.incLocked(m.modelTokens, float64(rec.Input), rec.Provider, rec.Model, "input")
+	m.incLocked(m.modelTokens, float64(rec.Output), rec.Provider, rec.Model, "output")
+	m.incLocked(m.modelTokens, float64(rec.CacheRead), rec.Provider, rec.Model, "cache_read")
+	m.incLocked(m.modelTokens, float64(rec.CacheWrite), rec.Provider, rec.Model, "cache_write")
 	if rec.Cost != nil {
-		m.inc(m.modelCost, *rec.Cost, rec.Provider, rec.Model)
+		m.incLocked(m.modelCost, *rec.Cost, rec.Provider, rec.Model)
 	}
 }
 
 // TurnStarted records a turn that started.
-func (m *Metrics) TurnStarted() { m.inc(m.turnsStarted, 1) }
+func (m *Metrics) TurnStarted() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.incLocked(m.turnsStarted, 1)
+}
 
 // TurnEnded records a turn that ended, and how long it took when that is known (dur >= 0).
 func (m *Metrics) TurnEnded(end string, dur time.Duration) {
-	m.inc(m.turnsEnded, 1, end)
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.incLocked(m.turnsEnded, 1, end)
 	if dur >= 0 {
-		m.observe(m.turnSeconds, dur.Seconds(), end)
+		m.observeLocked(m.turnSeconds, dur.Seconds(), end)
 	}
 }
 
 // ToolCalled records a tool call that was answered.
 func (m *Metrics) ToolCalled(kind string, isError bool, dur time.Duration) {
+	if m == nil {
+		return
+	}
 	outcome := "ok"
 	if isError {
 		outcome = "error"
 	}
-	m.inc(m.toolCalls, 1, kind, outcome)
-	m.observe(m.toolSeconds, dur.Seconds(), kind)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.incLocked(m.toolCalls, 1, kind, outcome)
+	m.observeLocked(m.toolSeconds, dur.Seconds(), kind)
 }
 
 // RetentionRemoved records what one pass of retention removed.
 func (m *Metrics) RetentionRemoved(res RetentionResult) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, r := range []struct {
 		what string
 		n    int
 	}{{"sessions", res.ExpiredSessions}, {"actors", res.ArchivedActors}, {"auditEvents", res.AuditEvents}, {"usage", res.UsageCalls}} {
 		if r.n > 0 {
-			m.inc(m.retentionRemoved, float64(r.n), r.what)
+			m.incLocked(m.retentionRemoved, float64(r.n), r.what)
 		}
 	}
 }
 
 // BackupFailed records a backup that failed.
-func (m *Metrics) BackupFailed() { m.inc(m.backupFailure, 1) }
+func (m *Metrics) BackupFailed() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.incLocked(m.backupFailure, 1)
+}
 
 // Handler returns an isolated http.Handler serving ONLY GET /metrics in Prometheus text exposition format.
 func (m *Metrics) Handler() http.Handler {
@@ -220,16 +266,55 @@ func number(f float64) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
-func labelsOf(names, values []string, more ...string) string {
-	parts := make([]string, 0, len(names)+1)
-	for i, n := range names {
-		parts = append(parts, fmt.Sprintf("%s=%q", n, values[i]))
+// escapePromLabel escapes a label value per the Prometheus text exposition format
+// (only '\\', '"', and '\n' are escaped).
+func escapePromLabel(v string) string {
+	if !strings.ContainsAny(v, "\\\"\n") {
+		return v
 	}
-	parts = append(parts, more...)
-	if len(parts) == 0 {
+	var b strings.Builder
+	b.Grow(len(v) + 4)
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			b.WriteByte(v[i])
+		}
+	}
+	return b.String()
+}
+
+func labelsOf(names, values []string, more ...string) string {
+	if len(names) == 0 && len(more) == 0 {
 		return ""
 	}
-	return "{" + strings.Join(parts, ",") + "}"
+	var b strings.Builder
+	b.WriteByte('{')
+	first := true
+	for i, n := range names {
+		if !first {
+			b.WriteByte(',')
+		}
+		first = false
+		b.WriteString(n)
+		b.WriteString(`="`)
+		b.WriteString(escapePromLabel(values[i]))
+		b.WriteByte('"')
+	}
+	for _, m := range more {
+		if !first {
+			b.WriteByte(',')
+		}
+		first = false
+		b.WriteString(m)
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 func (s *series) render(b *strings.Builder) {
@@ -254,15 +339,33 @@ func (s *series) render(b *strings.Builder) {
 	}
 }
 
-func gauge(b *strings.Builder, name, help string, lines ...string) {
-	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+func metricLines(b *strings.Builder, name, help, kind string, lines ...string) {
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
 	for _, line := range lines {
-		b.WriteString(name + line + "\n")
+		b.WriteString(name)
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
+}
+
+func gauge(b *strings.Builder, name, help string, lines ...string) {
+	metricLines(b, name, help, "gauge", lines...)
+}
+
+func heapUsedBytes() uint64 {
+	samples := [1]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(samples[:])
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		return samples[0].Value.Uint64()
+	}
+	return 0
 }
 
 // Render formats all metrics in standard Prometheus text exposition format.
 func (m *Metrics) Render(ctx context.Context) string {
+	if m == nil {
+		return ""
+	}
 	var b strings.Builder
 	m.mu.Lock()
 	for _, s := range m.all {
@@ -270,17 +373,16 @@ func (m *Metrics) Render(ctx context.Context) string {
 	}
 	m.mu.Unlock()
 
-	gauge(&b, "acentric_build_info", "The version of the server.", fmt.Sprintf("{version=%q,channel=%q} 1", protocol.Version, protocol.Channel))
+	gauge(&b, "acentric_build_info", "The version of the server.",
+		labelsOf([]string{"version", "channel"}, []string{protocol.Version, protocol.Channel})+" 1")
 	gauge(&b, "acentric_process_start_time_seconds", "When the server started, in seconds since 1970.", " "+number(float64(m.started.UnixMilli())/1000))
 	if cpu, ok := cpuSeconds(); ok {
-		gauge(&b, "acentric_process_cpu_seconds_total", "CPU the server has used since it started, its own and the system for it.", " "+number(cpu))
+		metricLines(&b, "acentric_process_cpu_seconds_total", "CPU the server has used since it started, its own and the system for it.", "counter", " "+number(cpu))
 	}
 	if rss, ok := residentBytes(); ok {
 		gauge(&b, "acentric_process_resident_memory_bytes", "The server's resident memory.", " "+number(float64(rss)))
 	}
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
-	gauge(&b, "acentric_process_heap_used_bytes", "The server's Go heap in use.", " "+number(float64(mem.HeapAlloc)))
+	gauge(&b, "acentric_process_heap_used_bytes", "The server's Go heap in use.", " "+number(float64(heapUsedBytes())))
 	gauge(&b, "acentric_go_goroutines", "Current Go goroutine count.", " "+strconv.Itoa(runtime.NumGoroutine()))
 
 	if m.statsFn != nil {

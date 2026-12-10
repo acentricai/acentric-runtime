@@ -4,6 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,18 +20,20 @@ import (
 )
 
 type memoryOpsStore struct {
-	mu           sync.Mutex
-	usage        []kit.UsageCallRecord
-	audit        []AuditEventRecord
-	updateState  *UpdateStateRecord
-	settings     map[string]ServerSettingRecord
-	agents       []AgentRef
-	actors       []ActorRef
-	machines     []MachineRef
-	accountByNam map[string]string
-	archivedIDs  []string
-	deleted      []string
-	reclaimed    bool
+	mu            sync.Mutex
+	usage         []kit.UsageCallRecord
+	usagePageCap  int
+	audit         []AuditEventRecord
+	updateState   *UpdateStateRecord
+	settings      map[string]ServerSettingRecord
+	agents        []AgentRef
+	actors        []ActorRef
+	machines      []MachineRef
+	accountByNam  map[string]string
+	archivedIDs   []string
+	archivedCalls int
+	deleted       []string
+	reclaimed     bool
 }
 
 func newMemoryOpsStore() *memoryOpsStore {
@@ -41,7 +50,7 @@ func (m *memoryOpsStore) RecordUsageCall(_ context.Context, rec kit.UsageCallRec
 	return nil
 }
 
-func (m *memoryOpsStore) ListUsageCalls(_ context.Context, f kit.UsageFilter, limit int, _ string) ([]kit.UsageCallRecord, *string, error) {
+func (m *memoryOpsStore) ListUsageCalls(_ context.Context, f kit.UsageFilter, limit int, cursor string) ([]kit.UsageCallRecord, *string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []kit.UsageCallRecord
@@ -52,6 +61,9 @@ func (m *memoryOpsStore) ListUsageCalls(_ context.Context, f kit.UsageFilter, li
 		if f.Actor != "" && r.ActorID != f.Actor {
 			continue
 		}
+		if f.Root != "" && r.RootActorID != f.Root {
+			continue
+		}
 		if f.Account != "" && r.AccountID != f.Account {
 			continue
 		}
@@ -60,10 +72,27 @@ func (m *memoryOpsStore) ListUsageCalls(_ context.Context, f kit.UsageFilter, li
 		}
 		out = append(out, r)
 	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	if m.usagePageCap > 0 && (limit <= 0 || m.usagePageCap < limit) {
+		limit = m.usagePageCap
 	}
-	return out, nil, nil
+	start := 0
+	if cursor != "" {
+		idx, err := strconv.Atoi(cursor)
+		if err != nil || idx < 0 || idx > len(out) {
+			return nil, nil, kit.ErrInvalidRequest
+		}
+		start = idx
+	}
+	end := len(out)
+	if limit > 0 && start+limit < end {
+		end = start + limit
+	}
+	var next *string
+	if end < len(out) {
+		c := strconv.Itoa(end)
+		next = &c
+	}
+	return out[start:end], next, nil
 }
 
 func (m *memoryOpsStore) CountRunningTasksByKind(_ context.Context) (protocol.TaskCounts, error) {
@@ -114,6 +143,9 @@ func (m *memoryOpsStore) DeleteExpiredSessions(_ context.Context, _ int64) (int,
 	return 2, nil
 }
 func (m *memoryOpsStore) ListArchivedActorsBefore(_ context.Context, _ int64, _ int) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.archivedCalls++
 	return append([]string(nil), m.archivedIDs...), nil
 }
 func (m *memoryOpsStore) PruneAuditEventsBefore(_ context.Context, _ int64, _ int) (int, error) {
@@ -327,5 +359,240 @@ func TestSettingsServiceValidationAndEnvFallback(t *testing.T) {
 	prov, key, ok, err = svc.ResolveSearch(ctx)
 	if err != nil || !ok || prov != "brave" || key != "env-brave-key" {
 		t.Fatalf("ResolveSearch(after delete) = (%q, %q, %v, %v)", prov, key, ok, err)
+	}
+}
+
+func TestUsageScopePaginationAndRetentionStop(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	store := newMemoryOpsStore()
+	store.usagePageCap = 2 // force multi-page cursor streaming
+	store.agents = []AgentRef{{ID: "agt_1", Name: "writer"}, {ID: "agt_2", Name: "reviewer"}}
+	svc := NewOpsService(store, nil, nil, nil, nil, func() time.Time { return now })
+
+	for i := 0; i < 5; i++ {
+		_ = svc.RecordUsage(ctx, kit.UsageCallRecord{
+			ActorID: "act_1", RootActorID: "act_1", AgentID: "agt_1",
+			Provider: "anthropic", Model: "m1", Input: 10, At: now.UnixMilli(),
+		})
+	}
+	_ = svc.RecordUsage(ctx, kit.UsageCallRecord{
+		ActorID: "act_2", RootActorID: "act_2", AgentID: "agt_2",
+		Provider: "openai", Model: "m2", Input: 20, At: now.UnixMilli(),
+	})
+
+	owner := protocol.Principal{Kind: protocol.PrincipalOwner}
+	rep, err := svc.QueryUsage(ctx, owner, kit.UsageFilter{}, "provider", "model", "UTC")
+	if err != nil || rep.Totals.Calls != 6 || rep.Totals.Input != 70 || len(rep.Groups) != 2 {
+		t.Fatalf("paginated QueryUsage = (%+v, %v)", rep, err)
+	}
+
+	// Agent-scoped key cannot read another agent's usage.
+	agentKey := protocol.Principal{
+		Kind:        protocol.PrincipalKey,
+		Scope:       &protocol.KeyScope{Kind: protocol.ScopeAgent, Agent: "writer"},
+		Permissions: []protocol.Permission{protocol.PermUsageRead},
+	}
+	if _, err := svc.QueryUsage(ctx, agentKey, kit.UsageFilter{Agent: "reviewer"}, "", "", ""); !errors.Is(err, kit.ErrForbidden) {
+		t.Fatalf("cross-agent usage err = %v, want ErrForbidden", err)
+	}
+	scopedRep, err := svc.QueryUsage(ctx, agentKey, kit.UsageFilter{}, "", "", "")
+	if err != nil || scopedRep.Totals.Calls != 5 {
+		t.Fatalf("agent-scoped usage = (%+v, %v)", scopedRep, err)
+	}
+
+	// Actor-scoped key is pinned to its root actor and cannot query another actor.
+	actorKey := protocol.Principal{
+		Kind:        protocol.PrincipalKey,
+		Scope:       &protocol.KeyScope{Kind: protocol.ScopeActor, Actor: "act_1"},
+		Permissions: []protocol.Permission{protocol.PermUsageRead},
+	}
+	if _, err := svc.QueryUsage(ctx, actorKey, kit.UsageFilter{Actor: "act_2"}, "", "", ""); !errors.Is(err, kit.ErrForbidden) {
+		t.Fatalf("cross-actor usage err = %v, want ErrForbidden", err)
+	}
+
+	// SweepRetention stops after one batch if every actor deletion fails (no 100x retry storm).
+	store.archivedIDs = make([]string, 500)
+	for i := range store.archivedIDs {
+		store.archivedIDs[i] = "act_stuck_" + strconv.Itoa(i)
+	}
+	svc.SetActorDeleter(func(context.Context, string) error { return errors.New("locked") })
+	if _, err := svc.SweepRetention(ctx, RetentionPolicy{ArchivedActorTTL: time.Hour}); err != nil {
+		t.Fatalf("SweepRetention: %v", err)
+	}
+	if store.archivedCalls != 1 {
+		t.Fatalf("archived batch calls = %d, want 1 (break on zero progress)", store.archivedCalls)
+	}
+}
+
+type blockingFeed struct {
+	started chan struct{}
+	release chan struct{}
+	rels    []protocol.ReleaseInfo
+}
+
+func (f *blockingFeed) Fetch(_ context.Context, _ string) ([]protocol.ReleaseInfo, error) {
+	close(f.started)
+	<-f.release
+	return f.rels, nil
+}
+
+func TestGetUpdatesDoesNotClobberInFlightRequestUpdate(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	store := newMemoryOpsStore()
+	oldTs := now.Add(-12 * time.Hour).UnixMilli()
+	store.updateState = &UpdateStateRecord{
+		CheckedAt: &oldTs,
+		Releases:  []protocol.ReleaseInfo{{Version: "1.2.3", Channel: protocol.Channel}},
+	}
+	feed := &blockingFeed{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		rels: []protocol.ReleaseInfo{
+			{Version: "1.2.3", Channel: protocol.Channel},
+			{Version: "1.2.4", Channel: protocol.Channel},
+		},
+	}
+	svc := NewOpsService(store, nil, nil, feed, nil, func() time.Time { return now })
+	owner := protocol.Principal{Kind: protocol.PrincipalOwner}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := svc.GetUpdates(ctx, owner, true); err != nil {
+			t.Errorf("GetUpdates: %v", err)
+		}
+	}()
+
+	<-feed.started
+	if _, err := svc.RequestUpdate(ctx, owner, protocol.RequestUpdateBody{Version: "1.2.3"}); err != nil {
+		t.Fatalf("RequestUpdate: %v", err)
+	}
+	close(feed.release)
+	wg.Wait()
+
+	state, err := store.GetUpdateState(ctx)
+	if err != nil {
+		t.Fatalf("GetUpdateState: %v", err)
+	}
+	if state.Request == nil || state.Request.Version != "1.2.3" {
+		t.Fatalf("RequestUpdate was clobbered by concurrent GetUpdates: %+v", state)
+	}
+	if len(state.Releases) != 2 {
+		t.Fatalf("expected refreshed releases to be persisted, got %+v", state.Releases)
+	}
+}
+
+func TestMetricsConcurrencyEscapingAndTypes(t *testing.T) {
+	m := NewMetrics(nil)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				m.ObserveHTTPRequest("GET", "/v1/actors\n\"\\", 200, 15*time.Millisecond)
+				m.ObserveModelCall(kit.UsageCallRecord{
+					Provider: "anthropic", Model: "m1", Input: 10, Output: 5, DurationMs: 50,
+				})
+				_ = m.Render(context.Background())
+			}
+		}()
+	}
+	wg.Wait()
+
+	// NaN / Inf observations must not poison histograms.
+	m.mu.Lock()
+	m.observeLocked(m.requestSeconds, math.NaN(), "nan-route")
+	m.observeLocked(m.requestSeconds, math.Inf(1), "nan-route")
+	m.mu.Unlock()
+
+	out := m.Render(context.Background())
+	if !strings.Contains(out, `route="/v1/actors\n\"\\"`) {
+		t.Fatalf("missing Prometheus-escaped label in:\n%s", out)
+	}
+	if strings.Contains(out, "NaN") || strings.Contains(out, "nan-route") {
+		t.Fatalf("NaN/Inf polluted metrics output:\n%s", out)
+	}
+	if _, ok := cpuSeconds(); ok && !strings.Contains(out, "# TYPE acentric_process_cpu_seconds_total counter") {
+		t.Fatalf("expected cpu_seconds_total to have type counter:\n%s", out)
+	}
+}
+
+func TestUpdaterFolderDataLockDownloadsAndGitHubFeed(t *testing.T) {
+	dir := t.TempDir()
+
+	// UpdaterFolder: alive heartbeat window, atomic WriteRequest, newline rejection.
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	uf := NewUpdaterFolder(dir, func() time.Time { return now })
+	if uf.Status() != nil {
+		t.Fatal("expected nil Status without alive file")
+	}
+	_ = os.WriteFile(filepath.Join(dir, "alive"), []byte(strconv.FormatInt(now.Unix(), 10)), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "status"), []byte("state=waiting\nversion=2.0.0\n"), 0o600)
+	st := uf.Status()
+	if st == nil || st.State != "waiting" || st.Version == nil || *st.Version != "2.0.0" {
+		t.Fatalf("unexpected UpdaterFolder.Status: %+v", st)
+	}
+	if err := uf.WriteRequest(protocol.UpdateRequestRecord{Version: "2.0.0\naction=evil"}); err == nil {
+		t.Fatal("expected newline in Version to be rejected")
+	}
+	if err := uf.WriteRequest(protocol.UpdateRequestRecord{Version: "2.0.0"}); err != nil {
+		t.Fatalf("WriteRequest: %v", err)
+	}
+	rawReq, err := os.ReadFile(filepath.Join(dir, "request"))
+	if err != nil || !strings.Contains(string(rawReq), "version=2.0.0\n") {
+		t.Fatalf("unexpected request file: %q, err=%v", string(rawReq), err)
+	}
+
+	// DataLock: second concurrent AcquireDataLock fails, succeeds after Release.
+	lockDir := filepath.Join(dir, "data")
+	l1, err := AcquireDataLock(lockDir)
+	if err != nil {
+		t.Fatalf("AcquireDataLock #1: %v", err)
+	}
+	if _, err := AcquireDataLock(lockDir); err == nil {
+		t.Fatal("expected second AcquireDataLock on same dir to fail")
+	}
+	if err := l1.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	l2, err := AcquireDataLock(lockDir)
+	if err != nil {
+		t.Fatalf("AcquireDataLock after Release: %v", err)
+	}
+	_ = l2.Release()
+
+	// DirBinaryProvider: rejects path traversal and serves valid platform binaries.
+	binDir := filepath.Join(dir, "bins")
+	_ = os.MkdirAll(filepath.Join(binDir, "linux", "amd64"), 0o755)
+	_ = os.WriteFile(filepath.Join(binDir, "linux", "amd64", "acentric-machine"), []byte("bin"), 0o755)
+	prov := &DirBinaryProvider{Dir: binDir}
+	if _, _, err := prov.GetBinary("..", "amd64"); !errors.Is(err, kit.ErrNotFound) {
+		t.Fatalf("traversal err = %v, want ErrNotFound", err)
+	}
+	if b, sha, err := prov.GetBinary("linux", "amd64"); err != nil || string(b) != "bin" || len(sha) != 64 {
+		t.Fatalf("GetBinary = (%q, %q, %v)", b, sha, err)
+	}
+
+	// GitHubReleaseFeed: prod vs nightly parsing.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"tag_name":"v1.2.3","name":"v1.2.3","draft":false,"prerelease":false,"published_at":"2026-12-10T12:00:00Z","body":"prod"},
+			{"tag_name":"v1.2.4","name":"v1.2.4","draft":true,"prerelease":false,"published_at":"2026-12-10T12:00:00Z","body":"draft"},
+			{"tag_name":"nightly","name":"Nightly (nightly-20261210)","draft":false,"prerelease":true,"published_at":"2026-12-10T12:00:00Z","body":"n"}
+		]`))
+	}))
+	defer srv.Close()
+	gh := &GitHubReleaseFeed{URL: srv.URL, Client: srv.Client()}
+	prod, err := gh.Fetch(context.Background(), "prod")
+	if err != nil || len(prod) != 1 || prod[0].Version != "1.2.3" {
+		t.Fatalf("GitHubReleaseFeed(prod) = (%+v, %v)", prod, err)
+	}
+	nightly, err := gh.Fetch(context.Background(), "nightly")
+	if err != nil || len(nightly) != 1 || nightly[0].Version != "nightly-20261210" {
+		t.Fatalf("GitHubReleaseFeed(nightly) = (%+v, %v)", nightly, err)
 	}
 }
