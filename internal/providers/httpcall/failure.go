@@ -2,6 +2,7 @@ package httpcall
 
 import (
 	"encoding/json"
+	"unicode/utf8"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
@@ -89,14 +90,17 @@ func KindForStatus(status int) Kind {
 	}
 }
 
-// Shown is an error as a provider wrote it, cut to 500 characters, for a failure's message
-// when nothing better says it.
+// Shown is an error as a provider wrote it, cut to 500 bytes on a UTF-8 boundary, for a
+// failure's message when nothing better says it.
 func Shown(text []byte) string {
-	s := string(text)
-	if len(s) > 500 {
-		return s[:500]
+	if len(text) <= 500 {
+		return string(text)
 	}
-	return s
+	cut := 500
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return string(text[:cut])
 }
 
 // Object is v when it is a JSON object, else nil.

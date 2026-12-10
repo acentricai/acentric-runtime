@@ -45,6 +45,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
@@ -1490,7 +1491,11 @@ func (s *sessions) serializeHandoff(history, after []providers.ConversationMessa
 				continue
 			}
 			if len(text) > handoffResultChars {
-				text = fmt.Sprintf("%s\n[... %d more characters truncated]", text[:handoffResultChars], len(text)-handoffResultChars)
+				cut := handoffResultChars
+				for cut > 0 && !utf8.RuneStart(text[cut]) {
+					cut--
+				}
+				text = fmt.Sprintf("%s\n[... %d more characters truncated]", text[:cut], len(text)-cut)
 			}
 			lines = append(lines, fmt.Sprintf("[Tool result (%s)]: %s", m.ToolName, text))
 		}
@@ -1500,7 +1505,11 @@ func (s *sessions) serializeHandoff(history, after []providers.ConversationMessa
 	}
 	body := strings.Join(lines, "\n\n")
 	if len(body) > handoffMaxChars {
-		body = "[... earlier conversation truncated ...]\n\n" + body[len(body)-handoffMaxChars:]
+		start := len(body) - handoffMaxChars
+		for start < len(body) && !utf8.RuneStart(body[start]) {
+			start++
+		}
+		body = "[... earlier conversation truncated ...]\n\n" + body[start:]
 	}
 	return "Prior conversation history before continuing in this session:\n\n<conversation-history>\n" + body + "\n</conversation-history>"
 }

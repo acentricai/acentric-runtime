@@ -112,25 +112,28 @@ func Multiplier(ms []protocol.PriceMultiplier, served map[string]string, at time
 		at = time.Now()
 	}
 	atMs := at.UnixMilli()
-	fields := map[string]bool{}
-	for _, m := range ms {
-		fields[m.Field] = true
-	}
 	mult := 1.0
-	for field := range fields {
-		value := served[field]
+	for field, value := range served {
 		if value == "" {
 			continue
 		}
+		knownField := false
 		var chosen *protocol.PriceMultiplier
 		for i := range ms {
 			m := &ms[i]
-			if m.Field != field || m.Value != value || m.From > atMs {
+			if m.Field != field {
+				continue
+			}
+			knownField = true
+			if m.Value != value || m.From > atMs {
 				continue
 			}
 			if chosen == nil || m.From > chosen.From {
 				chosen = m
 			}
+		}
+		if !knownField {
+			continue
 		}
 		if chosen == nil {
 			return 0, false

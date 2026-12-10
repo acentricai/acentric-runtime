@@ -352,3 +352,82 @@ func TestRegistryAccountsSignInAndSessionLog(t *testing.T) {
 		t.Fatal("expected Registry.Close to close all providers")
 	}
 }
+
+type blockingSignInProvider struct {
+	stubProvider
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingSignInProvider) CompleteSignIn(ctx context.Context, state string, req protocol.CompleteSignInRequest) (SignInCredential, error) {
+	close(b.started)
+	<-b.release
+	return b.stubProvider.CompleteSignIn(ctx, state, req)
+}
+
+type auditLog struct {
+	mu      sync.Mutex
+	actions []string
+}
+
+func (a *auditLog) RecordAudit(_ context.Context, _ protocol.Principal, action, _, _, _ string, _ map[string]any) {
+	a.mu.Lock()
+	a.actions = append(a.actions, action)
+	a.mu.Unlock()
+}
+
+func TestCompleteSignInConcurrencyAuditAndAPIKeyTrim(t *testing.T) {
+	ctx := context.Background()
+	sealer, _ := kit.NewAESGCMSealer(bytes.Repeat([]byte{0x44}, 32))
+	apiProv := &stubProvider{spec: protocol.Provider{
+		ID: "acme", Auth: protocol.ProviderAuth{Type: protocol.ProviderAuthAPIKey},
+	}}
+	planProv := &blockingSignInProvider{
+		stubProvider: stubProvider{spec: protocol.Provider{
+			ID: "acme-plan", Plan: true, Auth: protocol.ProviderAuth{Type: protocol.ProviderAuthSignIn},
+		}},
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	store := newMemoryAccountStore()
+	audit := &auditLog{}
+	svc := NewAccountService(store, sealer, NewRegistry(apiProv, planProv), store, time.Now)
+	svc.SetAudit(audit)
+	owner := protocol.Principal{Kind: protocol.PrincipalOwner}
+
+	// Leading/trailing whitespace around API key is trimmed before verify & seal.
+	acc, err := svc.CreateAccount(ctx, owner, protocol.CreateAccountRequest{
+		Provider: "acme", Name: "trimmed", APIKey: "  good-key\n ",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(trimmed): %v", err)
+	}
+	rec, _ := store.GetAccount(ctx, acc.ID)
+	opened, err := svc.openAPIKey(rec.SealedCredential)
+	if err != nil || opened != "good-key" {
+		t.Fatalf("sealed key = %q, err=%v, want good-key", opened, err)
+	}
+
+	// Concurrent CompleteSignIn for the same pending sign-in returns ErrConflict.
+	si, err := svc.StartSignIn(ctx, owner, protocol.StartSignInRequest{Provider: "acme-plan", Name: "plan1"})
+	if err != nil {
+		t.Fatalf("StartSignIn: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.CompleteSignIn(ctx, owner, si.ID, protocol.CompleteSignInRequest{Code: "ok"})
+		done <- err
+	}()
+	<-planProv.started
+	if _, err := svc.CompleteSignIn(ctx, owner, si.ID, protocol.CompleteSignInRequest{Code: "ok"}); !errors.Is(err, kit.ErrConflict) {
+		t.Fatalf("concurrent CompleteSignIn err = %v, want ErrConflict", err)
+	}
+	close(planProv.release)
+	if err := <-done; err != nil {
+		t.Fatalf("first CompleteSignIn failed: %v", err)
+	}
+	// Audit recorded both account.create events (API key + sign-in).
+	if len(audit.actions) != 2 || audit.actions[0] != "account.create" || audit.actions[1] != "account.create" {
+		t.Fatalf("unexpected audit actions: %v", audit.actions)
+	}
+}

@@ -25,6 +25,7 @@ type pendingSignIn struct {
 	userCode    *string
 	expiresAt   int64
 	state       string
+	inFlight    bool
 }
 
 // SealedAPIKeyPayload is the JSON envelope sealed at rest for api_key provider accounts.
@@ -100,7 +101,8 @@ func (s *AccountService) CreateAccount(ctx context.Context, principal protocol.P
 	if name == "" {
 		return protocol.Account{}, fmt.Errorf("%w: account name is required", kit.ErrInvalidRequest)
 	}
-	if strings.TrimSpace(req.APIKey) == "" {
+	apiKey := strings.TrimSpace(req.APIKey)
+	if apiKey == "" {
 		return protocol.Account{}, fmt.Errorf("%w: apiKey is required", kit.ErrInvalidRequest)
 	}
 
@@ -113,11 +115,11 @@ func (s *AccountService) CreateAccount(ctx context.Context, principal protocol.P
 	if baseURL != nil {
 		rawURL = *baseURL
 	}
-	if err := prov.VerifyAPIKey(ctx, protocol.NewSecret(req.APIKey), rawURL); err != nil {
+	if err := prov.VerifyAPIKey(ctx, protocol.NewSecret(apiKey), rawURL); err != nil {
 		return protocol.Account{}, mapProviderError(err)
 	}
 
-	sealed, err := s.sealAPIKey(req.APIKey)
+	sealed, err := s.sealAPIKey(apiKey)
 	if err != nil {
 		return protocol.Account{}, err
 	}
@@ -210,10 +212,11 @@ func (s *AccountService) UpdateAccount(ctx context.Context, principal protocol.P
 		if existing.Credential != protocol.CredentialAPIKey {
 			return protocol.Account{}, fmt.Errorf("%w: cannot set apiKey on a sign-in account", kit.ErrInvalidRequest)
 		}
-		if strings.TrimSpace(*req.APIKey) == "" {
+		trimmedKey := strings.TrimSpace(*req.APIKey)
+		if trimmedKey == "" {
 			return protocol.Account{}, fmt.Errorf("%w: apiKey cannot be empty", kit.ErrInvalidRequest)
 		}
-		apiKeyToVerify = *req.APIKey
+		apiKeyToVerify = trimmedKey
 		needVerify = true
 	}
 
@@ -416,10 +419,27 @@ func (s *AccountService) CompleteSignIn(ctx context.Context, principal protocol.
 
 	s.signInMu.Lock()
 	p, ok := s.signIns[id]
-	s.signInMu.Unlock()
 	if !ok {
+		s.signInMu.Unlock()
 		return protocol.Account{}, fmt.Errorf("%w: sign-in %q not found", kit.ErrNotFound, id)
 	}
+	if p.inFlight {
+		s.signInMu.Unlock()
+		return protocol.Account{}, fmt.Errorf("%w: sign-in %q is already being completed", kit.ErrConflict, id)
+	}
+	p.inFlight = true
+	s.signInMu.Unlock()
+
+	keepPending := false
+	defer func() {
+		s.signInMu.Lock()
+		if keepPending {
+			p.inFlight = false
+		} else {
+			delete(s.signIns, id)
+		}
+		s.signInMu.Unlock()
+	}()
 
 	prov, ok := s.registry.Get(p.providerID)
 	if !ok {
@@ -429,10 +449,8 @@ func (s *AccountService) CompleteSignIn(ctx context.Context, principal protocol.
 	cred, err := prov.CompleteSignIn(ctx, p.state, req)
 	if err != nil {
 		var pErr *ProviderError
-		if !(errors.As(err, &pErr) && pErr.Recoverable) {
-			s.signInMu.Lock()
-			delete(s.signIns, id)
-			s.signInMu.Unlock()
+		if errors.As(err, &pErr) && pErr.Recoverable {
+			keepPending = true
 		}
 		return protocol.Account{}, mapProviderError(err)
 	}
@@ -443,7 +461,9 @@ func (s *AccountService) CompleteSignIn(ctx context.Context, principal protocol.
 	}
 
 	var saved AccountRecord
+	action := "account.create"
 	if p.accountID != nil {
+		action = "account.update"
 		existing, err := s.store.GetAccount(ctx, *p.accountID)
 		if err != nil {
 			return protocol.Account{}, err
@@ -477,10 +497,9 @@ func (s *AccountService) CompleteSignIn(ctx context.Context, principal protocol.
 		}
 	}
 
-	s.signInMu.Lock()
-	delete(s.signIns, id)
-	s.signInMu.Unlock()
-
+	if s.audit != nil {
+		s.audit.RecordAudit(ctx, principal, action, "account", saved.ID, saved.Name, map[string]any{"provider": saved.Provider})
+	}
 	return s.toAccountDTO(ctx, saved)
 }
 

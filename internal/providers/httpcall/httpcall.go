@@ -32,6 +32,8 @@ const (
 	StreamIdle = 5 * time.Minute
 	// checkWait is the longest a provider is waited for when a credential is checked.
 	checkWait = 30 * time.Second
+	// maxResponseBytes caps response body buffering to prevent OOM from runaway streams or proxies.
+	maxResponseBytes = 64 << 20
 )
 
 // streamIdle is StreamIdle, or what a test set in its place.
@@ -82,8 +84,9 @@ func (a Answer) JSON() any {
 }
 
 var (
-	errLong  = errors.New("took too long")
-	errQuiet = errors.New("went quiet")
+	errLong     = errors.New("took too long")
+	errQuiet    = errors.New("went quiet")
+	errTooLarge = errors.New("response too large")
 )
 
 // Post makes a call. A call the caller cancels ends with the context's error, which is no
@@ -128,6 +131,10 @@ func Post(ctx context.Context, client *http.Client, req Request) (Answer, error)
 			return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 				Message: fmt.Sprintf("the %s call sent nothing for %d seconds", req.Label, int(time.Duration(streamIdle.Load()).Seconds()))}
 		}
+		if errors.Is(err, errTooLarge) {
+			return &providers.ProviderError{Kind: protocol.FailureOther, Retryable: false,
+				Message: fmt.Sprintf("the %s response exceeded %d bytes", req.Label, maxResponseBytes)}
+		}
 		return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 			Message: fmt.Sprintf("the %s call did not get through: %v", req.Label, err)}
 	}
@@ -139,9 +146,9 @@ func Post(ctx context.Context, client *http.Client, req Request) (Answer, error)
 	defer resp.Body.Close()
 	answer := Answer{Status: resp.StatusCode, Header: resp.Header}
 	if req.Streamed && answer.OK() {
-		answer.Text, err = readWatched(resp.Body, func() { stop(errQuiet) })
+		answer.Text, err = readWatched(resp.Body, maxResponseBytes, func() { stop(errQuiet) })
 	} else {
-		answer.Text, err = io.ReadAll(resp.Body)
+		answer.Text, err = readLimited(resp.Body, maxResponseBytes)
 	}
 	if err != nil {
 		return Answer{}, failed(err)
@@ -149,8 +156,19 @@ func Post(ctx context.Context, client *http.Client, req Request) (Answer, error)
 	return answer, nil
 }
 
-// readWatched reads a stream whole, and calls quiet when it sends nothing for too long.
-func readWatched(body io.Reader, quiet func()) ([]byte, error) {
+func readLimited(body io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, errTooLarge
+	}
+	return b, nil
+}
+
+// readWatched reads a stream whole up to limit bytes, and calls quiet when it sends nothing for too long.
+func readWatched(body io.Reader, limit int64, quiet func()) ([]byte, error) {
 	idle := time.Duration(streamIdle.Load())
 	timer := time.AfterFunc(idle, quiet)
 	defer timer.Stop()
@@ -159,6 +177,9 @@ func readWatched(body io.Reader, quiet func()) ([]byte, error) {
 	for {
 		n, err := body.Read(chunk)
 		if n > 0 {
+			if int64(buf.Len()+n) > limit {
+				return nil, errTooLarge
+			}
 			buf.Write(chunk[:n])
 			timer.Reset(idle)
 		}
@@ -192,7 +213,8 @@ func Check(ctx context.Context, client *http.Client, label, url string, headers 
 		return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 			Message: fmt.Sprintf("%s could not be reached to check the key: %v", label, err)}
 	}
-	// The body is not wanted: the status says it.
+	// Drain a small body so HTTP/1.1 keep-alive connections can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -229,30 +251,86 @@ func RetryAfter(h http.Header) int64 {
 	return 0
 }
 
+var (
+	sseDataPrefix = []byte("data:")
+	sseDoneMarker = []byte("[DONE]")
+)
+
 // Events are the JSON objects a stream of server-sent events carries, in order. An event whose
 // data is not JSON fails the call (it may be made again); one that is not an object is left out.
 func Events(text []byte, label string) ([]map[string]any, error) {
-	normalized := strings.ReplaceAll(string(text), "\r\n", "\n")
-	var found []map[string]any
-	for _, block := range strings.Split(normalized, "\n\n") {
-		var data []string
-		for _, line := range strings.Split(block, "\n") {
-			if rest, ok := strings.CutPrefix(line, "data:"); ok {
-				data = append(data, strings.TrimPrefix(rest, " "))
-			}
+	var (
+		found     []map[string]any
+		firstData []byte
+		multiBuf  bytes.Buffer
+		dataLines int
+	)
+	flush := func() error {
+		if dataLines == 0 {
+			return nil
 		}
-		joined := strings.Join(data, "\n")
-		if joined == "" || joined == "[DONE]" {
-			continue
+		var payload []byte
+		if dataLines == 1 {
+			payload = firstData
+		} else {
+			payload = multiBuf.Bytes()
+		}
+		firstData = nil
+		multiBuf.Reset()
+		dataLines = 0
+		if len(payload) == 0 || bytes.Equal(payload, sseDoneMarker) {
+			return nil
 		}
 		var event any
-		if err := json.Unmarshal([]byte(joined), &event); err != nil {
-			return nil, &providers.ProviderError{Kind: protocol.FailureOther, Retryable: true,
+		if err := json.Unmarshal(payload, &event); err != nil {
+			return &providers.ProviderError{Kind: protocol.FailureOther, Retryable: true,
 				Message: label + " sent an event that is not JSON"}
 		}
 		if obj, ok := event.(map[string]any); ok {
 			found = append(found, obj)
 		}
+		return nil
+	}
+
+	rem := text
+	for len(rem) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if rest, ok := bytes.CutPrefix(line, sseDataPrefix); ok {
+			if len(rest) > 0 && rest[0] == ' ' {
+				rest = rest[1:]
+			}
+			switch dataLines {
+			case 0:
+				firstData = rest
+			case 1:
+				multiBuf.Write(firstData)
+				multiBuf.WriteByte('\n')
+				multiBuf.Write(rest)
+			default:
+				multiBuf.WriteByte('\n')
+				multiBuf.Write(rest)
+			}
+			dataLines++
+		}
+	}
+	if err := flush(); err != nil {
+		return nil, err
 	}
 	return found, nil
 }

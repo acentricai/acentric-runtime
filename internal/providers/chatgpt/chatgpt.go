@@ -207,13 +207,24 @@ func (p *Provider) startSignIn(_ context.Context, before *chatGPTSession) (provi
 	}, nil
 }
 
-func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
+func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req protocol.CompleteSignInRequest) (_ providers.SignInCredential, retErr error) {
 	p.mu.Lock()
 	pa, ok := p.pending[stateID]
 	p.mu.Unlock()
 	if !ok {
 		return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "sign-in state not found or expired"}
 	}
+	defer func() {
+		if retErr == nil {
+			return
+		}
+		if pErr, ok := retErr.(*providers.ProviderError); ok && pErr.Recoverable {
+			return
+		}
+		p.mu.Lock()
+		delete(p.pending, stateID)
+		p.mu.Unlock()
+	}()
 
 	rawReturn := strings.TrimSpace(req.URL)
 	if rawReturn == "" {
@@ -514,18 +525,20 @@ var profile = responses.Profile{
 	},
 }
 
+var openaiCodec openai.Provider
+
 func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {
-	return openai.New(nil).Read(msg)
+	return openaiCodec.Read(msg)
 }
 
 func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.AssistantMessage {
-	encoded := openai.New(nil).Encode(view, model)
+	encoded := openaiCodec.Encode(view, model)
 	encoded.Provider = "chatgpt"
 	return encoded
 }
 
 func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.AssistantMessage {
-	return openai.New(nil).WithoutReasoning(msg)
+	return openaiCodec.WithoutReasoning(msg)
 }
 
 // --- OAuth, JWKS & SSE helpers ---
@@ -649,7 +662,7 @@ func (p *Provider) fetchJWKSKey(ctx context.Context, kid string) (*rsa.PublicKey
 			E   string `json:"e"`
 		} `json:"keys"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&jwks); err != nil {
 		return nil, &providers.ProviderError{Kind: protocol.FailureOther, Message: "invalid ChatGPT JWKS JSON"}
 	}
 	for _, k := range jwks.Keys {
@@ -664,14 +677,14 @@ func (p *Provider) fetchJWKSKey(ctx context.Context, kid string) (*rsa.PublicKey
 			continue
 		}
 		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
+		if err != nil || len(eBytes) == 0 || len(eBytes) > 4 {
 			continue
 		}
 		eInt := 0
 		for _, b := range eBytes {
 			eInt = (eInt << 8) | int(b)
 		}
-		if eInt <= 0 {
+		if eInt < 2 {
 			continue
 		}
 		return &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: eInt}, nil

@@ -143,18 +143,20 @@ func (p *Provider) Close() error {
 	return nil
 }
 
+var anthropicCodec anthropic.Provider
+
 func (p *Provider) Read(msg protocol.AssistantMessage) protocol.AssistantView {
-	return anthropic.New(nil).Read(msg)
+	return anthropicCodec.Read(msg)
 }
 
 func (p *Provider) Encode(view protocol.AssistantView, model string) protocol.AssistantMessage {
-	encoded := anthropic.New(nil).Encode(view, model)
+	encoded := anthropicCodec.Encode(view, model)
 	encoded.Provider = providerID
 	return encoded
 }
 
 func (p *Provider) WithoutReasoning(msg protocol.AssistantMessage) protocol.AssistantMessage {
-	return anthropic.New(nil).WithoutReasoning(msg)
+	return anthropicCodec.WithoutReasoning(msg)
 }
 
 func randomID() string {

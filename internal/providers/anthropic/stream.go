@@ -25,6 +25,8 @@ func assemble(text []byte) (map[string]any, error) {
 	blocks := map[int]map[string]any{}
 	// What a tool is called with, as it came, put together when its block stops.
 	inputs := map[int]*strings.Builder{}
+	// Text/thinking/signature deltas accumulated in O(N) instead of O(N^2) string concat.
+	textBuilders := map[int]map[string]*strings.Builder{}
 	for _, event := range events {
 		raw, hasIndex := event["index"].(float64)
 		index := int(raw)
@@ -63,13 +65,28 @@ func assemble(text []byte) (map[string]any, error) {
 					if field == "type" {
 						continue
 					}
-					piece, isText := value.(string)
-					before, wasText := block[field].(string)
-					if isText && wasText {
-						block[field] = before + piece
-					} else {
-						block[field] = value
+					if piece, isText := value.(string); isText {
+						if fb := textBuilders[index]; fb != nil && fb[field] != nil {
+							fb[field].WriteString(piece)
+							continue
+						}
+						if before, wasText := block[field].(string); wasText {
+							fb := textBuilders[index]
+							if fb == nil {
+								fb = map[string]*strings.Builder{}
+								textBuilders[index] = fb
+							}
+							sb := &strings.Builder{}
+							sb.WriteString(before)
+							sb.WriteString(piece)
+							fb[field] = sb
+							continue
+						}
 					}
+					if fb := textBuilders[index]; fb != nil {
+						delete(fb, field)
+					}
+					block[field] = value
 				}
 			}
 		case "content_block_stop":
@@ -114,6 +131,15 @@ func assemble(text []byte) (map[string]any, error) {
 		failure := httpcall.Fail(httpcall.InvalidResponse, "the "+label+" stream ended before its message did")
 		failure.Retryable = true
 		return nil, failure
+	}
+	for index, fb := range textBuilders {
+		block := blocks[index]
+		if block == nil {
+			continue
+		}
+		for field, sb := range fb {
+			block[field] = sb.String()
+		}
 	}
 	indexes := make([]int, 0, len(blocks))
 	for index := range blocks {
