@@ -908,6 +908,10 @@ func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
 		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
 		return
 	}
+	if info.IsDir() {
+		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: fmt.Sprintf("read %s: is a directory", path)})
+		return
+	}
 
 	if f.From > 0 {
 		if _, err := file.Seek(f.From, io.SeekStart); err != nil {
@@ -919,11 +923,23 @@ func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
 	if maxRead <= 0 || maxRead > protocol.BundleFilePartBytes {
 		maxRead = protocol.BundleFilePartBytes
 	}
-	buf := make([]byte, maxRead)
-	n, err := io.ReadFull(file, buf)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
-		return
+	alloc := maxRead
+	if info.Mode().IsRegular() {
+		rem := info.Size() - f.From
+		if rem <= 0 {
+			alloc = 0
+		} else if rem < alloc {
+			alloc = rem
+		}
+	}
+	buf := make([]byte, alloc)
+	var n int
+	if alloc > 0 {
+		n, err = io.ReadFull(file, buf)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
+			return
+		}
 	}
 	_ = d.sendWS(context.Background(), protocol.DaemonFrame{
 		Type: "file_read_result",

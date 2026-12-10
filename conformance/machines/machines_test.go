@@ -2,6 +2,8 @@ package machines_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -512,6 +514,53 @@ func TestSandboxWhoseDaemonConnectsWhileItIsMade(t *testing.T) {
 	if _, stops, _ := rt.FakeSandboxStats(); stops != 1 {
 		t.Fatalf("expected the provider to be asked to stop it once, got %d", stops)
 	}
+}
+
+// TestReenrolDisconnectsPreviousMachineDaemon verifies that rotating a connected machine's
+// enrollment token and enrolling a new public key immediately evicts the previously connected
+// daemon so a revoked key cannot keep executing commands.
+func TestReenrolDisconnectsPreviousMachineDaemon(t *testing.T) {
+	rt := harness.Start(t)
+	rt.SetupOwner(t, "owner@example.com", "strong-password-123")
+
+	var created protocol.MachineTokenResponse
+	resp := rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines", protocol.CreateMachineRequest{
+		Name:   "rotate-box",
+		Agents: protocol.AllAgents(),
+	}, "", &created)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create machine: %d", resp.StatusCode)
+	}
+	rt.StartLoopbackDaemon(t, created.Machine.ID, created.Token)
+
+	var rotated protocol.MachineTokenResponse
+	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/machines/"+created.Machine.ID+"/token", nil, "", &rotated)
+	if resp.StatusCode != http.StatusOK || rotated.Token == "" {
+		t.Fatalf("rotate token: status=%d resp=%+v", resp.StatusCode, rotated)
+	}
+
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	resp = rt.DoJSON(t, rt.NewClient(t), http.MethodPost, "/v1/machines/"+created.Machine.ID+"/enrol", protocol.EnrolMachineRequest{
+		Token:     rotated.Token,
+		PublicKey: base64.StdEncoding.EncodeToString(pub2),
+	}, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-enrol: %d", resp.StatusCode)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var m protocol.Machine
+		rt.DoJSON(t, rt.Client, http.MethodGet, "/v1/machines/"+created.Machine.ID, nil, "", &m)
+		if !m.Online {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("expected old daemon connection to be disconnected after re-enrol")
 }
 
 // seconds is a number of seconds to give where a request takes it as optional.

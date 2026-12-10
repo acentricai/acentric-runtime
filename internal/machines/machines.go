@@ -177,22 +177,26 @@ func (s *MachineService) IssueToken(ctx context.Context, p protocol.Principal, i
 }
 
 // Enrol verifies a one-time enrollment token and stores the daemon's Ed25519 public key.
+// If the machine was already connected with a previous key, that connection is closed immediately.
 func (s *MachineService) Enrol(ctx context.Context, idOrName string, req protocol.EnrolMachineRequest) (protocol.EnrolMachineResponse, error) {
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
+		s.stateMu.Unlock()
 		return protocol.EnrolMachineResponse{}, err
 	}
 	nowMs := s.now().UnixMilli()
 	if rec.EnrolTokenHash == "" || req.Token == "" || !kit.ConstantTimeEqual(kit.HashToken(req.Token), rec.EnrolTokenHash) {
+		s.stateMu.Unlock()
 		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: invalid enrollment token", kit.ErrUnauthorized)
 	}
 	if rec.EnrolExpiresAt != nil && *rec.EnrolExpiresAt <= nowMs {
+		s.stateMu.Unlock()
 		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: enrollment token expired", kit.ErrUnauthorized)
 	}
 	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.PublicKey))
 	if err != nil || len(pub) != ed25519.PublicKeySize {
+		s.stateMu.Unlock()
 		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: publicKey must be base64-encoded 32-byte Ed25519 key", kit.ErrInvalidRequest)
 	}
 	rec.Enrolled = true
@@ -201,9 +205,15 @@ func (s *MachineService) Enrol(ctx context.Context, idOrName string, req protoco
 	rec.EnrolExpiresAt = nil
 	rec.EnrolledAt = &nowMs
 	if err := s.store.UpdateMachine(ctx, *rec); err != nil {
+		s.stateMu.Unlock()
 		return protocol.EnrolMachineResponse{}, err
 	}
-	return protocol.EnrolMachineResponse{ID: rec.ID}, nil
+	machineID := rec.ID
+	s.stateMu.Unlock()
+	if s.transport != nil {
+		s.transport.Disconnect(machineID)
+	}
+	return protocol.EnrolMachineResponse{ID: machineID}, nil
 }
 
 // VerifyDaemonAuth validates an Ed25519 signature over nonce for machineID.

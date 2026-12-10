@@ -416,6 +416,33 @@ func TestConnectedMachineEnrollmentAuthCommandsAndFiles(t *testing.T) {
 	if err != nil || total != 5 || string(data) != "world" {
 		t.Fatalf("ReadFileInternal = (%q, %d, %v), want (world, 5, nil)", data, total, err)
 	}
+
+	// Re-enrolling with a rotated token immediately disconnects the previous daemon connection
+	// and invalidates the previous public key.
+	rotated, err := svc.IssueToken(ctx, owner, created.Machine.ID)
+	if err != nil {
+		t.Fatalf("IssueToken: %v", err)
+	}
+	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey(2): %v", err)
+	}
+	if _, err := svc.Enrol(ctx, created.Machine.ID, protocol.EnrolMachineRequest{
+		Token:     rotated.Token,
+		PublicKey: base64.StdEncoding.EncodeToString(pub2),
+	}); err != nil {
+		t.Fatalf("re-Enrol: %v", err)
+	}
+	if _, online := transport.OnlineSince(created.Machine.ID); online {
+		t.Fatalf("expected previous daemon connection to be disconnected on re-enrol")
+	}
+	if _, err := svc.VerifyDaemonAuth(ctx, created.Machine.ID, nonce, sig); !errors.Is(err, kit.ErrUnauthorized) {
+		t.Fatalf("old key VerifyDaemonAuth err = %v, want ErrUnauthorized", err)
+	}
+	sig2 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv2, []byte(nonce)))
+	if _, err := svc.VerifyDaemonAuth(ctx, created.Machine.ID, nonce, sig2); err != nil {
+		t.Fatalf("new key VerifyDaemonAuth: %v", err)
+	}
 }
 
 type failingWakeProvider struct {
