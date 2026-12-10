@@ -18,8 +18,8 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
-	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
-	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/machines/daemon"
+	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 

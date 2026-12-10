@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
+	"github.com/acentricai/acentric-runtime/internal/machines/daemon"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 

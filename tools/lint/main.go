@@ -70,8 +70,7 @@ var substrateAdapters = map[string]bool{
 // legacyAdapters are pre-extraction adapter layers that still reference internal/core.
 // Each entry is retired as its vertical module is extracted.
 var legacyAdapters = map[string]bool{
-	"machine": true,
-	"ops":     true,
+	"ops": true,
 }
 
 func main() {

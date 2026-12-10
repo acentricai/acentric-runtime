@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
-	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
+	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/machines/daemon"
 )
 
 const (
@@ -104,7 +104,7 @@ type boatCmdResp struct {
 // 4. Installs acentric-machine, boot script, and systemd service, verifying clean un-enrolled disk,
 // 5. Saves snapshot via POST /saved-snapshots and polls until ready,
 // 6. Always deletes the temporary builder sandbox.
-func (b *BoatProvider) BuildTemplate(ctx context.Context, params core.TemplateBuildParams) (string, string, error) {
+func (b *BoatProvider) BuildTemplate(ctx context.Context, params machines.TemplateBuildParams) (string, string, error) {
 	snapName := params.SnapshotName
 	if snapName == "" {
 		snapName = "acentric-" + params.Name

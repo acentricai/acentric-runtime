@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -22,12 +22,12 @@ type FakeProvider struct {
 	listFails   bool
 	fails       map[string]error
 	holds       map[string]chan struct{}
-	onProvision func(params core.SandboxCreateParams)
+	onProvision func(params machines.SandboxCreateParams)
 	onStart     func(providerSandboxID string)
 	onStop      func(providerSandboxID string)
 }
 
-var _ core.SandboxProvider = (*FakeProvider)(nil)
+var _ machines.SandboxProvider = (*FakeProvider)(nil)
 
 func NewFakeProvider() *FakeProvider {
 	return &FakeProvider{
@@ -91,7 +91,7 @@ func (f *FakeProvider) wait(ctx context.Context, op string) error {
 	}
 }
 
-func (f *FakeProvider) SetHooks(onProvision func(core.SandboxCreateParams), onStart func(string), onStop func(string)) {
+func (f *FakeProvider) SetHooks(onProvision func(machines.SandboxCreateParams), onStart func(string), onStop func(string)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.onProvision = onProvision
@@ -126,7 +126,7 @@ func (f *FakeProvider) WhoAmI(_ context.Context, apiKey protocol.Secret, _ map[s
 	return "org:acme-sandboxes", nil
 }
 
-func (f *FakeProvider) Create(ctx context.Context, params core.SandboxCreateParams) (string, error) {
+func (f *FakeProvider) Create(ctx context.Context, params machines.SandboxCreateParams) (string, error) {
 	if err := f.wait(ctx, "create"); err != nil {
 		return "", err
 	}
@@ -217,22 +217,22 @@ func (f *FakeProvider) FailLists(fail bool) {
 }
 
 // List is the sandboxes it has with a label.
-func (f *FakeProvider) List(_ context.Context, _ protocol.Secret, _ map[string]string, label, value string) ([]core.ProviderSandbox, error) {
+func (f *FakeProvider) List(_ context.Context, _ protocol.Secret, _ map[string]string, label, value string) ([]machines.ProviderSandbox, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listFails {
 		return nil, errors.New("the fake provider can't be reached")
 	}
-	var found []core.ProviderSandbox
+	var found []machines.ProviderSandbox
 	for id, st := range f.sandboxes {
 		if f.labels[id][label] == value {
-			found = append(found, core.ProviderSandbox{ID: id, State: st, Labels: f.labels[id]})
+			found = append(found, machines.ProviderSandbox{ID: id, State: st, Labels: f.labels[id]})
 		}
 	}
 	return found, nil
 }
 
-func (f *FakeProvider) BuildTemplate(ctx context.Context, params core.TemplateBuildParams) (string, string, error) {
+func (f *FakeProvider) BuildTemplate(ctx context.Context, params machines.TemplateBuildParams) (string, string, error) {
 	if err := f.wait(ctx, "build"); err != nil {
 		return "", "", err
 	}

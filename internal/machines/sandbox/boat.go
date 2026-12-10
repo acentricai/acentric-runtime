@@ -1,4 +1,4 @@
-// Package sandbox provides core.SandboxProvider implementations.
+// Package sandbox provides machines.SandboxProvider implementations.
 // BoatProvider integrates with Boat (boat.dev) cloud sandboxes (machines/boat.md..machines/boat.md).
 package sandbox
 
@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -46,7 +46,7 @@ type BoatProvider struct {
 	scriptTimeout time.Duration
 }
 
-var _ core.SandboxProvider = (*BoatProvider)(nil)
+var _ machines.SandboxProvider = (*BoatProvider)(nil)
 
 // NewBoatProvider constructs a Boat cloud sandbox provider.
 func NewBoatProvider(opts BoatOptions) *BoatProvider {
@@ -127,11 +127,11 @@ func (e *boatError) Error() string { return e.Message }
 func (e *boatError) Unwrap() error {
 	switch e.Reason {
 	case "credential":
-		return core.ErrSandboxCredential
+		return machines.ErrSandboxCredential
 	case "gone":
-		return core.ErrSandboxGone
+		return machines.ErrSandboxGone
 	case "busy":
-		return core.ErrSandboxBusy
+		return machines.ErrSandboxBusy
 	}
 	return nil
 }
@@ -269,7 +269,7 @@ func (b *BoatProvider) WhoAmI(ctx context.Context, apiKey protocol.Secret, cfg m
 	return who, nil
 }
 
-func (b *BoatProvider) Create(ctx context.Context, params core.SandboxCreateParams) (string, error) {
+func (b *BoatProvider) Create(ctx context.Context, params machines.SandboxCreateParams) (string, error) {
 	if strings.TrimSpace(params.TemplateID) == "" {
 		return "", errors.New("A sandbox at Boat is made from a template of its account")
 	}
@@ -363,8 +363,8 @@ func (b *BoatProvider) Delete(ctx context.Context, apiKey protocol.Secret, cfg m
 }
 
 // List is the account's sandboxes that have a label, as Boat lists them a page at a time.
-func (b *BoatProvider) List(ctx context.Context, apiKey protocol.Secret, cfg map[string]string, label, value string) ([]core.ProviderSandbox, error) {
-	var found []core.ProviderSandbox
+func (b *BoatProvider) List(ctx context.Context, apiKey protocol.Secret, cfg map[string]string, label, value string) ([]machines.ProviderSandbox, error) {
+	var found []machines.ProviderSandbox
 	cursor := ""
 	for page := 0; page < 50; page++ {
 		q := url.Values{}
@@ -391,7 +391,7 @@ func (b *BoatProvider) List(ctx context.Context, apiKey protocol.Secret, cfg map
 			if sb.ID == "" {
 				continue
 			}
-			found = append(found, core.ProviderSandbox{ID: sb.ID, State: MapBoatState(sb.State), Labels: sb.Labels})
+			found = append(found, machines.ProviderSandbox{ID: sb.ID, State: MapBoatState(sb.State), Labels: sb.Labels})
 		}
 		if !res.PageInfo.HasMore || res.PageInfo.NextCursor == "" {
 			break

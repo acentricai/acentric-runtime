@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -22,7 +23,7 @@ type Deps struct {
 	Actors    *core.ActorService
 	Harness   *core.Harness
 	Settings  *core.SettingsService
-	Machines  *core.MachineService
+	Machines  *machines.MachineService
 	MachineWS MachineConnector
 	Ops       *core.OpsService
 	// Backups is the server's own backups: nil for one that keeps its database in Postgres.

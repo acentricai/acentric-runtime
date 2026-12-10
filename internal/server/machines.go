@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -177,7 +177,7 @@ func (s *Server) handleCreateMachine(w http.ResponseWriter, r *http.Request, p p
 
 func (s *Server) handleListMachines(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	q := r.URL.Query()
-	res, err := s.deps.Machines.ListMachines(r.Context(), p, core.MachineFilter{
+	res, err := s.deps.Machines.ListMachines(r.Context(), p, machines.MachineFilter{
 		Name:    q.Get("name"),
 		Kind:    q.Get("kind"),
 		Account: q.Get("account"),

@@ -1,4 +1,4 @@
-package core
+package machines
 
 // A machine's commands and files: run from outside (specs/machines/api.md), and by actors.
 
@@ -9,32 +9,33 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 func (s *MachineService) RunDirectCommand(ctx context.Context, p protocol.Principal, idOrName string, req protocol.RunMachineCommandRequest) (protocol.MachineCommand, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", kit.ErrForbidden)
 	}
 	if strings.TrimSpace(req.Command) == "" {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: command is required", ErrInvalidRequest)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: command is required", kit.ErrInvalidRequest)
 	}
 	cwd := req.Cwd
 	if cwd == "" {
 		cwd = "~"
 	}
 	if !strings.HasPrefix(cwd, "/") && cwd != "~" && !strings.HasPrefix(cwd, "~/") {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: cwd is a path that starts with / or ~", ErrInvalidRequest)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: cwd is a path that starts with / or ~", kit.ErrInvalidRequest)
 	}
 	if req.Timeout < 0 {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: timeout is a number of seconds", ErrInvalidRequest)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: timeout is a number of seconds", kit.ErrInvalidRequest)
 	}
 	wait := protocol.CommandWaitDefault
 	if req.Wait != nil {
 		wait = *req.Wait
 	}
 	if wait < 0 || wait > protocol.CommandWaitMax {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: wait is from 0 to %d seconds", ErrInvalidRequest, protocol.CommandWaitMax)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: wait is from 0 to %d seconds", kit.ErrInvalidRequest, protocol.CommandWaitMax)
 	}
 	rec, err := s.ensureOnline(ctx, idOrName)
 	if err != nil {
@@ -156,7 +157,7 @@ func (s *MachineService) waitDirect(machineID, cmdID string, wait func(ctx conte
 		endMs := s.now().UnixMilli()
 		cmd.EndedAt = &endMs
 		switch {
-		case errors.Is(err, ErrCommandLost):
+		case errors.Is(err, kit.ErrCommandLost):
 			cmd.Status = protocol.CommandLost
 			cmd.Error = err.Error()
 		case err != nil:
@@ -213,13 +214,13 @@ func (s *MachineService) ResumeCommands(ctx context.Context) error {
 
 func (s *MachineService) ListDirectCommands(ctx context.Context, p protocol.Principal, idOrName string, limit int) (protocol.MachineCommandListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.MachineCommandListResponse{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+		return protocol.MachineCommandListResponse{}, fmt.Errorf("%w: requires machines:run permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.MachineCommandListResponse{}, err
 	}
-	limit = clampLimit(limit)
+	limit = kit.ClampLimit(limit)
 	recs, err := s.store.ListMachineCommands(ctx, rec.ID, limit)
 	if err != nil {
 		return protocol.MachineCommandListResponse{}, err
@@ -234,10 +235,10 @@ func (s *MachineService) ListDirectCommands(ctx context.Context, p protocol.Prin
 // GetDirectCommand is a direct command, once it has ended or as it stands after wait.
 func (s *MachineService) GetDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string, wait int) (protocol.MachineCommand, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", kit.ErrForbidden)
 	}
 	if wait < 0 || wait > protocol.CommandWaitMax {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: wait is from 0 to %d seconds", ErrInvalidRequest, protocol.CommandWaitMax)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: wait is from 0 to %d seconds", kit.ErrInvalidRequest, protocol.CommandWaitMax)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
@@ -254,7 +255,7 @@ func (s *MachineService) GetDirectCommand(ctx context.Context, p protocol.Princi
 // stands after CommandStopWait. A machine that is not connected is asked when it connects.
 func (s *MachineService) StopDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string) (protocol.MachineCommand, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+		return protocol.MachineCommand{}, fmt.Errorf("%w: requires machines:run permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
@@ -279,14 +280,14 @@ func (s *MachineService) StopDirectCommand(ctx context.Context, p protocol.Princ
 
 func (s *MachineService) ReadMachineFile(ctx context.Context, p protocol.Principal, idOrName, path string, from, max int64) ([]byte, int64, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
-		return nil, 0, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+		return nil, 0, fmt.Errorf("%w: requires machines:run permission", kit.ErrForbidden)
 	}
 	return s.ReadFileInternal(ctx, idOrName, path, from, max)
 }
 
 func (s *MachineService) WriteMachineFile(ctx context.Context, p protocol.Principal, idOrName, path string, from int64, data []byte) (protocol.MachineFileWriteResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.MachineFileWriteResponse{}, fmt.Errorf("%w: requires machines:run permission", ErrForbidden)
+		return protocol.MachineFileWriteResponse{}, fmt.Errorf("%w: requires machines:run permission", kit.ErrForbidden)
 	}
 	size, err := s.WriteFileInternal(ctx, idOrName, path, from, data)
 	if err != nil {
@@ -315,7 +316,7 @@ func (s *MachineService) ExecOnMachine(ctx context.Context, idOrName string, req
 // restarted since (machines/daemon.md).
 func (s *MachineService) AwaitOnMachine(ctx context.Context, machineID, actorID, cmdID string) (MachineExecResult, error) {
 	if s.transport == nil {
-		return MachineExecResult{}, fmt.Errorf("%w: machine runtime unavailable", ErrUnavailable)
+		return MachineExecResult{}, fmt.Errorf("%w: machine runtime unavailable", kit.ErrUnavailable)
 	}
 	s.commandStarted(machineID)
 	defer s.commandEnded(machineID)
@@ -337,7 +338,7 @@ func (s *MachineService) StopCommandInternal(ctx context.Context, idOrName, acto
 
 func (s *MachineService) ReadFileInternal(ctx context.Context, idOrName, path string, from, max int64) ([]byte, int64, error) {
 	if strings.TrimSpace(path) == "" {
-		return nil, 0, fmt.Errorf("%w: path is required", ErrInvalidRequest)
+		return nil, 0, fmt.Errorf("%w: path is required", kit.ErrInvalidRequest)
 	}
 	if max <= 0 || max > maxFileChunkBytes {
 		max = maxFileChunkBytes
@@ -354,10 +355,10 @@ func (s *MachineService) ReadFileInternal(ctx context.Context, idOrName, path st
 
 func (s *MachineService) WriteFileInternal(ctx context.Context, idOrName, path string, from int64, data []byte) (int64, error) {
 	if strings.TrimSpace(path) == "" {
-		return 0, fmt.Errorf("%w: path is required", ErrInvalidRequest)
+		return 0, fmt.Errorf("%w: path is required", kit.ErrInvalidRequest)
 	}
 	if len(data) > maxFileChunkBytes {
-		return 0, fmt.Errorf("%w: file chunk exceeds 8 MiB limit", ErrTooLarge)
+		return 0, fmt.Errorf("%w: file chunk exceeds 8 MiB limit", kit.ErrTooLarge)
 	}
 	rec, err := s.ensureOnline(ctx, idOrName)
 	if err != nil {

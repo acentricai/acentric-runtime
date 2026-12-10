@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"

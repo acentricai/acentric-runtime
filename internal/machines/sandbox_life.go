@@ -1,4 +1,4 @@
-package core
+package machines
 
 // The lifecycle of sandboxes at their providers (machines/engine.md): templates built in
 // the background, sandboxes woken before a command, kept awake while commands run, and put to
@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -225,7 +226,7 @@ func (s *MachineService) sandboxAccount(ctx context.Context, accountID string) (
 	}
 	prov, ok := s.sandboxes.Get(acc.Provider)
 	if !ok {
-		return nil, nil, protocol.Secret{}, fmt.Errorf("%w: this server was not set up with the sandbox provider %s", ErrUnavailable, acc.Provider)
+		return nil, nil, protocol.Secret{}, fmt.Errorf("%w: this server was not set up with the sandbox provider %s", kit.ErrUnavailable, acc.Provider)
 	}
 	return prov, acc, s.openSandboxKey(acc.SealedAPIKey), nil
 }
@@ -265,7 +266,7 @@ func (s *MachineService) needsWake(rec *MachineRecord) bool {
 
 // asleepError is what a command is refused with when its sandbox cannot be had.
 func asleepError(name, why string) error {
-	return fmt.Errorf("%w: your machine, %s, %s", ErrMachineOffline, name, why)
+	return fmt.Errorf("%w: your machine, %s, %s", kit.ErrMachineOffline, name, why)
 }
 
 // doWakeSandbox makes sure a sandbox is up, and will stay up: a running one has its idle time
@@ -574,7 +575,7 @@ func rebuildSnapshotName(first string, current *string) string {
 // startTemplateBuild stores a template as building, and builds it in the background. It is
 // answered with the template as it is building.
 func (s *MachineService) startTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, name string, base bool, script string) (SandboxTemplateRecord, error) {
-	idHex, _ := randomHex(13)
+	idHex, _ := kit.RandomHex(13)
 	rec := SandboxTemplateRecord{
 		ID:        "tpl_" + idHex,
 		AccountID: acc.ID,
@@ -783,18 +784,18 @@ func (s *MachineService) baseTemplate(ctx context.Context, prov SandboxProvider,
 	}
 	if found == nil || found.Status != "building" {
 		if !s.hasLinuxBinary() {
-			return nil, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
+			return nil, fmt.Errorf("%w: %s", kit.ErrUnavailable, noLinuxBinary)
 		}
 		if found != nil {
 			if err := s.removeTemplate(ctx, prov, acc, found); err != nil {
 				return nil, err
 			}
 		}
-		if _, err := s.startTemplateBuild(ctx, prov, acc, baseTemplateName, true, ""); err != nil && !errors.Is(err, ErrNameTaken) {
+		if _, err := s.startTemplateBuild(ctx, prov, acc, baseTemplateName, true, ""); err != nil && !errors.Is(err, kit.ErrNameTaken) {
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("%w: the account's %s template is being built, which takes a few minutes: make the sandbox again once it is ready", ErrConflict, baseTemplateName)
+	return nil, fmt.Errorf("%w: the account's %s template is being built, which takes a few minutes: make the sandbox again once it is ready", kit.ErrConflict, baseTemplateName)
 }
 
 // removeTemplate stops a template's build, deletes its snapshot at its provider, and forgets
@@ -809,7 +810,7 @@ func (s *MachineService) removeTemplate(ctx context.Context, prov SandboxProvide
 		key := s.openSandboxKey(acc.SealedAPIKey)
 		if err := prov.DeleteTemplate(ctx, key, acc.Config, *tpl.ProviderTemplateID); err != nil {
 			if !errors.Is(err, ErrSandboxCredential) {
-				return fmt.Errorf("%w: the template could not be deleted at %s, and was kept: try again (%v)", ErrSandboxProviderError, prov.Describe().Name, err)
+				return fmt.Errorf("%w: the template could not be deleted at %s, and was kept: try again (%v)", kit.ErrSandboxProviderError, prov.Describe().Name, err)
 			}
 			slog.Warn("a sandbox template was left at its provider: it refused the account's credential", "template", tpl.Name)
 		}
@@ -822,7 +823,7 @@ func (s *MachineService) removeTemplate(ctx context.Context, prov SandboxProvide
 // it no longer has, and `unknown` for each when the provider could not be asked.
 func (s *MachineService) ListAccountSandboxes(ctx context.Context, p protocol.Principal, accountIDOrName string) (protocol.MachineListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.MachineListResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.MachineListResponse{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
 	if err != nil {
@@ -892,5 +893,5 @@ func sizeOf(desc protocol.SandboxProvider, asked string) (string, error) {
 	for i, size := range desc.Sizes {
 		sizes[i] = fmt.Sprintf("%s (%d vCPU, %d GB)", size.ID, size.VCPU, size.MemoryGB)
 	}
-	return "", fmt.Errorf("%w: %s has no size %q. Its sizes: %s", ErrInvalidRequest, desc.Name, id, strings.Join(sizes, ", "))
+	return "", fmt.Errorf("%w: %s has no size %q. Its sizes: %s", kit.ErrInvalidRequest, desc.Name, id, strings.Join(sizes, ", "))
 }

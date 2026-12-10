@@ -28,9 +28,10 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
 	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
-	"github.com/acentricai/acentric-runtime/internal/machine"
-	"github.com/acentricai/acentric-runtime/internal/machine/install"
-	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/machines/hub"
+	"github.com/acentricai/acentric-runtime/internal/machines/install"
+	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -157,8 +158,8 @@ type Runtime struct {
 	actorSvc      *core.ActorService
 	harnessSvc    *core.Harness
 	settingsSvc   *core.SettingsService
-	machineSvc    *core.MachineService
-	machineHub    *machine.Hub
+	machineSvc    *machines.MachineService
+	machineHub    *hub.Hub
 	fakeSandbox   *sandbox.FakeProvider
 	opsSvc        *core.OpsService
 	backups       *backups.Control
@@ -396,7 +397,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			TaskFloor:          opts.TaskFloor,
 		},
 	)
-	machineHub := machine.NewHub()
+	machineHub := hub.NewHub()
 	fakeSandbox := sandbox.NewFakeProvider()
 	boatOpts := sandbox.BoatOptions{
 		BaseURL:      opts.BoatURL,
@@ -404,8 +405,8 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		StartTimeout: 5 * time.Second,
 		SaveTimeout:  5 * time.Second,
 	}
-	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(boatOpts), fakeSandbox)
-	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, "", rt.Now)
+	sandboxReg := machines.NewSandboxProviderRegistry(sandbox.NewBoatProvider(boatOpts), fakeSandbox)
+	machineSvc := machines.NewMachineService(store, sealer, machineHub, sandboxReg, "", rt.Now)
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 

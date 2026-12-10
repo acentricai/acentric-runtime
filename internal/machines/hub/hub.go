@@ -1,5 +1,5 @@
 // Package machine implements the Engine <-> acentric-machine multiplexed WebSocket hub.
-package machine
+package hub
 
 import (
 	"context"
@@ -16,11 +16,12 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
+	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-// Hub implements core.MachineTransport by holding authenticated WebSocket connections from daemons.
+// Hub implements machines.MachineTransport by holding authenticated WebSocket connections from daemons.
 //
 // A command is waited for by its machine, not by a connection: a connection that is lost loses
 // nothing. On every connection the daemon says what runs and what ended; a command the hub
@@ -37,7 +38,7 @@ type Hub struct {
 	// exec not yet on its way), by machine and command: the wait begins with its stop wanted.
 	stopsAhead map[string]map[string]bool
 	auth       DaemonAuthenticator
-	toolHost   core.ToolProxyHandler
+	toolHost   machines.ToolProxyHandler
 	// silence is how long a connection its daemon says nothing on is kept. A daemon pings well
 	// within it; one that stopped, as a sandbox that slept, is given up, so that the machine is
 	// seen offline and woken again.
@@ -49,12 +50,12 @@ const DefaultSilenceTimeout = 45 * time.Second
 
 // DaemonAuthenticator verifies Ed25519 handshakes and records online/offline state.
 type DaemonAuthenticator interface {
-	VerifyDaemonAuth(ctx context.Context, idOrName, nonce, sigB64 string) (*core.MachineRecord, error)
+	VerifyDaemonAuth(ctx context.Context, idOrName, nonce, sigB64 string) (*machines.MachineRecord, error)
 	MarkDaemonOnline(ctx context.Context, machineID string, info protocol.DaemonInfo) error
 	MarkDaemonOffline(ctx context.Context, machineID string)
 }
 
-var _ core.MachineTransport = (*Hub)(nil)
+var _ machines.MachineTransport = (*Hub)(nil)
 
 // NewHub constructs a Machine WebSocket Hub.
 func NewHub() *Hub {
@@ -77,7 +78,7 @@ func (h *Hub) SetSilenceTimeout(d time.Duration) {
 }
 
 // Bind wires the MachineService authenticator and Harness ToolProxyHandler onto the Hub.
-func (h *Hub) Bind(auth DaemonAuthenticator, toolHost core.ToolProxyHandler) {
+func (h *Hub) Bind(auth DaemonAuthenticator, toolHost machines.ToolProxyHandler) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.auth = auth
@@ -343,7 +344,7 @@ func (h *Hub) getConn(machineID string) (*daemonConn, error) {
 	dc := h.conns[machineID]
 	h.mu.RUnlock()
 	if dc == nil {
-		return nil, fmt.Errorf("%w: machine %q is offline", core.ErrMachineOffline, machineID)
+		return nil, fmt.Errorf("%w: machine %q is offline", kit.ErrMachineOffline, machineID)
 	}
 	return dc, nil
 }
@@ -484,7 +485,7 @@ func (h *Hub) sendExec(ctx context.Context, dc *daemonConn, machineID string, w 
 		// machine has it.
 		stop = w.stopWanted
 	case resp.Type == "exec_started":
-		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: %s", core.ErrMachineRefused, resp.Error))
+		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: %s", kit.ErrMachineRefused, resp.Error))
 	}
 	h.cmdMu.Unlock()
 	if told != nil {
@@ -532,7 +533,7 @@ func (h *Hub) settle(dc *daemonConn, hello protocol.DaemonFrame) {
 		case !w.started:
 			again = append(again, w)
 		default:
-			h.settleWait(dc.machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine no longer has it: the machine restarted, or its folder was removed", core.ErrCommandLost))
+			h.settleWait(dc.machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine no longer has it: the machine restarted, or its folder was removed", kit.ErrCommandLost))
 		}
 	}
 	h.cmdMu.Unlock()
@@ -553,7 +554,7 @@ func (h *Hub) ended(dc *daemonConn, f protocol.DaemonFrame) {
 	if w := h.commands[dc.machineID][commandKey(f.ActorID, f.Task)]; w != nil {
 		var err error
 		if f.Status == protocol.CommandLost {
-			err = fmt.Errorf("%w: it is gone and left no exit status: its machine restarted, or it was killed from outside", core.ErrCommandLost)
+			err = fmt.Errorf("%w: it is gone and left no exit status: its machine restarted, or it was killed from outside", kit.ErrCommandLost)
 		}
 		h.settleWait(dc.machineID, w, f, err)
 	}
@@ -563,7 +564,7 @@ func (h *Hub) ended(dc *daemonConn, f protocol.DaemonFrame) {
 }
 
 // outcome waits for a command's end, or for ctx: a wait that is given up is forgotten.
-func (h *Hub) outcome(ctx context.Context, machineID string, w *commandWait) (core.MachineExecResult, error) {
+func (h *Hub) outcome(ctx context.Context, machineID string, w *commandWait) (machines.MachineExecResult, error) {
 	select {
 	case <-w.done:
 	case <-ctx.Done():
@@ -579,18 +580,18 @@ func (h *Hub) outcome(ctx context.Context, machineID string, w *commandWait) (co
 		select {
 		case <-w.done:
 		default:
-			return core.MachineExecResult{}, ctx.Err()
+			return machines.MachineExecResult{}, ctx.Err()
 		}
 	}
 	if w.err != nil {
-		return core.MachineExecResult{}, w.err
+		return machines.MachineExecResult{}, w.err
 	}
 	f := w.ending
 	exit := 0
 	if f.Exit != nil {
 		exit = *f.Exit
 	}
-	return core.MachineExecResult{
+	return machines.MachineExecResult{
 		Status:    f.Status,
 		StoppedBy: f.StoppedBy,
 		Exit:      exit,
@@ -604,10 +605,10 @@ func (h *Hub) outcome(ctx context.Context, machineID string, w *commandWait) (co
 	}, nil
 }
 
-func (h *Hub) RunCommand(ctx context.Context, machineID string, req core.MachineExecRequest) (core.MachineExecResult, error) {
+func (h *Hub) RunCommand(ctx context.Context, machineID string, req machines.MachineExecRequest) (machines.MachineExecResult, error) {
 	dc, err := h.getConn(machineID)
 	if err != nil {
-		return core.MachineExecResult{}, err
+		return machines.MachineExecResult{}, err
 	}
 	actorID := req.ActorID
 	if actorID == "" {
@@ -639,7 +640,7 @@ func (h *Hub) RunCommand(ctx context.Context, machineID string, req core.Machine
 	return h.outcome(ctx, machineID, w)
 }
 
-func (h *Hub) AwaitCommand(ctx context.Context, machineID, actorID, cmdID string) (core.MachineExecResult, error) {
+func (h *Hub) AwaitCommand(ctx context.Context, machineID, actorID, cmdID string) (machines.MachineExecResult, error) {
 	w, _ := h.wait(machineID, actorID, cmdID, protocol.DaemonFrame{}, true, nil)
 	return h.outcome(ctx, machineID, w)
 }
@@ -671,7 +672,7 @@ func (h *Hub) Forget(machineID string) {
 	h.cmdMu.Lock()
 	defer h.cmdMu.Unlock()
 	for _, w := range h.commands[machineID] {
-		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine was removed", core.ErrCommandLost))
+		h.settleWait(machineID, w, protocol.DaemonFrame{}, fmt.Errorf("%w: its machine was removed", kit.ErrCommandLost))
 	}
 	delete(h.commands, machineID)
 	delete(h.stopsAhead, machineID)
@@ -689,7 +690,7 @@ func (h *Hub) ReadFile(ctx context.Context, machineID, path string, from, max in
 		Max:  max,
 	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", core.ErrMachineRefused, err)
+		return nil, 0, fmt.Errorf("%w: %v", kit.ErrMachineRefused, err)
 	}
 	data, err := base64.StdEncoding.DecodeString(resp.Data)
 	if err != nil {
@@ -710,7 +711,7 @@ func (h *Hub) WriteFile(ctx context.Context, machineID, path string, from int64,
 		Data: base64.StdEncoding.EncodeToString(data),
 	})
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", core.ErrMachineRefused, err)
+		return 0, fmt.Errorf("%w: %v", kit.ErrMachineRefused, err)
 	}
 	return resp.Size, nil
 }

@@ -1,4 +1,4 @@
-package core
+package machines
 
 import (
 	"context"
@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -23,11 +25,12 @@ const (
 // sandbox providers/accounts/templates/sandboxes, coalesced auto-wake, and idle sleep.
 type MachineService struct {
 	store     Store
-	sealer    Sealer
+	agents    AgentResolver
+	sealer    kit.Sealer
 	transport MachineTransport
 	sandboxes *SandboxProviderRegistry
-	binaries  MachineBinaryProvider
-	audit     AuditRecorder
+	binaries  kit.MachineBinaryProvider
+	audit     kit.AuditRecorder
 	serverURL string
 	now       func() time.Time
 
@@ -45,7 +48,7 @@ type MachineService struct {
 // NewMachineService constructs a MachineService.
 func NewMachineService(
 	store Store,
-	sealer Sealer,
+	sealer kit.Sealer,
 	transport MachineTransport,
 	sandboxes *SandboxProviderRegistry,
 	serverURL string,
@@ -57,8 +60,13 @@ func NewMachineService(
 	if sandboxes == nil {
 		sandboxes = NewSandboxProviderRegistry()
 	}
+	var agents AgentResolver
+	if ar, ok := store.(AgentResolver); ok {
+		agents = ar
+	}
 	return &MachineService{
 		store:     store,
+		agents:    agents,
 		sealer:    sealer,
 		transport: transport,
 		sandboxes: sandboxes,
@@ -70,8 +78,18 @@ func NewMachineService(
 	}
 }
 
+// SetAgentResolver attaches an explicit AgentResolver (otherwise derived from store when implemented).
+func (s *MachineService) SetAgentResolver(r AgentResolver) { s.agents = r }
+
+func (s *MachineService) resolveAgentID(ctx context.Context, idOrName string) (string, error) {
+	if s.agents == nil {
+		return "", fmt.Errorf("%w: agent lookup unavailable", kit.ErrUnavailable)
+	}
+	return s.agents.ResolveAgentID(ctx, idOrName)
+}
+
 // SetOps attaches audit logging and bundled machine binary downloads for daemon upgrades.
-func (s *MachineService) SetOps(audit AuditRecorder, binaries MachineBinaryProvider) {
+func (s *MachineService) SetOps(audit kit.AuditRecorder, binaries kit.MachineBinaryProvider) {
 	s.audit = audit
 	s.binaries = binaries
 }
@@ -80,21 +98,21 @@ func (s *MachineService) SetOps(audit AuditRecorder, binaries MachineBinaryProvi
 
 func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal, req protocol.CreateMachineRequest) (protocol.MachineTokenResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	name := strings.TrimSpace(req.Name)
-	if !isValidSlug(name) {
-		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: invalid machine name %q", ErrInvalidRequest, req.Name)
+	if !kit.IsValidSlug(name) {
+		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: invalid machine name %q", kit.ErrInvalidRequest, req.Name)
 	}
 	agents, err := s.resolveAgents(ctx, req.Agents)
 	if err != nil {
 		return protocol.MachineTokenResponse{}, err
 	}
-	idHex, err := randomHex(13)
+	idHex, err := kit.RandomHex(13)
 	if err != nil {
 		return protocol.MachineTokenResponse{}, err
 	}
-	rawTok, err := randomHex(24)
+	rawTok, err := kit.RandomHex(24)
 	if err != nil {
 		return protocol.MachineTokenResponse{}, err
 	}
@@ -105,7 +123,7 @@ func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal
 		Name:           name,
 		Kind:           protocol.MachineConnected,
 		Agents:         agents,
-		EnrolTokenHash: hashToken(rawTok),
+		EnrolTokenHash: kit.HashToken(rawTok),
 		EnrolExpiresAt: &exp,
 		CreatedAt:      now.UnixMilli(),
 		LastActivityAt: now.UnixMilli(),
@@ -125,7 +143,7 @@ func (s *MachineService) CreateMachine(ctx context.Context, p protocol.Principal
 
 func (s *MachineService) IssueToken(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineTokenResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -134,14 +152,14 @@ func (s *MachineService) IssueToken(ctx context.Context, p protocol.Principal, i
 		return protocol.MachineTokenResponse{}, err
 	}
 	if rec.Kind != protocol.MachineConnected {
-		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: enrollment tokens are only issued for connected machines", ErrConflict)
+		return protocol.MachineTokenResponse{}, fmt.Errorf("%w: enrollment tokens are only issued for connected machines", kit.ErrConflict)
 	}
-	rawTok, err := randomHex(24)
+	rawTok, err := kit.RandomHex(24)
 	if err != nil {
 		return protocol.MachineTokenResponse{}, err
 	}
 	exp := s.now().Add(enrolTokenTTL).UnixMilli()
-	rec.EnrolTokenHash = hashToken(rawTok)
+	rec.EnrolTokenHash = kit.HashToken(rawTok)
 	rec.EnrolExpiresAt = &exp
 	if err := s.store.UpdateMachine(ctx, *rec); err != nil {
 		return protocol.MachineTokenResponse{}, err
@@ -162,15 +180,15 @@ func (s *MachineService) Enrol(ctx context.Context, idOrName string, req protoco
 		return protocol.EnrolMachineResponse{}, err
 	}
 	nowMs := s.now().UnixMilli()
-	if rec.EnrolTokenHash == "" || req.Token == "" || !constantTimeEqual(hashToken(req.Token), rec.EnrolTokenHash) {
-		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: invalid enrollment token", ErrUnauthorized)
+	if rec.EnrolTokenHash == "" || req.Token == "" || !kit.ConstantTimeEqual(kit.HashToken(req.Token), rec.EnrolTokenHash) {
+		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: invalid enrollment token", kit.ErrUnauthorized)
 	}
 	if rec.EnrolExpiresAt != nil && *rec.EnrolExpiresAt <= nowMs {
-		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: enrollment token expired", ErrUnauthorized)
+		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: enrollment token expired", kit.ErrUnauthorized)
 	}
 	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.PublicKey))
 	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: publicKey must be base64-encoded 32-byte Ed25519 key", ErrInvalidRequest)
+		return protocol.EnrolMachineResponse{}, fmt.Errorf("%w: publicKey must be base64-encoded 32-byte Ed25519 key", kit.ErrInvalidRequest)
 	}
 	rec.Enrolled = true
 	rec.PublicKey = pub
@@ -190,14 +208,14 @@ func (s *MachineService) VerifyDaemonAuth(ctx context.Context, idOrName, nonce, 
 		return nil, err
 	}
 	if !rec.Enrolled || len(rec.PublicKey) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("%w: machine is not enrolled", ErrUnauthorized)
+		return nil, fmt.Errorf("%w: machine is not enrolled", kit.ErrUnauthorized)
 	}
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
 	if err != nil || len(sig) != ed25519.SignatureSize {
-		return nil, fmt.Errorf("%w: malformed Ed25519 signature", ErrUnauthorized)
+		return nil, fmt.Errorf("%w: malformed Ed25519 signature", kit.ErrUnauthorized)
 	}
 	if !ed25519.Verify(ed25519.PublicKey(rec.PublicKey), []byte(nonce), sig) {
-		return nil, fmt.Errorf("%w: signature verification failed", ErrUnauthorized)
+		return nil, fmt.Errorf("%w: signature verification failed", kit.ErrUnauthorized)
 	}
 	return rec, nil
 }
@@ -253,10 +271,10 @@ const machineListMax = 100
 
 func (s *MachineService) ListMachines(ctx context.Context, p protocol.Principal, f MachineFilter) (protocol.MachineListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.MachineListResponse{}, fmt.Errorf("%w: requires machines:manage or machines:run permission", ErrForbidden)
+		return protocol.MachineListResponse{}, fmt.Errorf("%w: requires machines:manage or machines:run permission", kit.ErrForbidden)
 	}
 	if len(f.Agents) > machineListMax || len(f.Actors) > machineListMax {
-		return protocol.MachineListResponse{}, fmt.Errorf("%w: at most %d agents and %d actors", ErrInvalidRequest, machineListMax, machineListMax)
+		return protocol.MachineListResponse{}, fmt.Errorf("%w: at most %d agents and %d actors", kit.ErrInvalidRequest, machineListMax, machineListMax)
 	}
 	recs, err := s.store.ListMachines(ctx, f.Name, f.Kind, f.Account)
 	if err != nil {
@@ -265,14 +283,14 @@ func (s *MachineService) ListMachines(ctx context.Context, p protocol.Principal,
 	if len(f.Agents) > 0 || len(f.Actors) > 0 {
 		agentIDs := make([]string, 0, len(f.Agents))
 		for _, a := range f.Agents {
-			agent, err := s.store.GetAgent(ctx, a)
-			if errors.Is(err, ErrNotFound) {
-				return protocol.MachineListResponse{}, fmt.Errorf("%w: there is no agent %s", ErrNotFound, a)
+			agentID, err := s.resolveAgentID(ctx, a)
+			if errors.Is(err, kit.ErrNotFound) {
+				return protocol.MachineListResponse{}, fmt.Errorf("%w: there is no agent %s", kit.ErrNotFound, a)
 			}
 			if err != nil {
 				return protocol.MachineListResponse{}, err
 			}
-			agentIDs = append(agentIDs, agent.ID)
+			agentIDs = append(agentIDs, agentID)
 		}
 		used, err := s.store.MachinesOfActors(ctx, agentIDs, f.Actors)
 		if err != nil {
@@ -309,16 +327,16 @@ func (s *MachineService) resolveAgents(ctx context.Context, given *protocol.Mach
 	ids := make([]string, 0, len(given.IDs))
 	seen := make(map[string]bool, len(given.IDs))
 	for _, a := range given.IDs {
-		agent, err := s.store.GetAgent(ctx, strings.TrimSpace(a))
-		if errors.Is(err, ErrNotFound) {
-			return protocol.MachineAgents{}, fmt.Errorf("%w: there is no agent %s", ErrInvalidRequest, a)
+		agentID, err := s.resolveAgentID(ctx, strings.TrimSpace(a))
+		if errors.Is(err, kit.ErrNotFound) {
+			return protocol.MachineAgents{}, fmt.Errorf("%w: there is no agent %s", kit.ErrInvalidRequest, a)
 		}
 		if err != nil {
 			return protocol.MachineAgents{}, err
 		}
-		if !seen[agent.ID] {
-			seen[agent.ID] = true
-			ids = append(ids, agent.ID)
+		if !seen[agentID] {
+			seen[agentID] = true
+			ids = append(ids, agentID)
 		}
 	}
 	return protocol.MachineAgents{IDs: ids}, nil
@@ -326,7 +344,7 @@ func (s *MachineService) resolveAgents(ctx context.Context, given *protocol.Mach
 
 func (s *MachineService) GetMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermMachinesRun) {
-		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage or machines:run permission", ErrForbidden)
+		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage or machines:run permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
@@ -337,7 +355,7 @@ func (s *MachineService) GetMachine(ctx context.Context, p protocol.Principal, i
 
 func (s *MachineService) UpdateMachine(ctx context.Context, p protocol.Principal, idOrName string, req protocol.UpdateMachineRequest) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -347,8 +365,8 @@ func (s *MachineService) UpdateMachine(ctx context.Context, p protocol.Principal
 	}
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
-		if !isValidSlug(n) {
-			return protocol.Machine{}, fmt.Errorf("%w: invalid machine name %q", ErrInvalidRequest, *req.Name)
+		if !kit.IsValidSlug(n) {
+			return protocol.Machine{}, fmt.Errorf("%w: invalid machine name %q", kit.ErrInvalidRequest, *req.Name)
 		}
 		rec.Name = n
 	}
@@ -362,7 +380,7 @@ func (s *MachineService) UpdateMachine(ctx context.Context, p protocol.Principal
 	}
 	if req.IdleTimeoutSeconds != nil {
 		if rec.Kind != protocol.MachineSandbox || rec.Sandbox == nil {
-			return protocol.Machine{}, fmt.Errorf("%w: idleTimeoutSeconds applies only to sandboxes", ErrInvalidRequest)
+			return protocol.Machine{}, fmt.Errorf("%w: idleTimeoutSeconds applies only to sandboxes", kit.ErrInvalidRequest)
 		}
 		if err := checkIdle(*req.IdleTimeoutSeconds); err != nil {
 			return protocol.Machine{}, err
@@ -377,7 +395,7 @@ func (s *MachineService) UpdateMachine(ctx context.Context, p protocol.Principal
 
 func (s *MachineService) DeleteMachine(ctx context.Context, p protocol.Principal, idOrName string, force bool) error {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
@@ -407,14 +425,14 @@ func (s *MachineService) DeleteMachine(ctx context.Context, p protocol.Principal
 // UpgradeMachine upgrades a single online machine daemon to the server's current version (machines/api.md).
 func (s *MachineService) UpgradeMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineUpdate, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.MachineUpdate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
+		return protocol.MachineUpdate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.MachineUpdate{}, err
 	}
 	if s.transport == nil || !s.transport.IsOnline(rec.ID) {
-		return protocol.MachineUpdate{}, fmt.Errorf("%w: machine %q is offline", ErrMachineOffline, rec.Name)
+		return protocol.MachineUpdate{}, fmt.Errorf("%w: machine %q is offline", kit.ErrMachineOffline, rec.Name)
 	}
 	upd := s.upgradeOneOnline(ctx, p, rec)
 	return upd, nil
@@ -423,7 +441,7 @@ func (s *MachineService) UpgradeMachine(ctx context.Context, p protocol.Principa
 // BulkUpgradeMachines upgrades all outdated online machines to the server's current version (machines/api.md).
 func (s *MachineService) BulkUpgradeMachines(ctx context.Context, p protocol.Principal) (protocol.BulkMachineUpgradeResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.BulkMachineUpgradeResponse{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
+		return protocol.BulkMachineUpgradeResponse{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", kit.ErrForbidden)
 	}
 	recs, err := s.store.ListMachines(ctx, "", "", "")
 	if err != nil {
@@ -528,7 +546,7 @@ func (s *MachineService) ensureOnline(ctx context.Context, idOrName string) (*Ma
 	if rec.Kind == protocol.MachineSandbox && rec.Sandbox != nil && rec.Sandbox.ProviderSandboxID == nil {
 		return nil, asleepError(rec.Name, "is a sandbox that is still being made: nothing was run. Try again shortly.")
 	}
-	return nil, fmt.Errorf("%w: machine %q is offline", ErrMachineOffline, rec.Name)
+	return nil, fmt.Errorf("%w: machine %q is offline", kit.ErrMachineOffline, rec.Name)
 }
 
 // wakeSandbox wakes a sandbox once for every command that asks at the same time, in its turn
@@ -564,7 +582,7 @@ func (s *MachineService) wakeSandbox(ctx context.Context, rec *MachineRecord) er
 // credential the provider refuses is left at the provider.
 func (s *MachineService) destroySandboxCompute(ctx context.Context, rec *MachineRecord) error {
 	prov, acc, key, err := s.sandboxAccount(ctx, rec.Sandbox.Account)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, kit.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -576,7 +594,7 @@ func (s *MachineService) destroySandboxCompute(ctx context.Context, rec *Machine
 	} else {
 		found, err := prov.List(ctx, key, acc.Config, LabelMachine, rec.ID)
 		if err != nil && !errors.Is(err, ErrSandboxCredential) {
-			return fmt.Errorf("%w: the sandbox could not be deleted at %s, and nothing was removed: try again (%v)", ErrSandboxProviderError, prov.Describe().Name, err)
+			return fmt.Errorf("%w: the sandbox could not be deleted at %s, and nothing was removed: try again (%v)", kit.ErrSandboxProviderError, prov.Describe().Name, err)
 		}
 		for _, sb := range found {
 			if sb.Labels == nil || sb.Labels[LabelMachine] == rec.ID {
@@ -590,7 +608,7 @@ func (s *MachineService) destroySandboxCompute(ctx context.Context, rec *Machine
 				slog.Warn("a sandbox was left at its provider: it refused the account's credential", "machine", rec.ID)
 				continue
 			}
-			return fmt.Errorf("%w: the sandbox could not be deleted at %s, and nothing was removed: try again (%v)", ErrSandboxProviderError, prov.Describe().Name, err)
+			return fmt.Errorf("%w: the sandbox could not be deleted at %s, and nothing was removed: try again (%v)", kit.ErrSandboxProviderError, prov.Describe().Name, err)
 		}
 	}
 	return nil
@@ -598,7 +616,7 @@ func (s *MachineService) destroySandboxCompute(ctx context.Context, rec *Machine
 
 func (s *MachineService) runTemplateBuild(ctx context.Context, prov SandboxProvider, acc SandboxAccountRecord, rec SandboxTemplateRecord, snapName string, onOutput func(string)) (string, string, error) {
 	key := s.openSandboxKey(acc.SealedAPIKey)
-	tryKey, _ := randomHex(6)
+	tryKey, _ := kit.RandomHex(6)
 	return prov.BuildTemplate(ctx, TemplateBuildParams{
 		APIKey:       key,
 		Config:       acc.Config,
@@ -735,4 +753,18 @@ func toMachineCommandDTO(r MachineCommandRecord) protocol.MachineCommand {
 		StartedAt: r.StartedAt,
 		EndedAt:   r.EndedAt,
 	}
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	return maps.Clone(in)
 }

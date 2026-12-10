@@ -1,4 +1,4 @@
-package core
+package machines
 
 // Sandbox providers, their accounts, templates and sandboxes (specs/machines/api.md, engine.md).
 
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -20,30 +21,30 @@ func (s *MachineService) ListSandboxProviders() []protocol.SandboxProvider {
 func (s *MachineService) GetSandboxProvider(id string) (protocol.SandboxProvider, error) {
 	p, ok := s.sandboxes.Get(id)
 	if !ok {
-		return protocol.SandboxProvider{}, fmt.Errorf("%w: sandbox provider %q not found", ErrNotFound, id)
+		return protocol.SandboxProvider{}, fmt.Errorf("%w: sandbox provider %q not found", kit.ErrNotFound, id)
 	}
 	return p.Describe(), nil
 }
 
 func (s *MachineService) CreateSandboxAccount(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxAccountRequest) (protocol.SandboxAccount, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	prov, ok := s.sandboxes.Get(req.Provider)
 	if !ok {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox provider %q not found", ErrNotFound, req.Provider)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox provider %q not found", kit.ErrNotFound, req.Provider)
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox account name is required", ErrInvalidRequest)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox account name is required", kit.ErrInvalidRequest)
 	}
 	if strings.TrimSpace(req.APIKey) == "" {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: apiKey is required for provider %q", ErrInvalidRequest, req.Provider)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: apiKey is required for provider %q", kit.ErrInvalidRequest, req.Provider)
 	}
 
 	label, err := prov.WhoAmI(ctx, protocol.NewSecret(req.APIKey), req.Config)
 	if err != nil {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: %v", kit.ErrSandboxProviderError, err)
 	}
 
 	var sealed []byte
@@ -53,7 +54,7 @@ func (s *MachineService) CreateSandboxAccount(ctx context.Context, p protocol.Pr
 			return protocol.SandboxAccount{}, err
 		}
 	}
-	idHex, _ := randomHex(13)
+	idHex, _ := kit.RandomHex(13)
 	var labelPtr *string
 	if label != "" {
 		labelPtr = &label
@@ -84,7 +85,7 @@ func (s *MachineService) CreateSandboxAccount(ctx context.Context, p protocol.Pr
 
 func (s *MachineService) ListSandboxAccounts(ctx context.Context, p protocol.Principal, provider string) (protocol.SandboxAccountListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxAccountListResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxAccountListResponse{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	recs, err := s.store.ListSandboxAccounts(ctx, provider)
 	if err != nil {
@@ -103,7 +104,7 @@ func (s *MachineService) ListSandboxAccounts(ctx context.Context, p protocol.Pri
 
 func (s *MachineService) GetSandboxAccount(ctx context.Context, p protocol.Principal, idOrName string) (protocol.SandboxAccount, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetSandboxAccount(ctx, idOrName)
 	if err != nil {
@@ -114,7 +115,7 @@ func (s *MachineService) GetSandboxAccount(ctx context.Context, p protocol.Princ
 
 func (s *MachineService) UpdateSandboxAccount(ctx context.Context, p protocol.Principal, idOrName string, req protocol.UpdateSandboxAccountRequest) (protocol.SandboxAccount, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetSandboxAccount(ctx, idOrName)
 	if err != nil {
@@ -122,12 +123,12 @@ func (s *MachineService) UpdateSandboxAccount(ctx context.Context, p protocol.Pr
 	}
 	prov, ok := s.sandboxes.Get(rec.Provider)
 	if !ok {
-		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+		return protocol.SandboxAccount{}, fmt.Errorf("%w: sandbox provider unavailable", kit.ErrUnavailable)
 	}
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
 		if n == "" {
-			return protocol.SandboxAccount{}, fmt.Errorf("%w: name cannot be empty", ErrInvalidRequest)
+			return protocol.SandboxAccount{}, fmt.Errorf("%w: name cannot be empty", kit.ErrInvalidRequest)
 		}
 		rec.Name = n
 	}
@@ -151,7 +152,7 @@ func (s *MachineService) UpdateSandboxAccount(ctx context.Context, p protocol.Pr
 		}
 		label, err := prov.WhoAmI(ctx, protocol.NewSecret(rawKey), rec.Config)
 		if err != nil {
-			return protocol.SandboxAccount{}, fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
+			return protocol.SandboxAccount{}, fmt.Errorf("%w: %v", kit.ErrSandboxProviderError, err)
 		}
 		if label != "" {
 			rec.AccountLabel = &label
@@ -171,7 +172,7 @@ func (s *MachineService) UpdateSandboxAccount(ctx context.Context, p protocol.Pr
 
 func (s *MachineService) DeleteSandboxAccount(ctx context.Context, p protocol.Principal, idOrName string) error {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetSandboxAccount(ctx, idOrName)
 	if err != nil {
@@ -182,7 +183,7 @@ func (s *MachineService) DeleteSandboxAccount(ctx context.Context, p protocol.Pr
 		return err
 	}
 	if sbCount > 0 {
-		return fmt.Errorf("%w: account still has %d active sandbox(es)", ErrConflict, sbCount)
+		return fmt.Errorf("%w: account still has %d active sandbox(es)", kit.ErrConflict, sbCount)
 	}
 	tpls, err := s.store.ListSandboxTemplates(ctx, rec.ID)
 	if err != nil {
@@ -190,7 +191,7 @@ func (s *MachineService) DeleteSandboxAccount(ctx context.Context, p protocol.Pr
 	}
 	for _, tpl := range tpls {
 		if !tpl.Base {
-			return fmt.Errorf("%w: delete custom template %q before deleting account", ErrConflict, tpl.Name)
+			return fmt.Errorf("%w: delete custom template %q before deleting account", kit.ErrConflict, tpl.Name)
 		}
 	}
 	if prov, ok := s.sandboxes.Get(rec.Provider); ok {
@@ -209,7 +210,7 @@ func (s *MachineService) DeleteSandboxAccount(ctx context.Context, p protocol.Pr
 
 func (s *MachineService) ListSandboxTemplates(ctx context.Context, p protocol.Principal, accountIDOrName string) (protocol.SandboxTemplateListResponse, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxTemplateListResponse{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxTemplateListResponse{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
 	if err != nil {
@@ -228,7 +229,7 @@ func (s *MachineService) ListSandboxTemplates(ctx context.Context, p protocol.Pr
 
 func (s *MachineService) CreateSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName string, req protocol.CreateSandboxTemplateRequest) (protocol.SandboxTemplate, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
 	if err != nil {
@@ -236,17 +237,17 @@ func (s *MachineService) CreateSandboxTemplate(ctx context.Context, p protocol.P
 	}
 	prov, ok := s.sandboxes.Get(acc.Provider)
 	if !ok {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: sandbox provider unavailable", kit.ErrUnavailable)
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: template name is required", ErrInvalidRequest)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: template name is required", kit.ErrInvalidRequest)
 	}
 	if strings.TrimSpace(req.Script) == "" {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: a template is made by its script, and script is required", ErrInvalidRequest)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: a template is made by its script, and script is required", kit.ErrInvalidRequest)
 	}
 	if !s.hasLinuxBinary() {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", kit.ErrUnavailable, noLinuxBinary)
 	}
 	// Built after this call: it is answered with the template as it is building (machines/engine.md).
 	rec, err := s.startTemplateBuild(ctx, prov, *acc, name, false, req.Script)
@@ -258,7 +259,7 @@ func (s *MachineService) CreateSandboxTemplate(ctx context.Context, p protocol.P
 
 func (s *MachineService) GetSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, tplIDOrName string) (protocol.SandboxTemplate, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
 	if err != nil {
@@ -273,7 +274,7 @@ func (s *MachineService) GetSandboxTemplate(ctx context.Context, p protocol.Prin
 
 func (s *MachineService) DeleteSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, tplIDOrName string) error {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
 	if err != nil {
@@ -303,7 +304,7 @@ func (s *MachineService) DeleteSandboxTemplate(ctx context.Context, p protocol.P
 // RebuildSandboxTemplate rebuilds an existing snapshot template with the server's current daemon (machines/api.md).
 func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, tplIDOrName string) (protocol.SandboxTemplate, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) && !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", ErrForbidden)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: requires machines:manage or ops:manage permission", kit.ErrForbidden)
 	}
 	acc, err := s.store.GetSandboxAccount(ctx, accountIDOrName)
 	if err != nil {
@@ -315,17 +316,17 @@ func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.
 	}
 	prov, ok := s.sandboxes.Get(acc.Provider)
 	if !ok {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: sandbox provider unavailable", kit.ErrUnavailable)
 	}
 
 	if !s.hasLinuxBinary() {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", ErrUnavailable, noLinuxBinary)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: %s", kit.ErrUnavailable, noLinuxBinary)
 	}
 	s.life.mu.Lock()
 	_, under := s.life.building[tpl.ID]
 	s.life.mu.Unlock()
 	if under || tpl.Status == "building" {
-		return protocol.SandboxTemplate{}, fmt.Errorf("%w: the template %s is being built", ErrConflict, tpl.Name)
+		return protocol.SandboxTemplate{}, fmt.Errorf("%w: the template %s is being built", kit.ErrConflict, tpl.Name)
 	}
 	// Rebuilt after this call. Its snapshot is kept, and sandboxes are made from it, until the
 	// new one is saved.
@@ -348,7 +349,7 @@ func (s *MachineService) RebuildSandboxTemplate(ctx context.Context, p protocol.
 // checkIdle says what is wrong with a sandbox's idle time, if anything.
 func checkIdle(seconds int) error {
 	if seconds < protocol.SandboxIdleMin || seconds > protocol.SandboxIdleMax {
-		return fmt.Errorf("%w: idleTimeoutSeconds is a whole number from %d to %d", ErrInvalidRequest, protocol.SandboxIdleMin, protocol.SandboxIdleMax)
+		return fmt.Errorf("%w: idleTimeoutSeconds is a whole number from %d to %d", kit.ErrInvalidRequest, protocol.SandboxIdleMin, protocol.SandboxIdleMax)
 	}
 	return nil
 }
@@ -358,7 +359,7 @@ func checkIdle(seconds int) error {
 // server was not told where it is reached.
 func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxRequest, origin string) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	idleTimeout := req.IdleTimeoutSeconds
 	if idleTimeout == 0 {
@@ -372,14 +373,14 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		wait = *req.Wait
 	}
 	if wait < 0 || wait > protocol.SandboxWaitMax {
-		return protocol.Machine{}, fmt.Errorf("%w: wait is from 0 to %d seconds", ErrInvalidRequest, protocol.SandboxWaitMax)
+		return protocol.Machine{}, fmt.Errorf("%w: wait is from 0 to %d seconds", kit.ErrInvalidRequest, protocol.SandboxWaitMax)
 	}
 	server := s.serverURL
 	if server == "" {
 		server = strings.TrimRight(origin, "/")
 	}
 	if server == "" {
-		return protocol.Machine{}, fmt.Errorf("%w: this server does not know where a sandbox reaches it: start it with --public-url", ErrUnavailable)
+		return protocol.Machine{}, fmt.Errorf("%w: this server does not know where a sandbox reaches it: start it with --public-url", kit.ErrUnavailable)
 	}
 	agents, err := s.resolveAgents(ctx, req.Agents)
 	if err != nil {
@@ -391,7 +392,7 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 	}
 	prov, ok := s.sandboxes.Get(acc.Provider)
 	if !ok {
-		return protocol.Machine{}, fmt.Errorf("%w: sandbox provider unavailable", ErrUnavailable)
+		return protocol.Machine{}, fmt.Errorf("%w: sandbox provider unavailable", kit.ErrUnavailable)
 	}
 
 	size, err := sizeOf(prov.Describe(), req.Size)
@@ -399,14 +400,14 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		return protocol.Machine{}, err
 	}
 
-	idHex, _ := randomHex(13)
+	idHex, _ := kit.RandomHex(13)
 	machineID := "mch_" + idHex
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		suffix, _ := randomHex(4)
+		suffix, _ := kit.RandomHex(4)
 		name = "sandbox-" + suffix
-	} else if !isValidSlug(name) {
-		return protocol.Machine{}, fmt.Errorf("%w: invalid sandbox name %q", ErrInvalidRequest, req.Name)
+	} else if !kit.IsValidSlug(name) {
+		return protocol.Machine{}, fmt.Errorf("%w: invalid sandbox name %q", kit.ErrInvalidRequest, req.Name)
 	}
 
 	var tplID *string
@@ -419,9 +420,9 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		// One being rebuilt still has the snapshot it had.
 		if tpl.ProviderTemplateID == nil || (tpl.Status != "ready" && tpl.Status != "building") {
 			if tpl.Status == "building" {
-				return protocol.Machine{}, fmt.Errorf("%w: the template %s is still being built", ErrConflict, tpl.Name)
+				return protocol.Machine{}, fmt.Errorf("%w: the template %s is still being built", kit.ErrConflict, tpl.Name)
 			}
-			return protocol.Machine{}, fmt.Errorf("%w: the template %s failed to build: build it again", ErrConflict, tpl.Name)
+			return protocol.Machine{}, fmt.Errorf("%w: the template %s failed to build: build it again", kit.ErrConflict, tpl.Name)
 		}
 		id := tpl.ID
 		tplID = &id
@@ -437,7 +438,7 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		provTplID = *base.ProviderTemplateID
 	}
 
-	rawTok, _ := randomHex(24)
+	rawTok, _ := kit.RandomHex(24)
 	now := s.now()
 	exp := now.Add(enrolTokenTTL).UnixMilli()
 	rec := MachineRecord{
@@ -445,7 +446,7 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		Name:           name,
 		Kind:           protocol.MachineSandbox,
 		Agents:         agents,
-		EnrolTokenHash: hashToken(rawTok),
+		EnrolTokenHash: kit.HashToken(rawTok),
 		EnrolExpiresAt: &exp,
 		Sandbox: &protocol.SandboxDetails{
 			Account:            acc.ID,
@@ -492,7 +493,7 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		s.deleteLeftovers(cleanCtx, prov, *acc, s.openSandboxKey(acc.SealedAPIKey), LabelMachine, machineID)
 		cancel()
 		_ = s.store.DeleteMachine(ctx, machineID)
-		return protocol.Machine{}, fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
+		return protocol.Machine{}, fmt.Errorf("%w: %v", kit.ErrSandboxProviderError, err)
 	}
 
 	// One removed while it was being made has its sandbox deleted with it.
@@ -505,9 +506,9 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 		_ = s.store.UpdateMachine(ctx, *latest)
 	}
 	s.stateMu.Unlock()
-	if errors.Is(gone, ErrNotFound) {
+	if errors.Is(gone, kit.ErrNotFound) {
 		_ = prov.Delete(context.WithoutCancel(ctx), s.openSandboxKey(acc.SealedAPIKey), acc.Config, provSandboxID)
-		return protocol.Machine{}, fmt.Errorf("%w: the sandbox was removed while it was being made", ErrNotFound)
+		return protocol.Machine{}, fmt.Errorf("%w: the sandbox was removed while it was being made", kit.ErrNotFound)
 	}
 	s.setDeadline(machineID, asked.Add(time.Duration(idleTimeout)*time.Second))
 
@@ -525,17 +526,17 @@ func (s *MachineService) CreateSandbox(ctx context.Context, p protocol.Principal
 // StartSandbox has a sandbox up, as a command would: started when it sleeps, and waited for.
 func (s *MachineService) StartSandbox(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.Machine{}, err
 	}
 	if rec.Kind != protocol.MachineSandbox || rec.Sandbox == nil {
-		return protocol.Machine{}, fmt.Errorf("%w: start is only supported for sandbox machines", ErrConflict)
+		return protocol.Machine{}, fmt.Errorf("%w: start is only supported for sandbox machines", kit.ErrConflict)
 	}
 	if rec.Sandbox.ProviderSandboxID == nil {
-		return protocol.Machine{}, fmt.Errorf("%w: the sandbox is still being made", ErrConflict)
+		return protocol.Machine{}, fmt.Errorf("%w: the sandbox is still being made", kit.ErrConflict)
 	}
 	if err := s.wakeSandbox(ctx, rec); err != nil {
 		return protocol.Machine{}, err
@@ -549,14 +550,14 @@ func (s *MachineService) StartSandbox(ctx context.Context, p protocol.Principal,
 
 func (s *MachineService) StopSandbox(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error) {
 	if !p.CanEngine(protocol.PermMachinesManage) {
-		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", ErrForbidden)
+		return protocol.Machine{}, fmt.Errorf("%w: requires machines:manage permission", kit.ErrForbidden)
 	}
 	rec, err := s.store.GetMachine(ctx, idOrName)
 	if err != nil {
 		return protocol.Machine{}, err
 	}
 	if rec.Kind != protocol.MachineSandbox || rec.Sandbox == nil {
-		return protocol.Machine{}, fmt.Errorf("%w: stop is only supported for sandbox machines", ErrConflict)
+		return protocol.Machine{}, fmt.Errorf("%w: stop is only supported for sandbox machines", kit.ErrConflict)
 	}
 	if rec.Sandbox.ProviderSandboxID != nil {
 		prov, acc, key, err := s.sandboxAccount(ctx, rec.Sandbox.Account)
@@ -565,7 +566,7 @@ func (s *MachineService) StopSandbox(ctx context.Context, p protocol.Principal, 
 		}
 		err = s.exclusive(rec.ID, func() error { return s.stopSandboxLocked(ctx, prov, acc, key, rec) })
 		if err != nil && !errors.Is(err, ErrSandboxGone) {
-			return protocol.Machine{}, fmt.Errorf("%w: %v", ErrSandboxProviderError, err)
+			return protocol.Machine{}, fmt.Errorf("%w: %v", kit.ErrSandboxProviderError, err)
 		}
 	}
 	refreshed, _ := s.store.GetMachine(ctx, rec.ID)

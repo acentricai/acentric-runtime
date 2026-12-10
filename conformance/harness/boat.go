@@ -3,7 +3,7 @@ package harness
 import (
 	"context"
 
-	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 

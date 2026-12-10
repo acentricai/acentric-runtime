@@ -23,9 +23,10 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/executors/workerd"
-	"github.com/acentricai/acentric-runtime/internal/machine"
-	"github.com/acentricai/acentric-runtime/internal/machine/install"
-	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
+	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/machines/hub"
+	"github.com/acentricai/acentric-runtime/internal/machines/install"
+	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -349,14 +350,14 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: !s.NetworkAny, Allow: s.NetworkAllow}), search.NewClient(nil),
 		nil, core.HarnessOptions{MaxConcurrentTurns: *maxTurns},
 	)
-	machineHub := machine.NewHub()
-	sandboxReg := core.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
+	machineHub := hub.NewHub()
+	sandboxReg := machines.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
 		BaseURL: s.BoatURL,
 	}))
 	// The public address when it was given: without it, a sandbox's daemon and the install script
 	// are given the address each request came to.
 	givenPublicURL := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
-	machineSvc := core.NewMachineService(store, sealer, machineHub, sandboxReg, givenPublicURL, nil)
+	machineSvc := machines.NewMachineService(store, sealer, machineHub, sandboxReg, givenPublicURL, nil)
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
