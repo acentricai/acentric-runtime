@@ -21,14 +21,14 @@ import (
 // ActorService manages actor creation, updates, sealed sub-resources, lifecycle, inputs,
 // messages, store KV, blobs, and whole-message SSE event subscriptions.
 type ActorService struct {
-	store    Store
-	blobs    kit.BlobStore
-	bus      kit.EventBus
-	sealer   kit.Sealer
-	executor executors.Executor
-	registry *providers.Registry
-	audit    kit.AuditRecorder
-	now      func() time.Time
+	store          Store
+	blobs          kit.BlobStore
+	bus            kit.EventBus
+	sealer         kit.Sealer
+	executor       executors.Executor
+	registry       *providers.Registry
+	audit          kit.AuditRecorder
+	now            func() time.Time
 	onWake         func(actorID string)
 	onBeforeDelete func(ctx context.Context, actorID string)
 	// handleInput is what the agent's code makes of an input as it is sent ([ACT-010]).

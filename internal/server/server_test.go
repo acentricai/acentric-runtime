@@ -70,9 +70,9 @@ func (s *stubMachines) ReadMachineFile(_ context.Context, _ protocol.Principal, 
 }
 
 type nonFlusherWriter struct {
-	hdr    http.Header
-	code   int
-	body   bytes.Buffer
+	hdr  http.Header
+	code int
+	body bytes.Buffer
 }
 
 func (n *nonFlusherWriter) Header() http.Header         { return n.hdr }

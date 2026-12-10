@@ -122,9 +122,9 @@ type Runtime struct {
 	MachineHub *hub.Hub
 	Machines   *machines.MachineService
 	Ops        *ops.OpsService
-	Backups   *backups.Control
-	Metrics   *ops.Metrics
-	Observing *ops.Observing
+	Backups    *backups.Control
+	Metrics    *ops.Metrics
+	Observing  *ops.Observing
 
 	loopMu       sync.Mutex
 	loopsStarted bool

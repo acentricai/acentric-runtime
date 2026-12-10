@@ -94,20 +94,20 @@ func TestHandleToolProxyIsolationStopStoreAndCapabilities(t *testing.T) {
 	cwd := "/tmp"
 	store.actors["act_1"] = ActorRecord{
 		ID: "act_1", AgentID: "agt_1", DeploymentID: "dep_1", DeploymentVersion: 1,
-		Model: protocol.ActorModel{Provider: "stub", ID: "stub-default"},
+		Model:     protocol.ActorModel{Provider: "stub", ID: "stub-default"},
 		MachineID: &m1, MachineCwd: &cwd, Status: protocol.ActorIdle, Epoch: 1,
 	}
 	parentID := "act_1"
 	parentName := "researcher"
 	store.actors["act_child"] = ActorRecord{
 		ID: "act_child", AgentID: "agt_1", DeploymentID: "dep_1", DeploymentVersion: 1,
-		Model: protocol.ActorModel{Provider: "stub", ID: "stub-default"},
+		Model:    protocol.ActorModel{Provider: "stub", ID: "stub-default"},
 		ParentID: &parentID, ParentName: &parentName, Status: protocol.ActorIdle, Epoch: 1,
 	}
 	archivedParent := "act_arch"
 	store.actors[archivedParent] = ActorRecord{
 		ID: archivedParent, AgentID: "agt_1", DeploymentID: "dep_1", DeploymentVersion: 1,
-		Model: protocol.ActorModel{Provider: "stub", ID: "stub-default"},
+		Model:  protocol.ActorModel{Provider: "stub", ID: "stub-default"},
 		Status: protocol.ActorArchived, Epoch: 1,
 	}
 
