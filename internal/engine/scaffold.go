@@ -65,7 +65,7 @@ func BuildScaffold(p ScaffoldParams) string {
 			lines = append(lines, "- `show <file>...` attaches images to your command result.")
 		}
 		if p.HasMCP || p.HasToolsCLI {
-			lines = append(lines, "- `tools` CLI calls programmatic tools and MCP servers (`tools servers`, `tools search <q>`, `tools describe <name>`, `tools call <name> '<json>'`).")
+			lines = append(lines, "- `tools` CLI calls programmatic tools and MCP servers (`tools servers`, `tools search <q>`, `tools describe <name>`, `tools call <name> ['<json>' | <<'EOF' | --in <file>] [--out <file>]`, and `tools batch` for parallel calls from a JSON array or JSONL).")
 		}
 		sections = append(sections, strings.Join(lines, "\n"))
 	}

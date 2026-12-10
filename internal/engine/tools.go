@@ -278,10 +278,10 @@ func (h *Harness) buildOfferedTools(dep *agents.DeploymentRecord, prov providers
 		desc := "Run a non-interactive bash command on the actor's machine. Persistent scratch directory is $ACTOR_DIR. Use `show <image>` to return PNG/JPEG/GIF/WebP images."
 		if hasProgrammaticTools(dep.Definition) {
 			if cmList := codemodeToolNamesSummary(dep.Definition.Tools, "`tools search <q>`"); cmList != "" {
-				desc += " Programmatic agent tools available via `tools call <name> '<json>'` (inspect with `tools describe <name>`): " + cmList + "."
+				desc += " Programmatic agent tools available via `tools call <name>` (JSON inline, stdin/`<<'EOF'`, or `--in <file>`; use `tools batch` for parallel calls; inspect with `tools describe <name>`): " + cmList + "."
 			}
 			if dep.Definition.MCP {
-				desc += " Discover and call attached MCP tools via `tools servers`, `tools search <q>`, `tools describe <name>`, and `tools call <name> '<json>'`."
+				desc += " Discover and call attached MCP tools via `tools servers`, `tools search <q>`, `tools describe <name>`, `tools call`, and `tools batch`."
 			}
 		}
 		tools = append(tools, providers.ToolSpec{
