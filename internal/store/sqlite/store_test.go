@@ -236,3 +236,37 @@ func TestAccountsDefaultPromotionExactRefCountAndAtomicReseal(t *testing.T) {
 		t.Fatalf("Open after reseal = (%q, %v), want secret-2", plain, err)
 	}
 }
+
+func TestAddDeploymentAtomicVersioningAndDedupe(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	ctx := context.Background()
+	agentID, _ := seedAgentAndActor(t, s)
+
+	// Adding a deployment with the same hash as latest deduplicates atomically.
+	ag, dep, created, err := s.AddDeployment(ctx, agents.DeploymentRecord{
+		ID: "dep_dup", AgentID: agentID, Hash: "h1", BlobDigest: "d1", CreatedAt: 2000,
+	}, true)
+	if err != nil || created || dep.ID != "dep_1" || dep.Version != 1 || ag.LatestVersion != 1 {
+		t.Fatalf("dedupe AddDeployment = (%+v, %+v, %v, %v)", ag, dep, created, err)
+	}
+
+	// Distinct hash allocates version 2 atomically without requiring caller-supplied Version.
+	ag, dep, created, err = s.AddDeployment(ctx, agents.DeploymentRecord{
+		ID: "dep_2", AgentID: agentID, Hash: "h2", BlobDigest: "d2", CreatedAt: 3000,
+	}, false)
+	if err != nil || !created || dep.Version != 2 || ag.LatestVersion != 2 || ag.ActiveVersion != 1 {
+		t.Fatalf("v2 AddDeployment = (%+v, %+v, %v, %v)", ag, dep, created, err)
+	}
+
+	// Missing agent returns kit.ErrNotFound cleanly instead of a raw FK error.
+	if _, _, _, err := s.AddDeployment(ctx, agents.DeploymentRecord{
+		ID: "dep_orphan", AgentID: "agt_missing", Hash: "h3", BlobDigest: "d3", CreatedAt: 4000,
+	}, true); !errors.Is(err, kit.ErrNotFound) {
+		t.Fatalf("missing agent AddDeployment err = %v, want ErrNotFound", err)
+	}
+}

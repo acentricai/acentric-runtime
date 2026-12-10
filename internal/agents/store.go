@@ -45,7 +45,10 @@ type BundleInspector interface {
 // Store is the narrow persistence contract required by the agents module.
 type Store interface {
 	CreateAgentWithDeployment(ctx context.Context, agent AgentRecord, dep DeploymentRecord) error
-	AddDeployment(ctx context.Context, dep DeploymentRecord, activate bool) (AgentRecord, error)
+	// AddDeployment atomically allocates the next monotonic version (or deduplicates if the
+	// current latest deployment already has the same Hash) and returns the updated agent,
+	// persisted deployment, and whether a new deployment was created.
+	AddDeployment(ctx context.Context, dep DeploymentRecord, activate bool) (AgentRecord, DeploymentRecord, bool, error)
 	GetAgent(ctx context.Context, idOrName string) (*AgentRecord, error)
 	ListAgents(ctx context.Context, nameFilter string, limit int, cursor string) ([]AgentRecord, *string, error)
 	SetAgentActiveVersion(ctx context.Context, agentID string, version int) (AgentRecord, error)

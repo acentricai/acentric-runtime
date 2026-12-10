@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,10 @@ func (s *Service) Deploy(ctx context.Context, p protocol.Principal, req protocol
 		return protocol.DeployResponse{}, fmt.Errorf("%w: bundle code exceeds 20 MiB limit", kit.ErrInvalidRequest)
 	}
 
+	if !checkAgentKeyAccess(p, protocol.PermAgentsDeploy) {
+		return protocol.DeployResponse{}, fmt.Errorf("%w: requires agents:deploy permission", kit.ErrForbidden)
+	}
+
 	existing, err := s.store.GetAgent(ctx, name)
 	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return protocol.DeployResponse{}, err
@@ -73,8 +78,9 @@ func (s *Service) Deploy(ctx context.Context, p protocol.Principal, req protocol
 		}
 	}
 
-	sum := sha256.Sum256([]byte(req.Code))
-	hash := hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, req.Code)
+	hash := hex.EncodeToString(h.Sum(nil))
 
 	// Deduplicate identical latest hash cleanly.
 	if existing != nil {
@@ -120,6 +126,7 @@ func (s *Service) Deploy(ctx context.Context, p protocol.Principal, req protocol
 	var (
 		agentRec AgentRecord
 		depRec   DeploymentRecord
+		created  = true
 	)
 	if existing == nil {
 		agtHex, err := kit.RandomHex(13)
@@ -154,24 +161,23 @@ func (s *Service) Deploy(ctx context.Context, p protocol.Principal, req protocol
 		depRec = DeploymentRecord{
 			ID:         "dep_" + depHex,
 			AgentID:    existing.ID,
-			Version:    existing.LatestVersion + 1,
 			Hash:       hash,
 			BlobDigest: digest,
 			Manifest:   req.Manifest,
 			Definition: def,
 			CreatedAt:  nowMs,
 		}
-		agentRec, err = s.store.AddDeployment(ctx, depRec, activate)
+		agentRec, depRec, created, err = s.store.AddDeployment(ctx, depRec, activate)
 		if err != nil {
 			return protocol.DeployResponse{}, err
 		}
 	}
 
-	unset, err := s.computeUnsetSecrets(ctx, agentRec.ID, def.Secrets)
+	unset, err := s.computeUnsetSecrets(ctx, agentRec.ID, depRec.Definition.Secrets)
 	if err != nil {
 		return protocol.DeployResponse{}, err
 	}
-	if s.audit != nil {
+	if created && s.audit != nil {
 		s.audit.RecordAudit(ctx, p, "deployment.create", "agent", agentRec.ID, agentRec.Name, map[string]any{
 			"deployment": depRec.ID,
 			"version":    depRec.Version,
@@ -181,7 +187,7 @@ func (s *Service) Deploy(ctx context.Context, p protocol.Principal, req protocol
 	return protocol.DeployResponse{
 		Agent:        toAgentDTO(agentRec),
 		Deployment:   toDeploymentDTO(depRec),
-		Created:      true,
+		Created:      created,
 		UnsetSecrets: unset,
 	}, nil
 }
@@ -222,12 +228,9 @@ func (s *Service) ListAgents(ctx context.Context, p protocol.Principal, nameFilt
 
 // GetAgent reads one agent by ID or name.
 func (s *Service) GetAgent(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Agent, error) {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsRead, idOrName)
 	if err != nil {
 		return protocol.Agent{}, err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsRead, rec.ID, rec.Name) {
-		return protocol.Agent{}, fmt.Errorf("%w: requires agents:read permission", kit.ErrForbidden)
 	}
 	return toAgentDTO(*rec), nil
 }
@@ -237,12 +240,9 @@ func (s *Service) SetActiveVersion(ctx context.Context, p protocol.Principal, id
 	if version <= 0 {
 		return protocol.Agent{}, fmt.Errorf("%w: activeVersion must be a positive integer", kit.ErrInvalidRequest)
 	}
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsDeploy, idOrName)
 	if err != nil {
 		return protocol.Agent{}, err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsDeploy, rec.ID, rec.Name) {
-		return protocol.Agent{}, fmt.Errorf("%w: requires agents:deploy permission", kit.ErrForbidden)
 	}
 	updated, err := s.store.SetAgentActiveVersion(ctx, rec.ID, version)
 	if err != nil {
@@ -256,12 +256,9 @@ func (s *Service) SetActiveVersion(ctx context.Context, p protocol.Principal, id
 
 // DeleteAgent deletes an agent (refusing while actors exist unless force == true).
 func (s *Service) DeleteAgent(ctx context.Context, p protocol.Principal, idOrName string, force bool) error {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsDeploy, idOrName)
 	if err != nil {
 		return err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsDeploy, rec.ID, rec.Name) {
-		return fmt.Errorf("%w: requires agents:deploy permission", kit.ErrForbidden)
 	}
 	if err := s.store.DeleteAgent(ctx, rec.ID, force); err != nil {
 		return err
@@ -274,12 +271,9 @@ func (s *Service) DeleteAgent(ctx context.Context, p protocol.Principal, idOrNam
 
 // ListDeployments lists immutable deployments for an agent, newest first.
 func (s *Service) ListDeployments(ctx context.Context, p protocol.Principal, idOrName string, limit int, cursor string) (protocol.DeploymentListResponse, error) {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsRead, idOrName)
 	if err != nil {
 		return protocol.DeploymentListResponse{}, err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsRead, rec.ID, rec.Name) {
-		return protocol.DeploymentListResponse{}, fmt.Errorf("%w: requires agents:read permission", kit.ErrForbidden)
 	}
 	limit = kit.ClampLimit(limit)
 	deps, next, err := s.store.ListDeployments(ctx, rec.ID, limit, cursor)
@@ -295,12 +289,9 @@ func (s *Service) ListDeployments(ctx context.Context, p protocol.Principal, idO
 
 // GetDeployment reads one deployment and its extracted AgentDefinition.
 func (s *Service) GetDeployment(ctx context.Context, p protocol.Principal, idOrName, deployID string) (protocol.Deployment, error) {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsRead, idOrName)
 	if err != nil {
 		return protocol.Deployment{}, err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsRead, rec.ID, rec.Name) {
-		return protocol.Deployment{}, fmt.Errorf("%w: requires agents:read permission", kit.ErrForbidden)
 	}
 	dep, err := s.store.GetDeployment(ctx, rec.ID, deployID)
 	if err != nil {
@@ -311,12 +302,9 @@ func (s *Service) GetDeployment(ctx context.Context, p protocol.Principal, idOrN
 
 // GetDeploymentCode reads the bundled ES module source of one deployment.
 func (s *Service) GetDeploymentCode(ctx context.Context, p protocol.Principal, idOrName, deployID string) (string, error) {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsRead, idOrName)
 	if err != nil {
 		return "", err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsRead, rec.ID, rec.Name) {
-		return "", fmt.Errorf("%w: requires agents:read permission", kit.ErrForbidden)
 	}
 	dep, err := s.store.GetDeployment(ctx, rec.ID, deployID)
 	if err != nil {
@@ -331,12 +319,9 @@ func (s *Service) GetDeploymentCode(ctx context.Context, p protocol.Principal, i
 
 // ListSecrets returns agent secret names and updated timestamps (never values).
 func (s *Service) ListSecrets(ctx context.Context, p protocol.Principal, idOrName string) (protocol.SecretListResponse, error) {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermAgentsRead, idOrName)
 	if err != nil {
 		return protocol.SecretListResponse{}, err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermAgentsRead, rec.ID, rec.Name) {
-		return protocol.SecretListResponse{}, fmt.Errorf("%w: requires agents:read permission", kit.ErrForbidden)
 	}
 	secs, err := s.store.ListAgentSecrets(ctx, rec.ID)
 	if err != nil {
@@ -354,12 +339,9 @@ func (s *Service) SetSecret(ctx context.Context, p protocol.Principal, idOrName,
 	if !kit.IsValidSecretName(name) {
 		return fmt.Errorf("%w: invalid secret name %q", kit.ErrInvalidRequest, name)
 	}
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermSecretsWrite, idOrName)
 	if err != nil {
 		return err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermSecretsWrite, rec.ID, rec.Name) {
-		return fmt.Errorf("%w: requires secrets:write permission", kit.ErrForbidden)
 	}
 	sealed, err := s.sealer.Seal([]byte(value))
 	if err != nil {
@@ -380,12 +362,9 @@ func (s *Service) SetSecret(ctx context.Context, p protocol.Principal, idOrName,
 
 // DeleteSecret removes an agent-level secret.
 func (s *Service) DeleteSecret(ctx context.Context, p protocol.Principal, idOrName, name string) error {
-	rec, err := s.store.GetAgent(ctx, idOrName)
+	rec, err := s.resolveAgent(ctx, p, protocol.PermSecretsWrite, idOrName)
 	if err != nil {
 		return err
-	}
-	if !kit.CanAgentByIDOrName(p, protocol.PermSecretsWrite, rec.ID, rec.Name) {
-		return fmt.Errorf("%w: requires secrets:write permission", kit.ErrForbidden)
 	}
 	if err := s.store.DeleteAgentSecret(ctx, rec.ID, name); err != nil {
 		return err
@@ -394,6 +373,35 @@ func (s *Service) DeleteSecret(ctx context.Context, p protocol.Principal, idOrNa
 		s.audit.RecordAudit(ctx, p, "agent.secret.delete", "agent", rec.ID, rec.Name, map[string]any{"secret": name})
 	}
 	return nil
+}
+
+// checkAgentKeyAccess rejects principals that cannot hold an agent-level permission
+// before hitting persistence, preventing agent-existence probing by unauthorized keys.
+func checkAgentKeyAccess(p protocol.Principal, perm protocol.Permission) bool {
+	if p.Kind == protocol.PrincipalOwner {
+		return true
+	}
+	if p.Kind != protocol.PrincipalKey || p.Scope == nil || p.Scope.Kind == protocol.ScopeActor {
+		return false
+	}
+	return slices.Contains(p.Permissions, perm)
+}
+
+func (s *Service) resolveAgent(ctx context.Context, p protocol.Principal, perm protocol.Permission, idOrName string) (*AgentRecord, error) {
+	if !checkAgentKeyAccess(p, perm) {
+		return nil, fmt.Errorf("%w: requires %s permission", kit.ErrForbidden, perm)
+	}
+	rec, err := s.store.GetAgent(ctx, idOrName)
+	if err != nil {
+		if errors.Is(err, kit.ErrNotFound) && p.Kind == protocol.PrincipalKey && p.Scope != nil && p.Scope.Kind == protocol.ScopeAgent && p.Scope.Agent != idOrName {
+			return nil, fmt.Errorf("%w: requires %s permission", kit.ErrForbidden, perm)
+		}
+		return nil, err
+	}
+	if !kit.CanAgentByIDOrName(p, perm, rec.ID, rec.Name) {
+		return nil, fmt.Errorf("%w: requires %s permission", kit.ErrForbidden, perm)
+	}
+	return rec, nil
 }
 
 func (s *Service) computeUnsetSecrets(ctx context.Context, agentID string, declared []string) ([]string, error) {
@@ -411,6 +419,7 @@ func (s *Service) computeUnsetSecrets(ctx context.Context, agentID string, decla
 	unset := []string{}
 	for _, name := range declared {
 		if !setNames[name] {
+			setNames[name] = true
 			unset = append(unset, name)
 		}
 	}

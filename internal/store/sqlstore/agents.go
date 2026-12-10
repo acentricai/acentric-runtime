@@ -52,32 +52,60 @@ func (s *Store) CreateAgentWithDeployment(ctx context.Context, agent agents.Agen
 	return tx.Commit()
 }
 
-func (s *Store) AddDeployment(ctx context.Context, dep agents.DeploymentRecord, activate bool) (agents.AgentRecord, error) {
+func (s *Store) AddDeployment(ctx context.Context, dep agents.DeploymentRecord, activate bool) (agents.AgentRecord, agents.DeploymentRecord, bool, error) {
 	manifestJSON, err := json.Marshal(dep.Manifest)
 	if err != nil {
-		return agents.AgentRecord{}, err
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
 	}
 	defJSON, err := json.Marshal(dep.Definition)
 	if err != nil {
-		return agents.AgentRecord{}, err
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return agents.AgentRecord{}, err
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	selectAgent := `SELECT id, name, active_version, active_deployment_id, latest_version, latest_deployment_id, created_at FROM agents WHERE id = ?`
+	if s.dialect == DialectPostgres {
+		selectAgent += ` FOR UPDATE`
+	}
+	agent, err := scanAgent(tx.QueryRowContext(ctx, selectAgent, dep.AgentID))
+	if err != nil {
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
+	}
+
+	if agent.LatestDeployID != "" && dep.Hash != "" {
+		latest, err := scanDeployment(tx.QueryRowContext(ctx,
+			`SELECT id, agent_id, version, hash, blob_digest, manifest_json, definition_json, created_at
+			 FROM deployments WHERE agent_id = ? AND id = ?`,
+			dep.AgentID, agent.LatestDeployID,
+		))
+		if err != nil && !errors.Is(err, kit.ErrNotFound) {
+			return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
+		}
+		if latest != nil && latest.Hash == dep.Hash {
+			return *agent, *latest, false, nil
+		}
+	}
+
+	dep.Version = agent.LatestVersion + 1
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO deployments (id, agent_id, version, hash, blob_digest, manifest_json, definition_json, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		dep.ID, dep.AgentID, dep.Version, dep.Hash, dep.BlobDigest, string(manifestJSON), string(defJSON), dep.CreatedAt,
 	)
 	if err != nil {
-		return agents.AgentRecord{}, err
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
 	}
 
+	agent.LatestVersion = dep.Version
+	agent.LatestDeployID = dep.ID
 	if activate {
+		agent.ActiveVersion = dep.Version
+		agent.ActiveDeployID = dep.ID
 		_, err = tx.ExecContext(ctx,
 			`UPDATE agents SET active_version = ?, active_deployment_id = ?, latest_version = ?, latest_deployment_id = ? WHERE id = ?`,
 			dep.Version, dep.ID, dep.Version, dep.ID, dep.AgentID,
@@ -89,21 +117,13 @@ func (s *Store) AddDeployment(ctx context.Context, dep agents.DeploymentRecord, 
 		)
 	}
 	if err != nil {
-		return agents.AgentRecord{}, err
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
 	}
 
-	row := tx.QueryRowContext(ctx,
-		`SELECT id, name, active_version, active_deployment_id, latest_version, latest_deployment_id, created_at FROM agents WHERE id = ?`,
-		dep.AgentID,
-	)
-	agent, err := scanAgent(row)
-	if err != nil {
-		return agents.AgentRecord{}, err
-	}
 	if err := tx.Commit(); err != nil {
-		return agents.AgentRecord{}, err
+		return agents.AgentRecord{}, agents.DeploymentRecord{}, false, err
 	}
-	return *agent, nil
+	return *agent, dep, true, nil
 }
 
 func (s *Store) GetAgent(ctx context.Context, idOrName string) (*agents.AgentRecord, error) {
@@ -211,8 +231,12 @@ func (s *Store) DeleteAgent(ctx context.Context, agentID string, force bool) err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	selectAgent := `SELECT 1 FROM agents WHERE id = ?`
+	if s.dialect == DialectPostgres {
+		selectAgent += ` FOR UPDATE`
+	}
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM agents WHERE id = ?`, agentID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, selectAgent, agentID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 		return kit.ErrNotFound
 	} else if err != nil {
 		return err
