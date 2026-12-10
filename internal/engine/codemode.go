@@ -170,8 +170,8 @@ func codeSafe(s string) string {
 
 // buildCodeCatalog lists what a script of actor can call: all of the agent's tools, then the tools
 // of the actor's MCP servers, asked for now.
-func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep *agents.DeploymentRecord) codeCatalog {
-	cat := codeCatalog{MCP: dep.Definition.MCP}
+func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep *agents.DeploymentRecord) *codeCatalog {
+	cat := &codeCatalog{MCP: dep.Definition.MCP}
 	taken := map[string]bool{}
 	unique := func(wanted string) string {
 		js := wanted
