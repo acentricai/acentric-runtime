@@ -217,3 +217,79 @@ func TestHandleToolProxyIsolationStopStoreAndCapabilities(t *testing.T) {
 		t.Fatalf("expected archived subagent error, got %+v", msgRes)
 	}
 }
+
+func TestBuildOfferedToolsSymmetricalCodemodeNames(t *testing.T) {
+	h := NewHarness(newMemEngineStore(), newMemBlobs(), newMemBus(), nil, nil, providers.NewRegistry(), nil, nil, nil, nil, nil, nil, HarnessOptions{})
+	prov := &stubProvider{}
+	actor := &ActorRecord{ID: "act_1", Model: protocol.ActorModel{Provider: "stub", ID: "stub-default"}}
+
+	findTool := func(tools []providers.ToolSpec, name string) (providers.ToolSpec, bool) {
+		for _, tl := range tools {
+			if tl.Name == name {
+				return tl, true
+			}
+		}
+		return providers.ToolSpec{}, false
+	}
+
+	baseTools := []protocol.AgentToolDef{
+		{Name: "top_tool", Description: "Direct top-level tool"},
+		{Name: "get_customer", Description: "Fetch customer", Codemode: true},
+		{Name: "refund_order", Description: "Refund order", Codemode: true},
+	}
+
+	// 1. machine: false -> code tool lists codemode:true names (not top_tool) and MCP hint only when MCP: true.
+	codeDep := &agents.DeploymentRecord{Definition: protocol.AgentDefinition{
+		Machine: false,
+		MCP:     true,
+		Tools:   baseTools,
+	}}
+	codeOffered := h.buildOfferedTools(codeDep, prov, actor)
+	if _, ok := findTool(codeOffered, "top_tool"); !ok {
+		t.Fatal("expected non-codemode top_tool to be offered directly")
+	}
+	if _, ok := findTool(codeOffered, "get_customer"); ok {
+		t.Fatal("expected codemode tool get_customer to be omitted from top-level tools")
+	}
+	codeTool, ok := findTool(codeOffered, "code")
+	if !ok {
+		t.Fatal("expected code tool to be offered when machine: false with codemode tools")
+	}
+	if !strings.Contains(codeTool.Description, "get_customer, refund_order") || strings.Contains(codeTool.Description, "top_tool") {
+		t.Fatalf("unexpected code tool description: %q", codeTool.Description)
+	}
+	if !strings.Contains(codeTool.Description, "listServers()") {
+		t.Fatalf("expected MCP discovery hint in code description: %q", codeTool.Description)
+	}
+
+	// 2. machine: true -> bash tool lists the same codemode:true names and omits MCP hint when MCP: false.
+	bashDep := &agents.DeploymentRecord{Definition: protocol.AgentDefinition{
+		Machine: true,
+		MCP:     false,
+		Tools:   baseTools,
+	}}
+	bashOffered := h.buildOfferedTools(bashDep, prov, actor)
+	bashTool, ok := findTool(bashOffered, "bash")
+	if !ok {
+		t.Fatal("expected bash tool to be offered when machine: true")
+	}
+	if !strings.Contains(bashTool.Description, "get_customer, refund_order") || strings.Contains(bashTool.Description, "top_tool") {
+		t.Fatalf("unexpected bash tool description: %q", bashTool.Description)
+	}
+	if strings.Contains(bashTool.Description, "tools servers") {
+		t.Fatalf("unexpected MCP hint in bash description when MCP: false: %q", bashTool.Description)
+	}
+
+	// 3. Large codemode toolsets are capped at maxListedCodemodeTools with an overflow summary.
+	var many []protocol.AgentToolDef
+	for i := 0; i < maxListedCodemodeTools+5; i++ {
+		many = append(many, protocol.AgentToolDef{Name: fmt.Sprintf("tool_%02d", i), Codemode: true})
+	}
+	summary := codemodeToolNamesSummary(many, "`searchTools()`")
+	if !strings.Contains(summary, "(and 5 more; use `searchTools()`)") {
+		t.Fatalf("expected capped summary for >%d tools, got %q", maxListedCodemodeTools, summary)
+	}
+	if strings.Contains(summary, fmt.Sprintf("tool_%02d", maxListedCodemodeTools)) {
+		t.Fatalf("expected tool_%02d to be truncated from inline summary", maxListedCodemodeTools)
+	}
+}

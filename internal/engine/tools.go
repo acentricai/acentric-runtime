@@ -277,14 +277,8 @@ func (h *Harness) buildOfferedTools(dep *agents.DeploymentRecord, prov providers
 	if dep.Definition.Machine {
 		desc := "Run a non-interactive bash command on the actor's machine. Persistent scratch directory is $ACTOR_DIR. Use `show <image>` to return PNG/JPEG/GIF/WebP images."
 		if hasProgrammaticTools(dep.Definition) {
-			var cmNames []string
-			for _, t := range dep.Definition.Tools {
-				if t.Codemode {
-					cmNames = append(cmNames, t.Name)
-				}
-			}
-			if len(cmNames) > 0 {
-				desc += " Programmatic agent tools available via `tools call <name> '<json>'`: " + strings.Join(cmNames, ", ") + "."
+			if cmList := codemodeToolNamesSummary(dep.Definition.Tools, "`tools search <q>`"); cmList != "" {
+				desc += " Programmatic agent tools available via `tools call <name> '<json>'` (inspect with `tools describe <name>`): " + cmList + "."
 			}
 			if dep.Definition.MCP {
 				desc += " Discover and call attached MCP tools via `tools servers`, `tools search <q>`, `tools describe <name>`, and `tools call <name> '<json>'`."
@@ -305,9 +299,16 @@ func (h *Harness) buildOfferedTools(dep *agents.DeploymentRecord, prov providers
 			},
 		})
 	} else if hasCodeMode(dep.Definition) {
+		desc := "Run isolated JavaScript with tools.*, store.get/set/delete/list, searchTools(), and describeTool()."
+		if cmList := codemodeToolNamesSummary(dep.Definition.Tools, "`searchTools()`"); cmList != "" {
+			desc += " Programmatic agent tools available via `tools.<name>(args)` (inspect with `describeTool(name)`): " + cmList + "."
+		}
+		if dep.Definition.MCP {
+			desc += " Discover and call attached MCP tools via `listServers()`, `searchTools()`, `describeTool()`, and `tools.mcp__<server>__<tool>(args)`."
+		}
 		tools = append(tools, providers.ToolSpec{
 			Name:        "code",
-			Description: "Run isolated JavaScript with tools.*, store.get/set/delete/list, listServers(), and searchTools().",
+			Description: desc,
 			Schema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"code": map[string]any{"type": "string"}},
@@ -611,6 +612,24 @@ func hasCodeMode(def protocol.AgentDefinition) bool {
 		return false
 	}
 	return hasProgrammaticTools(def)
+}
+
+const maxListedCodemodeTools = 50
+
+func codemodeToolNamesSummary(tools []protocol.AgentToolDef, searchHint string) string {
+	var names []string
+	for _, t := range tools {
+		if t.Codemode {
+			names = append(names, t.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) <= maxListedCodemodeTools {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s (and %d more; use %s)", strings.Join(names[:maxListedCodemodeTools], ", "), len(names)-maxListedCodemodeTools, searchHint)
 }
 
 func hasProgrammaticTools(def protocol.AgentDefinition) bool {
