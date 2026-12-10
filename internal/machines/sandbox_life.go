@@ -560,8 +560,24 @@ const noLinuxBinary = "this server hands out no machine program for Linux, which
 
 // snapshotName is what a template's first build is saved as at its provider: a name of the
 // server's own, so that a snapshot of the account's under one it chose is never replaced.
-func snapshotName(accountID, templateID string) string {
-	return fmt.Sprintf("acentric-%s-%s", accountID, templateID)
+// Uses only lowercase letters, digits, and dashes within 61 chars (so rebuild's "-b" stays <= 63),
+// matching Boat's saved-snapshot naming rules.
+func snapshotName(_, templateID string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return '-'
+		}
+	}, templateID)
+	name := "acentric-" + clean
+	if len(name) > 61 {
+		name = strings.TrimRight(name[:61], "-")
+	}
+	return name
 }
 
 // rebuildSnapshotName is what a rebuild saves its snapshot as: of the template's two names, the

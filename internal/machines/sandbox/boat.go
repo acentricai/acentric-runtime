@@ -339,10 +339,7 @@ func (b *BoatProvider) Start(ctx context.Context, apiKey protocol.Secret, cfg ma
 }
 
 func (b *BoatProvider) Stop(ctx context.Context, apiKey protocol.Secret, cfg map[string]string, id string) error {
-	// Boat stops sandboxes automatically when their TTL expires; shorten TTL to 1s for immediate archival.
-	err := b.call(ctx, apiKey, cfg, http.MethodPatch, "/sandboxes/"+url.PathEscape(id), map[string]any{
-		"ttlSeconds": 1,
-	}, nil, nil)
+	err := b.call(ctx, apiKey, cfg, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/stop", nil, nil, nil)
 	if err != nil && isBoatGone(err) {
 		return nil
 	}

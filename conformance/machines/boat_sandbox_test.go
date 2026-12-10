@@ -240,6 +240,11 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 			Name      string `json:"name"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if !validBoatSnapshotName(body.Name) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_name","message":"Snapshot names are 1-63 lowercase letters, digits, or dashes, starting with a letter or digit."}}`))
+			return
+		}
 		fb.mu.Lock()
 		fb.snapshots[body.Name] = &fakeBoatSnap{
 			Name:      body.Name,
@@ -331,6 +336,18 @@ func (fb *fakeBoatServer) handle(w http.ResponseWriter, r *http.Request) {
 				deleted(box)
 			}
 			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		// POST /sandboxes/{id}/stop
+		if len(segs) == 2 && segs[1] == "stop" && r.Method == http.MethodPost {
+			box.State = "archived"
+			archived := fb.onSandboxArchive
+			fb.mu.Unlock()
+			if archived != nil {
+				archived(box)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"ok":true,"type":"sandbox.stopping","id":"` + id + `","status":"archiving"}`))
 			return
 		}
 		// POST /sandboxes/{id}/resume
@@ -706,4 +723,22 @@ func TestBoatTemplateBuildProvisioningResumeTTLandDelete(t *testing.T) {
 			}
 		})
 	})
+}
+
+func validBoatSnapshotName(name string) bool {
+	if len(name) == 0 || len(name) > 63 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLower && !isDigit {
+			return false
+		}
+		if !isLower && !isDigit && c != '-' {
+			return false
+		}
+	}
+	return true
 }

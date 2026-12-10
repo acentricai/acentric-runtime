@@ -445,6 +445,25 @@ func TestConnectedMachineEnrollmentAuthCommandsAndFiles(t *testing.T) {
 	}
 }
 
+func TestSnapshotNameBoatSafe(t *testing.T) {
+	first := snapshotName("sba_1234567890abcdef1234567890", "tpl_5cdc654c1396487a0fee3e2088")
+	second := rebuildSnapshotName(first, &first)
+	for _, n := range []string{first, second} {
+		if len(n) == 0 || len(n) > 63 {
+			t.Fatalf("snapshot name length out of range (1..63): %q (%d)", n, len(n))
+		}
+		for i := 0; i < len(n); i++ {
+			c := n[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && c == '-')) {
+				t.Fatalf("snapshot name contains invalid char %q: %q", c, n)
+			}
+		}
+	}
+	if first == second {
+		t.Fatalf("rebuildSnapshotName returned same name: %q", first)
+	}
+}
+
 type failingWakeProvider struct {
 	started chan struct{}
 	release chan struct{}

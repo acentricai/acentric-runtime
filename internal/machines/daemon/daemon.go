@@ -123,10 +123,14 @@ type Daemon struct {
 	httpClient *http.Client
 	identity   Identity
 	privKey    ed25519.PrivateKey
+	ipcMu      sync.Mutex
+	lockPath   string
 	lockFile   *os.File
+	lockInfo   os.FileInfo
 	binDir     string
 	ipcPath    string
 	ipcLn      net.Listener
+	ipcInfo    os.FileInfo
 	commands   *commands
 
 	wsMu      sync.Mutex
@@ -196,6 +200,8 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("another acentric-machine instance holds %s: %w", lockPath, err)
 	}
 
+	lockInfo, _ := lf.Stat()
+
 	// The socket's path is the same each time the daemon starts on its folder: commands that
 	// outlived a daemon reach the next one by it.
 	ipcPath := filepath.Join(opts.StateDir, "ipc.sock")
@@ -207,7 +213,9 @@ func Start(ctx context.Context, opts Options) (*Daemon, error) {
 	d := &Daemon{
 		opts:       opts,
 		httpClient: opts.HTTPClient,
+		lockPath:   lockPath,
 		lockFile:   lf,
+		lockInfo:   lockInfo,
 		binDir:     filepath.Join(opts.StateDir, "bin"),
 		ipcPath:    ipcPath,
 		proxyWait:  make(map[string]chan protocol.DaemonFrame),
@@ -302,10 +310,18 @@ func (d *Daemon) Close() error {
 	if d.stop != nil {
 		d.stop()
 	}
+	d.ipcMu.Lock()
 	if d.ipcLn != nil {
 		_ = d.ipcLn.Close()
-		_ = os.Remove(d.ipcPath)
+		d.ipcLn = nil
+		if d.ipcInfo == nil {
+			_ = os.Remove(d.ipcPath)
+		} else if cur, err := os.Lstat(d.ipcPath); err == nil && os.SameFile(d.ipcInfo, cur) {
+			_ = os.Remove(d.ipcPath)
+		}
+		d.ipcInfo = nil
 	}
+	d.ipcMu.Unlock()
 	d.wsMu.Lock()
 	ws := d.ws
 	d.ws = nil
@@ -313,11 +329,14 @@ func (d *Daemon) Close() error {
 	if ws != nil {
 		_ = ws.Close(websocket.StatusNormalClosure, "daemon closing")
 	}
+	d.ipcMu.Lock()
 	if d.lockFile != nil {
 		_ = syscall.Flock(int(d.lockFile.Fd()), syscall.LOCK_UN)
 		_ = d.lockFile.Close()
 		d.lockFile = nil
+		d.lockInfo = nil
 	}
+	d.ipcMu.Unlock()
 	return nil
 }
 
@@ -503,13 +522,26 @@ func (d *Daemon) installHelperLinks() error {
 }
 
 func (d *Daemon) startIPC() error {
+	d.ipcMu.Lock()
+	defer d.ipcMu.Unlock()
+	return d.startIPCLocked()
+}
+
+func (d *Daemon) startIPCLocked() error {
 	_ = os.Remove(d.ipcPath)
 	ln, err := net.Listen("unix", d.ipcPath)
 	if err != nil {
 		return fmt.Errorf("listen ipc %s: %w", d.ipcPath, err)
 	}
+	if ul, ok := ln.(*net.UnixListener); ok {
+		// We manage unlinking explicitly (checking os.SameFile) so closing a retired listener
+		// after a mount swap never unlinks the newly bound socket at the same path.
+		ul.SetUnlinkOnClose(false)
+	}
 	_ = os.Chmod(d.ipcPath, 0o600)
+	info, _ := os.Lstat(d.ipcPath)
 	d.ipcLn = ln
+	d.ipcInfo = info
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -520,6 +552,47 @@ func (d *Daemon) startIPC() error {
 		}
 	}()
 	return nil
+}
+
+// refreshMounts detects when the daemon's state directory was swapped underneath it (for example
+// during Boat's lazy home-directory hydration mount transition) and rebinds daemon.lock and
+// ipc.sock on the active mount so `show`, `tools`, and duplicate-daemon locking stay healthy.
+func (d *Daemon) refreshMounts() {
+	d.ipcMu.Lock()
+	defer d.ipcMu.Unlock()
+	swapped := false
+	if d.lockFile != nil && d.lockInfo != nil && d.lockPath != "" {
+		cur, err := os.Stat(d.lockPath)
+		if err != nil || !os.SameFile(d.lockInfo, cur) {
+			if nf, nerr := os.OpenFile(d.lockPath, os.O_CREATE|os.O_RDWR, 0o600); nerr == nil {
+				if syscall.Flock(int(nf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+					old := d.lockFile
+					d.lockFile = nf
+					d.lockInfo, _ = nf.Stat()
+					_ = syscall.Flock(int(old.Fd()), syscall.LOCK_UN)
+					_ = old.Close()
+					swapped = true
+					logf("re-acquired daemon.lock after mount swap")
+				} else {
+					_ = nf.Close()
+				}
+			}
+		}
+	}
+	if d.ipcLn != nil && d.ipcInfo != nil {
+		cur, err := os.Lstat(d.ipcPath)
+		if err != nil || !os.SameFile(d.ipcInfo, cur) {
+			oldLn := d.ipcLn
+			if err := d.startIPCLocked(); err == nil {
+				_ = oldLn.Close()
+				swapped = true
+				logf("rebound IPC socket %s after mount swap", d.ipcPath)
+			}
+		}
+	}
+	if swapped {
+		_ = d.installHelperLinks()
+	}
 }
 
 func (d *Daemon) handleIPCConn(conn net.Conn) {
@@ -732,6 +805,7 @@ func (d *Daemon) connectOnce(ctx context.Context) error {
 		_ = ws.CloseNow()
 		return announced
 	}
+	d.refreshMounts()
 	d.connOnce.Do(func() { close(d.connected) })
 
 	defer func() {
@@ -887,6 +961,7 @@ func (d *Daemon) sendWS(ctx context.Context, frame protocol.DaemonFrame) error {
 // handleExec starts a command, and answers once it runs, with where its output goes. Its
 // ending is sent when it ends (machines/daemon.md).
 func (d *Daemon) handleExec(ctx context.Context, f protocol.DaemonFrame) {
+	d.refreshMounts()
 	logPath, err := d.commands.run(f)
 	if err != nil {
 		_ = d.sendWS(ctx, protocol.DaemonFrame{Type: "exec_started", ID: f.ID, ActorID: f.ActorID, Task: f.Task, Error: err.Error()})
@@ -923,20 +998,28 @@ func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
 	if maxRead <= 0 || maxRead > protocol.BundleFilePartBytes {
 		maxRead = protocol.BundleFilePartBytes
 	}
-	alloc := maxRead
-	if info.Mode().IsRegular() {
+	var data []byte
+	if info.Mode().IsRegular() && info.Size() > 0 {
 		rem := info.Size() - f.From
-		if rem <= 0 {
-			alloc = 0
-		} else if rem < alloc {
-			alloc = rem
+		if rem > 0 {
+			alloc := maxRead
+			if rem < alloc {
+				alloc = rem
+			}
+			buf := make([]byte, alloc)
+			n, err := io.ReadFull(file, buf)
+			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
+				return
+			}
+			data = buf[:n]
 		}
-	}
-	buf := make([]byte, alloc)
-	var n int
-	if alloc > 0 {
-		n, err = io.ReadFull(file, buf)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	} else {
+		// Virtual files (e.g. Linux /proc/*, /sys/*) report IsRegular()==true with Size()==0,
+		// so read dynamically up to maxRead instead of skipping or preallocating 8 MiB.
+		var err error
+		data, err = io.ReadAll(io.LimitReader(file, maxRead))
+		if err != nil {
 			_ = d.sendWS(context.Background(), protocol.DaemonFrame{Type: "file_read_result", ID: f.ID, Error: err.Error()})
 			return
 		}
@@ -945,7 +1028,7 @@ func (d *Daemon) handleFileRead(_ context.Context, f protocol.DaemonFrame) {
 		Type: "file_read_result",
 		ID:   f.ID,
 		Size: info.Size(),
-		Data: base64.StdEncoding.EncodeToString(buf[:n]),
+		Data: base64.StdEncoding.EncodeToString(data),
 	})
 }
 

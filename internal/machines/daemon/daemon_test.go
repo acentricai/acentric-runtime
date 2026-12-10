@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -51,4 +53,72 @@ func TestIsNameExpandHomeAndReplaceProgramDigestCheck(t *testing.T) {
 	if raw, _ := os.ReadFile(prog); string(raw) != "old-binary" {
 		t.Fatalf("existing binary modified on digest mismatch: %q", string(raw))
 	}
+}
+
+func TestRefreshMountsRebindsLockAndIPC(t *testing.T) {
+	base, err := os.MkdirTemp("/tmp", "am-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	stateDir := filepath.Join(base, "state")
+	if err := os.MkdirAll(filepath.Join(stateDir, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(stateDir, "daemon.lock")
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	lockInfo, _ := lf.Stat()
+	ipcPath := filepath.Join(base, "i.sock") // keep < 95 chars on macOS
+	d := &Daemon{
+		opts:     Options{StateDir: stateDir},
+		lockPath: lockPath,
+		lockFile: lf,
+		lockInfo: lockInfo,
+		binDir:   filepath.Join(stateDir, "bin"),
+		ipcPath:  ipcPath,
+	}
+	if err := d.startIPC(); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	// Simulate mount swap: retire old lock and socket files and replace with fresh inodes.
+	retired := filepath.Join(base, "retired")
+	if err := os.MkdirAll(retired, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(lockPath, filepath.Join(retired, "daemon.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ipcPath, filepath.Join(retired, "i.sock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d.refreshMounts()
+
+	// New daemon.lock must now be locked against another opener.
+	other, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		t.Fatal("expected refreshed daemon.lock to be held exclusively")
+	}
+
+	// New ipc.sock must accept connections.
+	conn, err := net.Dial("unix", ipcPath)
+	if err != nil {
+		t.Fatalf("dial rebound ipc.sock: %v", err)
+	}
+	_ = conn.Close()
 }

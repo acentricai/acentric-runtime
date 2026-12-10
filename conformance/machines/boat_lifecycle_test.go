@@ -896,7 +896,7 @@ func TestBoatRebuildLeftByAStoppedServerKeepsTheTemplate(t *testing.T) {
 			defer fb.mu.Unlock()
 			var names []string
 			for name := range fb.snapshots {
-				if strings.Contains(name, before.ID) {
+				if strings.HasPrefix(name, *before.ProviderTemplateID) {
 					names = append(names, name)
 				}
 			}
