@@ -129,9 +129,6 @@ func (h *Harness) toolSchedule(ctx context.Context, actor *ActorRecord, dep *age
 }
 
 func (h *Harness) toolCode(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code, callID string, rawArgs json.RawMessage) toolExecResult {
-	if !hasCodeMode(dep.Definition) {
-		return toolExecResult{text: "code mode is not enabled for this agent", isError: true}
-	}
 	if h.code == nil {
 		return toolExecResult{text: "code runner unavailable", isError: true}
 	}

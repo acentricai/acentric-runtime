@@ -125,13 +125,13 @@ func TestHandleToolProxyIsolationStopStoreAndCapabilities(t *testing.T) {
 		t.Fatalf("HandleToolProxy bound machine describe: %v", err)
 	}
 
-	// 2. Capability gates reject code on machine:true and web_search when WebSearch:false.
+	// 2. Capability gate rejects web_search when WebSearch:false and scheduled code when machine:true.
 	actRec := store.actors["act_1"]
 	depRec := store.deployments["dep_1"]
 	agRec := store.agents["agt_1"]
-	res := h.runTool(ctx, &actRec, &agRec, &depRec, "// bundle", protocol.ToolCall{ID: "c1", Name: "code", Arguments: json.RawMessage(`{"code":"return 1"}`)})
-	if !res.isError || !strings.Contains(res.text, "code mode is not enabled") {
-		t.Fatalf("expected code capability gate error, got %+v", res)
+	res := h.runTool(ctx, &actRec, &agRec, &depRec, "// bundle", protocol.ToolCall{ID: "c1", Name: "schedule", Arguments: json.RawMessage(`{"code":"return 1","in":10}`)})
+	if !res.isError || !strings.Contains(res.text, "scheduled code requires") {
+		t.Fatalf("expected scheduled code capability gate error, got %+v", res)
 	}
 	res = h.runTool(ctx, &actRec, &agRec, &depRec, "// bundle", protocol.ToolCall{ID: "c2", Name: "web_search", Arguments: json.RawMessage(`{"query":"go"}`)})
 	if !res.isError || !strings.Contains(res.text, "web_search is not enabled") {

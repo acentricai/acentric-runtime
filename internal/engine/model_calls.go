@@ -188,9 +188,9 @@ func (h *Harness) generateWithRetry(ctx context.Context, prov providers.ModelPro
 		}
 		wait := backoff
 		if pErr.RetryAfterMs > 0 {
-			maxWait := h.opts.MaxBackoff
+			maxWait := h.opts.MaxRetryAfter
 			if maxWait <= 0 {
-				maxWait = 30 * time.Second
+				maxWait = time.Hour
 			}
 			maxMs := maxWait.Milliseconds()
 			if pErr.RetryAfterMs >= maxMs {

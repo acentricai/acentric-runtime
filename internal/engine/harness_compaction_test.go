@@ -164,18 +164,36 @@ func TestOAuthRenewalCoalescingAndStaleOverwriteProtection(t *testing.T) {
 }
 
 func TestGenerateWithRetryCapsHugeRetryAfter(t *testing.T) {
-	p := &failOnceProvider{retryAfterMs: 1 << 60} // huge overflowing Retry-After
+	// 1. Overflowing/huge RetryAfterMs is capped at MaxRetryAfter instead of overflowing time.Duration.
+	p := &failOnceProvider{retryAfterMs: 1 << 60}
 	h := NewHarness(newMemEngineStore(), newMemBlobs(), newMemBus(), nil, nil, providers.NewRegistry(), nil, nil, nil, nil, nil, nil, HarnessOptions{
 		MaxRetries:     2,
 		InitialBackoff: 5 * time.Millisecond,
-		MaxBackoff:     20 * time.Millisecond,
+		MaxBackoff:     10 * time.Millisecond,
+		MaxRetryAfter:  20 * time.Millisecond,
 	})
 	start := time.Now()
 	if _, err := h.generateWithRetry(context.Background(), p, providers.GenerateRequest{}); err != nil {
 		t.Fatalf("generateWithRetry: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("generateWithRetry slept %v, expected <= MaxBackoff (20ms)", elapsed)
+		t.Fatalf("generateWithRetry slept %v, expected <= MaxRetryAfter (20ms)", elapsed)
+	}
+
+	// 2. Normal server-supplied RetryAfterMs > MaxBackoff is honored up to MaxRetryAfter ([HAR-028]).
+	p2 := &failOnceProvider{retryAfterMs: 60}
+	h2 := NewHarness(newMemEngineStore(), newMemBlobs(), newMemBus(), nil, nil, providers.NewRegistry(), nil, nil, nil, nil, nil, nil, HarnessOptions{
+		MaxRetries:     2,
+		InitialBackoff: 5 * time.Millisecond,
+		MaxBackoff:     10 * time.Millisecond,
+		MaxRetryAfter:  500 * time.Millisecond,
+	})
+	start2 := time.Now()
+	if _, err := h2.generateWithRetry(context.Background(), p2, providers.GenerateRequest{}); err != nil {
+		t.Fatalf("generateWithRetry(normal RetryAfterMs): %v", err)
+	}
+	if elapsed := time.Since(start2); elapsed < 45*time.Millisecond {
+		t.Fatalf("generateWithRetry slept %v, expected >= 45ms for RetryAfterMs=60", elapsed)
 	}
 }
 

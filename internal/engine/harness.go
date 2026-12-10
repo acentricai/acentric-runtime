@@ -32,6 +32,7 @@ type HarnessOptions struct {
 	MaxRetries         int
 	InitialBackoff     time.Duration
 	MaxBackoff         time.Duration
+	MaxRetryAfter      time.Duration
 	MaxConcurrentTurns int
 	DefaultTaskWait    time.Duration
 	// TaskFloor is how long a task a call waits for runs before a person's message moves it to
@@ -130,6 +131,9 @@ func NewHarness(
 	}
 	if opts.MaxBackoff <= 0 {
 		opts.MaxBackoff = 30 * time.Second
+	}
+	if opts.MaxRetryAfter <= 0 {
+		opts.MaxRetryAfter = time.Hour
 	}
 	if opts.MaxConcurrentTurns <= 0 {
 		opts.MaxConcurrentTurns = defaultMaxConcurrentTurns
