@@ -92,6 +92,10 @@ func TestMultiKeySealerRotationAndNoKeySealer(t *testing.T) {
 	if pt, err := multi.Open(freshCT); err != nil || string(pt) != "fresh-secret" {
 		t.Fatalf("Open(fresh) = %q, %v; want fresh-secret", pt, err)
 	}
+	// Structural errors (truncated / unsupported version) surface directly rather than generic auth failure.
+	if _, err := multi.Open([]byte{99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}); err == nil || errors.Is(err, errAuthFailed) {
+		t.Fatalf("expected unsupported seal version error, got %v", err)
+	}
 
 	// NoKeySealer refuses both Seal and Open with ErrNoSecretKey (which wraps ErrUnavailable).
 	var none NoKeySealer
@@ -160,16 +164,12 @@ func TestHelpersValidationAndAuthz(t *testing.T) {
 		t.Fatal("ClampLimit mismatch")
 	}
 
-	if !ParseFeatureToggle("on") || !ParseFeatureToggle(" TRUE ") || !ParseFeatureToggle("1") || !ParseFeatureToggle("yes") {
-		t.Fatal("ParseFeatureToggle should accept truthy values")
-	}
-	if ParseFeatureToggle("") || ParseFeatureToggle("off") || ParseFeatureToggle("false") {
-		t.Fatal("ParseFeatureToggle should reject falsy values")
-	}
-
 	h1, err := RandomHex(16)
 	if err != nil || len(h1) != 32 {
 		t.Fatalf("RandomHex(16) = %q, %v", h1, err)
+	}
+	if _, err := RandomHex(-1); err == nil {
+		t.Fatal("expected error for negative RandomHex count")
 	}
 	if !ConstantTimeEqual(HashToken("tok"), HashToken("tok")) || ConstantTimeEqual("a", "ab") {
 		t.Fatal("ConstantTimeEqual / HashToken mismatch")

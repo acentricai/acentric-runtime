@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -35,7 +36,16 @@ func ConstantTimeEqual(a, b string) bool {
 
 // RandomHex returns nBytes of cryptographically random bytes encoded as lowercase hex.
 func RandomHex(nBytes int) (string, error) {
-	b := make([]byte, nBytes)
+	if nBytes < 0 {
+		return "", fmt.Errorf("invalid random byte count %d", nBytes)
+	}
+	var stack [32]byte
+	var b []byte
+	if nBytes <= len(stack) {
+		b = stack[:nBytes]
+	} else {
+		b = make([]byte, nBytes)
+	}
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}

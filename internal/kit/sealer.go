@@ -58,6 +58,8 @@ func (s *AESGCMSealer) Seal(plaintext []byte) ([]byte, error) {
 	return out, nil
 }
 
+var errAuthFailed = errors.New("ciphertext authentication failed")
+
 // Open verifies authenticity and decrypts a sealed payload.
 func (s *AESGCMSealer) Open(ciphertext []byte) ([]byte, error) {
 	nonceSize := s.aead.NonceSize()
@@ -71,7 +73,7 @@ func (s *AESGCMSealer) Open(ciphertext []byte) ([]byte, error) {
 	sealed := ciphertext[1+nonceSize:]
 	plaintext, err := s.aead.Open(nil, nonce, sealed, ciphertext[:1])
 	if err != nil {
-		return nil, errors.New("ciphertext authentication failed")
+		return nil, errAuthFailed
 	}
 	return plaintext, nil
 }
@@ -105,15 +107,20 @@ func (m *MultiKeySealer) Seal(plaintext []byte) ([]byte, error) {
 }
 
 func (m *MultiKeySealer) Open(ciphertext []byte) ([]byte, error) {
-	if pt, err := m.current.Open(ciphertext); err == nil {
+	pt, err := m.current.Open(ciphertext)
+	if err == nil {
 		return pt, nil
+	}
+	// Fail fast on structural errors (truncated payload, unsupported version) without retrying old keys.
+	if !errors.Is(err, errAuthFailed) {
+		return nil, err
 	}
 	for _, s := range m.old {
 		if pt, err := s.Open(ciphertext); err == nil {
 			return pt, nil
 		}
 	}
-	return nil, errors.New("ciphertext authentication failed")
+	return nil, errAuthFailed
 }
 
 // NoKeySealer is what a server started without ACENTRIC_SECRET_KEY seals with: nothing. It keeps

@@ -2,7 +2,6 @@ package kit
 
 import (
 	"context"
-	"strings"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
@@ -84,13 +83,3 @@ const (
 	StorageSQLite   StorageBackend = "sqlite"
 	StoragePostgres StorageBackend = "postgres"
 )
-
-// ParseFeatureToggle interprets common boolean/on-off environment flag values ("on", "true", "1", "yes").
-func ParseFeatureToggle(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "on", "true", "1", "yes":
-		return true
-	default:
-		return false
-	}
-}

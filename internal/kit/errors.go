@@ -15,7 +15,7 @@ var (
 	ErrConflict             = errors.New("conflict")
 	ErrNameTaken            = errors.New("name taken")
 	ErrProviderFailed       = errors.New("provider failed")
-	ErrUnavailable          = errors.New("provider unavailable")
+	ErrUnavailable          = errors.New("unavailable")
 	ErrUnsupportedProtocol  = errors.New("unsupported protocol")
 	ErrInvalidAgent         = errors.New("invalid agent")
 	ErrUnsupportedFeature   = errors.New("unsupported feature")
