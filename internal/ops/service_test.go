@@ -315,8 +315,8 @@ func TestSettingsServiceValidationAndEnvFallback(t *testing.T) {
 
 	store := newMemoryOpsStore()
 	env := map[string]string{
-		"ACENTRIC_SEARCH_PROVIDER": "brave",
-		"ACENTRIC_SEARCH_API_KEY":  "env-brave-key",
+		"ACENTRIC_SEARCH_PROVIDER": "tavily",
+		"ACENTRIC_SEARCH_API_KEY":  "env-tavily-key",
 	}
 	svc := NewSettingsService(store, sealer, func(k string) string { return env[k] }, func() time.Time { return now })
 	svc.SetSearchValidator(func(_ context.Context, _, key string) error {
@@ -329,8 +329,15 @@ func TestSettingsServiceValidationAndEnvFallback(t *testing.T) {
 
 	// Without API setting, ResolveSearch falls back to environment variables.
 	prov, key, ok, err := svc.ResolveSearch(ctx)
-	if err != nil || !ok || prov != "brave" || key != "env-brave-key" {
+	if err != nil || !ok || prov != "tavily" || key != "env-tavily-key" {
 		t.Fatalf("ResolveSearch(env) = (%q, %q, %v, %v)", prov, key, ok, err)
+	}
+
+	// Unsupported provider is rejected.
+	if _, err := svc.UpdateSearchSettings(ctx, owner, protocol.UpdateSearchSettingsRequest{
+		Provider: "brave", APIKey: "some-key",
+	}); !errors.Is(err, kit.ErrInvalidRequest) {
+		t.Fatalf("removed brave provider err = %v, want ErrInvalidRequest", err)
 	}
 
 	// Rejected key is refused before saving.
@@ -357,7 +364,7 @@ func TestSettingsServiceValidationAndEnvFallback(t *testing.T) {
 		t.Fatalf("DeleteSearchSettings: %v", err)
 	}
 	prov, key, ok, err = svc.ResolveSearch(ctx)
-	if err != nil || !ok || prov != "brave" || key != "env-brave-key" {
+	if err != nil || !ok || prov != "tavily" || key != "env-tavily-key" {
 		t.Fatalf("ResolveSearch(after delete) = (%q, %q, %v, %v)", prov, key, ok, err)
 	}
 }

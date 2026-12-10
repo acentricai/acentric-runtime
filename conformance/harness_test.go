@@ -368,11 +368,11 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 	rt := setupHarnessRuntime(t)
 
 	// [SRV-013] Fallback search settings: env fallback -> API override -> delete reverts to env!
-	rt.SetEnv("ACENTRIC_SEARCH_PROVIDER", "brave")
-	rt.SetEnv("ACENTRIC_SEARCH_API_KEY", "env-brave-key")
+	rt.SetEnv("ACENTRIC_SEARCH_PROVIDER", "tavily")
+	rt.SetEnv("ACENTRIC_SEARCH_API_KEY", "env-tavily-key")
 	var searchCfg protocol.SearchSettings
 	rt.GetJSON(t, "/v1/settings/search", &searchCfg)
-	if searchCfg.Source != "env" || searchCfg.Provider == nil || *searchCfg.Provider != "brave" {
+	if searchCfg.Source != "env" || searchCfg.Provider == nil || *searchCfg.Provider != "tavily" {
 		t.Fatalf("expected env search fallback, got %+v", searchCfg)
 	}
 
@@ -629,8 +629,8 @@ func TestCodeModeScheduleMCPFallbackSearchCompactionAndProjection(t *testing.T) 
 		t.Fatalf("expected 204 deleting search settings, got %d", resp.StatusCode)
 	}
 	rt.GetJSON(t, "/v1/settings/search", &searchCfg)
-	if searchCfg.Source != "env" || *searchCfg.Provider != "brave" {
-		t.Fatalf("expected revert to env brave after delete, got %+v", searchCfg)
+	if searchCfg.Source != "env" || *searchCfg.Provider != "tavily" {
+		t.Fatalf("expected revert to env tavily after delete, got %+v", searchCfg)
 	}
 }
 

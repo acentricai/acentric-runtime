@@ -53,7 +53,7 @@ See [Backups](backups.md). Set through the API, they take the place of these.
 | `ACENTRIC_CODE_PROCESSES`      | `2`        | How many workerd processes agents' code runs in, 1 to 64.                      |
 | `ACENTRIC_AGENT_NETWORK`       | `public`   | What agents' code and actors' MCP servers may reach: `public` addresses, or `any`. |
 | `ACENTRIC_AGENT_NETWORK_ALLOW` | None       | With `public`: private addresses and ranges they may reach as well, separated by commas. |
-| `ACENTRIC_SEARCH_PROVIDER`, `ACENTRIC_SEARCH_API_KEY` | None | The fallback web search (`exa`, `tavily` or `brave`), for agents with `webSearch` on a provider without a search of its own. `PUT /v1/settings/search` sets it in their place. |
+| `ACENTRIC_SEARCH_PROVIDER`, `ACENTRIC_SEARCH_API_KEY` | None | The fallback web search (`exa` or `tavily`), for agents with `webSearch` on a provider without a search of its own. `PUT /v1/settings/search` sets it in their place. |
 
 ## Plans
 

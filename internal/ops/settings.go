@@ -67,7 +67,7 @@ func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.P
 	}
 	prov := strings.TrimSpace(strings.ToLower(req.Provider))
 	if !isValidSearchProvider(prov) {
-		return protocol.SearchSettings{}, fmt.Errorf("%w: search provider must be exa, tavily, or brave", kit.ErrInvalidRequest)
+		return protocol.SearchSettings{}, fmt.Errorf("%w: search provider must be exa or tavily", kit.ErrInvalidRequest)
 	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
@@ -132,13 +132,14 @@ func (s *SettingsService) ResolveSearch(ctx context.Context) (provider string, a
 		if err := json.Unmarshal(rec.ValueJSON, &val); err != nil {
 			return "", "", false, err
 		}
-		rawKey, err := s.sealer.Open(rec.SealedSecret)
-		if err != nil {
-			return "", "", false, err
+		if isValidSearchProvider(val.Provider) {
+			rawKey, err := s.sealer.Open(rec.SealedSecret)
+			if err != nil {
+				return "", "", false, err
+			}
+			return val.Provider, string(rawKey), true, nil
 		}
-		return val.Provider, string(rawKey), true, nil
-	}
-	if !errors.Is(err, kit.ErrNotFound) {
+	} else if !errors.Is(err, kit.ErrNotFound) {
 		return "", "", false, err
 	}
 	envProv := strings.TrimSpace(strings.ToLower(s.getenv("ACENTRIC_SEARCH_PROVIDER")))
@@ -156,11 +157,12 @@ func (s *SettingsService) readSearchSettings(ctx context.Context) (protocol.Sear
 		if err := json.Unmarshal(rec.ValueJSON, &val); err != nil {
 			return protocol.SearchSettings{}, err
 		}
-		p := val.Provider
-		ts := rec.UpdatedAt
-		return protocol.SearchSettings{Provider: &p, Source: "api", UpdatedAt: &ts}, nil
-	}
-	if !errors.Is(err, kit.ErrNotFound) {
+		if isValidSearchProvider(val.Provider) {
+			p := val.Provider
+			ts := rec.UpdatedAt
+			return protocol.SearchSettings{Provider: &p, Source: "api", UpdatedAt: &ts}, nil
+		}
+	} else if !errors.Is(err, kit.ErrNotFound) {
 		return protocol.SearchSettings{}, err
 	}
 	envProv := strings.TrimSpace(strings.ToLower(s.getenv("ACENTRIC_SEARCH_PROVIDER")))
@@ -172,5 +174,5 @@ func (s *SettingsService) readSearchSettings(ctx context.Context) (protocol.Sear
 }
 
 func isValidSearchProvider(p string) bool {
-	return p == "exa" || p == "tavily" || p == "brave"
+	return p == "exa" || p == "tavily"
 }

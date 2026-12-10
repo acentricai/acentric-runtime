@@ -1,5 +1,5 @@
 // Package search defines Acentric's fallback web search contracts and provides
-// an HTTP client supporting Exa, Tavily, and Brave search backends.
+// an HTTP client supporting Exa and Tavily search backends.
 //
 // Architectural Law (enforced by tools/lint):
 // internal/search is an independent module and may import ONLY Go stdlib,
@@ -15,7 +15,7 @@ type Result struct {
 	Snippet string `json:"snippet"`
 }
 
-// Client executes fallback web search queries (exa, tavily, brave).
+// Client executes fallback web search queries (exa, tavily).
 type Client interface {
 	Search(ctx context.Context, provider string, apiKey string, query string) ([]Result, error)
 }

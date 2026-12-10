@@ -101,6 +101,6 @@ type SearchSettings struct {
 
 // UpdateSearchSettingsRequest is the body of PUT /v1/settings/search.
 type UpdateSearchSettingsRequest struct {
-	Provider string `json:"provider"` // "exa" | "tavily" | "brave"
+	Provider string `json:"provider"` // "exa" | "tavily"
 	APIKey   string `json:"apiKey"`
 }

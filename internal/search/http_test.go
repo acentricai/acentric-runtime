@@ -22,6 +22,11 @@ func TestHTTPClientProvidersAndKeyRejection(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			var body exaRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Contents.Text.MaxCharacters != maxExaSnippetChars {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"results": []map[string]any{
 					{"title": "Exa Hit", "url": "https://exa.example", "text": "exa snippet"},
@@ -39,22 +44,6 @@ func TestHTTPClientProvidersAndKeyRejection(t *testing.T) {
 					{"title": "Tavily Hit", "url": "https://tavily.example", "content": "tavily snippet"},
 				},
 			})
-		case "/brave":
-			if r.Header.Get("X-Subscription-Token") != "brave-key" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if r.URL.Query().Get("q") != "golang modules" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"web": map[string]any{
-					"results": []map[string]any{
-						{"title": "Brave Hit", "url": "https://brave.example", "description": "brave snippet"},
-					},
-				},
-			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -65,7 +54,6 @@ func TestHTTPClientProvidersAndKeyRejection(t *testing.T) {
 		httpClient: srv.Client(),
 		exaURL:     srv.URL + "/exa",
 		tavilyURL:  srv.URL + "/tavily",
-		braveURL:   srv.URL + "/brave",
 	}
 
 	cases := []struct {
@@ -76,7 +64,6 @@ func TestHTTPClientProvidersAndKeyRejection(t *testing.T) {
 	}{
 		{"exa", "exa-key", "go", Result{Title: "Exa Hit", URL: "https://exa.example", Snippet: "exa snippet"}},
 		{"tavily", "tavily-key", "go", Result{Title: "Tavily Hit", URL: "https://tavily.example", Snippet: "tavily snippet"}},
-		{"brave", "brave-key", "golang modules", Result{Title: "Brave Hit", URL: "https://brave.example", Snippet: "brave snippet"}},
 	}
 
 	for _, tc := range cases {
@@ -97,9 +84,11 @@ func TestHTTPClientProvidersAndKeyRejection(t *testing.T) {
 		t.Fatalf("tavily bad key err = %v, want kit.ErrSearchKeyRejected", err)
 	}
 
-	// Unsupported provider fails cleanly.
-	if _, err := client.Search(ctx, "unknown", "k", "q"); err == nil {
-		t.Fatal("expected error for unsupported search provider")
+	// Unsupported provider (including removed brave) fails cleanly.
+	for _, bad := range []string{"unknown", "brave"} {
+		if _, err := client.Search(ctx, bad, "k", "q"); err == nil {
+			t.Fatalf("expected error for unsupported search provider %q", bad)
+		}
 	}
 
 	// Upstream 5xx must not wrap ErrSearchKeyRejected and must truncate huge error bodies.
