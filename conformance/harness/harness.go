@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
@@ -377,7 +378,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		t.Fatalf("init auth service: %v", err)
 	}
 	accountSvc := core.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
-	agentSvc := core.NewAgentService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
+	agentSvc := agents.NewService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
 	actorSvc := core.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
 	settingsSvc := core.NewSettingsService(store, sealer, func(k string) string {
 		rt.envMu.Lock()

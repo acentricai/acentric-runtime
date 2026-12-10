@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/machines"
@@ -31,6 +32,7 @@ type Store struct {
 var (
 	_ core.Store                  = (*Store)(nil)
 	_ auth.Store                  = (*Store)(nil)
+	_ agents.Store                = (*Store)(nil)
 	_ providers.Store             = (*Store)(nil)
 	_ providers.AccountRefCounter = (*Store)(nil)
 	_ providers.SessionLogStore   = (*Store)(nil)

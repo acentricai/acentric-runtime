@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/agents"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
-func (s *Store) CreateAgentWithDeployment(ctx context.Context, agent core.AgentRecord, dep core.DeploymentRecord) error {
+func (s *Store) CreateAgentWithDeployment(ctx context.Context, agent agents.AgentRecord, dep agents.DeploymentRecord) error {
 	manifestJSON, err := json.Marshal(dep.Manifest)
 	if err != nil {
 		return err
@@ -34,7 +35,7 @@ func (s *Store) CreateAgentWithDeployment(ctx context.Context, agent core.AgentR
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return fmt.Errorf("%w: agent %q already exists", core.ErrNameTaken, agent.Name)
+			return fmt.Errorf("%w: agent %q already exists", kit.ErrNameTaken, agent.Name)
 		}
 		return err
 	}
@@ -51,19 +52,19 @@ func (s *Store) CreateAgentWithDeployment(ctx context.Context, agent core.AgentR
 	return tx.Commit()
 }
 
-func (s *Store) AddDeployment(ctx context.Context, dep core.DeploymentRecord, activate bool) (core.AgentRecord, error) {
+func (s *Store) AddDeployment(ctx context.Context, dep agents.DeploymentRecord, activate bool) (agents.AgentRecord, error) {
 	manifestJSON, err := json.Marshal(dep.Manifest)
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	defJSON, err := json.Marshal(dep.Definition)
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -73,7 +74,7 @@ func (s *Store) AddDeployment(ctx context.Context, dep core.DeploymentRecord, ac
 		dep.ID, dep.AgentID, dep.Version, dep.Hash, dep.BlobDigest, string(manifestJSON), string(defJSON), dep.CreatedAt,
 	)
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 
 	if activate {
@@ -88,7 +89,7 @@ func (s *Store) AddDeployment(ctx context.Context, dep core.DeploymentRecord, ac
 		)
 	}
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 
 	row := tx.QueryRowContext(ctx,
@@ -97,15 +98,15 @@ func (s *Store) AddDeployment(ctx context.Context, dep core.DeploymentRecord, ac
 	)
 	agent, err := scanAgent(row)
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	return *agent, nil
 }
 
-func (s *Store) GetAgent(ctx context.Context, idOrName string) (*core.AgentRecord, error) {
+func (s *Store) GetAgent(ctx context.Context, idOrName string) (*agents.AgentRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, name, active_version, active_deployment_id, latest_version, latest_deployment_id, created_at
 		 FROM agents WHERE id = ? OR name = ? LIMIT 1`,
@@ -114,7 +115,7 @@ func (s *Store) GetAgent(ctx context.Context, idOrName string) (*core.AgentRecor
 	return scanAgent(row)
 }
 
-func (s *Store) ListAgents(ctx context.Context, nameFilter string, limit int, cursor string) ([]core.AgentRecord, *string, error) {
+func (s *Store) ListAgents(ctx context.Context, nameFilter string, limit int, cursor string) ([]agents.AgentRecord, *string, error) {
 	var (
 		clauses []string
 		args    []any
@@ -126,7 +127,7 @@ func (s *Store) ListAgents(ctx context.Context, nameFilter string, limit int, cu
 	if cursor != "" {
 		curTime, curID, err := decodeKeyCursor(cursor)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+			return nil, nil, fmt.Errorf("%w: invalid cursor", kit.ErrInvalidRequest)
 		}
 		clauses = append(clauses, "((created_at < ?) OR (created_at = ? AND id < ?))")
 		args = append(args, curTime, curTime, curID)
@@ -145,7 +146,7 @@ func (s *Store) ListAgents(ctx context.Context, nameFilter string, limit int, cu
 	}
 	defer rows.Close()
 
-	var items []core.AgentRecord
+	var items []agents.AgentRecord
 	for rows.Next() {
 		rec, err := scanAgent(rows)
 		if err != nil {
@@ -167,27 +168,27 @@ func (s *Store) ListAgents(ctx context.Context, nameFilter string, limit int, cu
 	return items, nextCursor, nil
 }
 
-func (s *Store) SetAgentActiveVersion(ctx context.Context, agentID string, version int) (core.AgentRecord, error) {
+func (s *Store) SetAgentActiveVersion(ctx context.Context, agentID string, version int) (agents.AgentRecord, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var depID string
 	err = tx.QueryRowContext(ctx, `SELECT id FROM deployments WHERE agent_id = ? AND version = ?`, agentID, version).Scan(&depID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return core.AgentRecord{}, fmt.Errorf("%w: deployment version %d not found", core.ErrNotFound, version)
+		return agents.AgentRecord{}, fmt.Errorf("%w: deployment version %d not found", kit.ErrNotFound, version)
 	}
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE agents SET active_version = ?, active_deployment_id = ? WHERE id = ?`,
 		version, depID, agentID,
 	); err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 
 	agent, err := scanAgent(tx.QueryRowContext(ctx,
@@ -195,10 +196,10 @@ func (s *Store) SetAgentActiveVersion(ctx context.Context, agentID string, versi
 		agentID,
 	))
 	if err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return core.AgentRecord{}, err
+		return agents.AgentRecord{}, err
 	}
 	return *agent, nil
 }
@@ -212,7 +213,7 @@ func (s *Store) DeleteAgent(ctx context.Context, agentID string, force bool) err
 
 	var exists int
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM agents WHERE id = ?`, agentID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	} else if err != nil {
 		return err
 	}
@@ -223,7 +224,7 @@ func (s *Store) DeleteAgent(ctx context.Context, agentID string, force bool) err
 			return err
 		}
 		if actorCount > 0 {
-			return fmt.Errorf("%w: agent still has %d actor(s); pass ?force=true to delete", core.ErrConflict, actorCount)
+			return fmt.Errorf("%w: agent still has %d actor(s); pass ?force=true to delete", kit.ErrConflict, actorCount)
 		}
 	}
 
@@ -233,7 +234,7 @@ func (s *Store) DeleteAgent(ctx context.Context, agentID string, force bool) err
 	return tx.Commit()
 }
 
-func (s *Store) GetDeployment(ctx context.Context, agentID, deployID string) (*core.DeploymentRecord, error) {
+func (s *Store) GetDeployment(ctx context.Context, agentID, deployID string) (*agents.DeploymentRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, agent_id, version, hash, blob_digest, manifest_json, definition_json, created_at
 		 FROM deployments WHERE agent_id = ? AND id = ?`,
@@ -242,7 +243,7 @@ func (s *Store) GetDeployment(ctx context.Context, agentID, deployID string) (*c
 	return scanDeployment(row)
 }
 
-func (s *Store) GetDeploymentByVersion(ctx context.Context, agentID string, version int) (*core.DeploymentRecord, error) {
+func (s *Store) GetDeploymentByVersion(ctx context.Context, agentID string, version int) (*agents.DeploymentRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, agent_id, version, hash, blob_digest, manifest_json, definition_json, created_at
 		 FROM deployments WHERE agent_id = ? AND version = ?`,
@@ -251,7 +252,7 @@ func (s *Store) GetDeploymentByVersion(ctx context.Context, agentID string, vers
 	return scanDeployment(row)
 }
 
-func (s *Store) ListDeployments(ctx context.Context, agentID string, limit int, cursor string) ([]core.DeploymentRecord, *string, error) {
+func (s *Store) ListDeployments(ctx context.Context, agentID string, limit int, cursor string) ([]agents.DeploymentRecord, *string, error) {
 	var (
 		clauses = []string{"agent_id = ?"}
 		args    = []any{agentID}
@@ -259,7 +260,7 @@ func (s *Store) ListDeployments(ctx context.Context, agentID string, limit int, 
 	if cursor != "" {
 		curTime, curID, err := decodeKeyCursor(cursor)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+			return nil, nil, fmt.Errorf("%w: invalid cursor", kit.ErrInvalidRequest)
 		}
 		clauses = append(clauses, "((version < ?) OR (version = ? AND id < ?))")
 		args = append(args, curTime, curTime, curID)
@@ -275,7 +276,7 @@ func (s *Store) ListDeployments(ctx context.Context, agentID string, limit int, 
 	}
 	defer rows.Close()
 
-	var items []core.DeploymentRecord
+	var items []agents.DeploymentRecord
 	for rows.Next() {
 		rec, err := scanDeployment(rows)
 		if err != nil {
@@ -297,7 +298,7 @@ func (s *Store) ListDeployments(ctx context.Context, agentID string, limit int, 
 	return items, nextCursor, nil
 }
 
-func (s *Store) ListAgentSecrets(ctx context.Context, agentID string) ([]core.SealedSecretRecord, error) {
+func (s *Store) ListAgentSecrets(ctx context.Context, agentID string) ([]kit.SealedSecretRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT name, sealed_value, updated_at FROM agent_secrets WHERE agent_id = ? ORDER BY name ASC`,
 		agentID,
@@ -307,9 +308,9 @@ func (s *Store) ListAgentSecrets(ctx context.Context, agentID string) ([]core.Se
 	}
 	defer rows.Close()
 
-	var out []core.SealedSecretRecord
+	var out []kit.SealedSecretRecord
 	for rows.Next() {
-		var r core.SealedSecretRecord
+		var r kit.SealedSecretRecord
 		if err := rows.Scan(&r.Name, &r.SealedValue, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -318,14 +319,14 @@ func (s *Store) ListAgentSecrets(ctx context.Context, agentID string) ([]core.Se
 	return out, rows.Err()
 }
 
-func (s *Store) GetAgentSecret(ctx context.Context, agentID, name string) (*core.SealedSecretRecord, error) {
-	var r core.SealedSecretRecord
+func (s *Store) GetAgentSecret(ctx context.Context, agentID, name string) (*kit.SealedSecretRecord, error) {
+	var r kit.SealedSecretRecord
 	err := s.db.QueryRowContext(ctx,
 		`SELECT name, sealed_value, updated_at FROM agent_secrets WHERE agent_id = ? AND name = ?`,
 		agentID, name,
 	).Scan(&r.Name, &r.SealedValue, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -333,7 +334,7 @@ func (s *Store) GetAgentSecret(ctx context.Context, agentID, name string) (*core
 	return &r, nil
 }
 
-func (s *Store) SetAgentSecret(ctx context.Context, agentID string, sec core.SealedSecretRecord) error {
+func (s *Store) SetAgentSecret(ctx context.Context, agentID string, sec kit.SealedSecretRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO agent_secrets (agent_id, name, sealed_value, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(agent_id, name) DO UPDATE SET sealed_value = excluded.sealed_value, updated_at = excluded.updated_at`,
@@ -349,19 +350,19 @@ func (s *Store) DeleteAgentSecret(ctx context.Context, agentID, name string) err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func scanAgent(row rowScanner) (*core.AgentRecord, error) {
-	var rec core.AgentRecord
+func scanAgent(row rowScanner) (*agents.AgentRecord, error) {
+	var rec agents.AgentRecord
 	err := row.Scan(
 		&rec.ID, &rec.Name, &rec.ActiveVersion, &rec.ActiveDeployID,
 		&rec.LatestVersion, &rec.LatestDeployID, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -369,9 +370,9 @@ func scanAgent(row rowScanner) (*core.AgentRecord, error) {
 	return &rec, nil
 }
 
-func scanDeployment(row rowScanner) (*core.DeploymentRecord, error) {
+func scanDeployment(row rowScanner) (*agents.DeploymentRecord, error) {
 	var (
-		rec          core.DeploymentRecord
+		rec          agents.DeploymentRecord
 		manifestJSON string
 		defJSON      string
 	)
@@ -380,7 +381,7 @@ func scanDeployment(row rowScanner) (*core.DeploymentRecord, error) {
 		&manifestJSON, &defJSON, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err

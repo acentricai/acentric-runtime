@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
@@ -342,7 +343,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 	}()
 
-	agentSvc := core.NewAgentService(store, blobStore, sealer, execSvc, nil)
+	agentSvc := agents.NewService(store, blobStore, sealer, execSvc, nil)
 	actorSvc := core.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
 	settingsSvc := core.NewSettingsService(store, sealer, os.Getenv, nil)
 	harnessSvc := core.NewHarness(

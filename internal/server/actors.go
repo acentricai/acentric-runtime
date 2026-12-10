@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,21 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
+
+// AgentService is the narrow agent & deployment contract consumed by the HTTP server.
+type AgentService interface {
+	Deploy(ctx context.Context, p protocol.Principal, req protocol.DeployRequest) (protocol.DeployResponse, error)
+	ListAgents(ctx context.Context, p protocol.Principal, nameFilter string, limit int, cursor string) (protocol.AgentListResponse, error)
+	GetAgent(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Agent, error)
+	SetActiveVersion(ctx context.Context, p protocol.Principal, idOrName string, version int) (protocol.Agent, error)
+	DeleteAgent(ctx context.Context, p protocol.Principal, idOrName string, force bool) error
+	ListDeployments(ctx context.Context, p protocol.Principal, idOrName string, limit int, cursor string) (protocol.DeploymentListResponse, error)
+	GetDeployment(ctx context.Context, p protocol.Principal, idOrName, deployID string) (protocol.Deployment, error)
+	GetDeploymentCode(ctx context.Context, p protocol.Principal, idOrName, deployID string) (string, error)
+	ListSecrets(ctx context.Context, p protocol.Principal, idOrName string) (protocol.SecretListResponse, error)
+	SetSecret(ctx context.Context, p protocol.Principal, idOrName, name, value string) error
+	DeleteSecret(ctx context.Context, p protocol.Principal, idOrName, name string) error
+}
 
 // --- Deployments, Agents & Agent Secrets ---
 

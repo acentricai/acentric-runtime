@@ -17,6 +17,13 @@ type Sealer interface {
 	Open(ciphertext []byte) ([]byte, error)
 }
 
+// SealedSecretRecord stores one sealed secret or environment variable at rest.
+type SealedSecretRecord struct {
+	Name        string
+	SealedValue []byte
+	UpdatedAt   int64
+}
+
 // AESGCMSealer encrypts values with AES-256-GCM using a fresh 12-byte random nonce per call.
 // Wire format: [1-byte version=1][12-byte nonce][ciphertext || 16-byte GCM tag].
 type AESGCMSealer struct {

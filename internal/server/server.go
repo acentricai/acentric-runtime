@@ -19,7 +19,7 @@ const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON 
 type Deps struct {
 	Auth      AuthService
 	Accounts  AccountService
-	Agents    *core.AgentService
+	Agents    AgentService
 	Actors    *core.ActorService
 	Harness   *core.Harness
 	Settings  *core.SettingsService

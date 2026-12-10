@@ -4,41 +4,12 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 )
-
-// AgentRecord is the persisted representation of a deployed agent codebase.
-type AgentRecord struct {
-	ID             string
-	Name           string
-	ActiveVersion  int
-	ActiveDeployID string
-	LatestVersion  int
-	LatestDeployID string
-	CreatedAt      int64
-}
-
-// DeploymentRecord is the persisted representation of one immutable agent deployment.
-type DeploymentRecord struct {
-	ID         string
-	AgentID    string
-	Version    int
-	Hash       string
-	BlobDigest string
-	Manifest   protocol.DeploymentManifest
-	Definition protocol.AgentDefinition
-	CreatedAt  int64
-}
-
-// SealedSecretRecord stores one sealed secret for an agent or actor.
-type SealedSecretRecord struct {
-	Name        string
-	SealedValue []byte
-	UpdatedAt   int64
-}
 
 // ActorMCPRecord stores one actor MCP server entry with sealed headers.
 type ActorMCPRecord struct {
@@ -217,27 +188,12 @@ type ServerSettingRecord struct {
 // Implementations: SQLite (default single-node) and Postgres (multi-node scaling).
 type Store interface {
 	auth.Store
+	agents.Store
 	providers.Store
 	providers.AccountRefCounter
 	providers.SessionLogStore
 	machines.Store
 	machines.AgentResolver
-
-	// Agents, Deployments & Agent Secrets
-	CreateAgentWithDeployment(ctx context.Context, agent AgentRecord, dep DeploymentRecord) error
-	AddDeployment(ctx context.Context, dep DeploymentRecord, activate bool) (AgentRecord, error)
-	GetAgent(ctx context.Context, idOrName string) (*AgentRecord, error)
-	ListAgents(ctx context.Context, nameFilter string, limit int, cursor string) ([]AgentRecord, *string, error)
-	SetAgentActiveVersion(ctx context.Context, agentID string, version int) (AgentRecord, error)
-	DeleteAgent(ctx context.Context, agentID string, force bool) error
-	GetDeployment(ctx context.Context, agentID, deployID string) (*DeploymentRecord, error)
-	GetDeploymentByVersion(ctx context.Context, agentID string, version int) (*DeploymentRecord, error)
-	ListDeployments(ctx context.Context, agentID string, limit int, cursor string) ([]DeploymentRecord, *string, error)
-
-	ListAgentSecrets(ctx context.Context, agentID string) ([]SealedSecretRecord, error)
-	GetAgentSecret(ctx context.Context, agentID, name string) (*SealedSecretRecord, error)
-	SetAgentSecret(ctx context.Context, agentID string, sec SealedSecretRecord) error
-	DeleteAgentSecret(ctx context.Context, agentID, name string) error
 
 	// Actors & Sealed Sub-Resources
 	CreateActor(ctx context.Context, actor ActorRecord, secrets []SealedSecretRecord, mcps []ActorMCPRecord, env []SealedSecretRecord) (ActorRecord, error)
