@@ -63,7 +63,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, p protocol
 	}
 	res, err := s.deps.Agents.Deploy(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	status := http.StatusCreated
@@ -80,7 +80,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request, p prot
 	}
 	res, err := s.deps.Agents.ListAgents(r.Context(), p, r.URL.Query().Get("name"), limit, r.URL.Query().Get("cursor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -89,7 +89,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request, p prot
 func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	ag, err := s.deps.Agents.GetAgent(r.Context(), p, r.PathValue("agent"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ag)
@@ -102,7 +102,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request, p pro
 	}
 	ag, err := s.deps.Agents.SetActiveVersion(r.Context(), p, r.PathValue("agent"), req.ActiveVersion)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ag)
@@ -111,7 +111,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request, p pro
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	force := r.URL.Query().Get("force") == "true"
 	if err := s.deps.Agents.DeleteAgent(r.Context(), p, r.PathValue("agent"), force); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -124,7 +124,7 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, p
 	}
 	res, err := s.deps.Agents.ListDeployments(r.Context(), p, r.PathValue("agent"), limit, r.URL.Query().Get("cursor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -133,7 +133,7 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, p
 func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	dep, err := s.deps.Agents.GetDeployment(r.Context(), p, r.PathValue("agent"), r.PathValue("deployment"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dep)
@@ -142,7 +142,7 @@ func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request, p p
 func (s *Server) handleGetDeploymentCode(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	code, err := s.deps.Agents.GetDeploymentCode(r.Context(), p, r.PathValue("agent"), r.PathValue("deployment"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, protocol.DeploymentCodeResponse{Code: code})
@@ -151,7 +151,7 @@ func (s *Server) handleGetDeploymentCode(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleListAgentSecrets(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Agents.ListSecrets(r.Context(), p, r.PathValue("agent"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -163,7 +163,7 @@ func (s *Server) handleSetAgentSecret(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	if err := s.deps.Agents.SetSecret(r.Context(), p, r.PathValue("agent"), r.PathValue("name"), req.Value); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -171,7 +171,7 @@ func (s *Server) handleSetAgentSecret(w http.ResponseWriter, r *http.Request, p 
 
 func (s *Server) handleDeleteAgentSecret(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Agents.DeleteSecret(r.Context(), p, r.PathValue("agent"), r.PathValue("name")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -186,7 +186,7 @@ func (s *Server) handleCreateActor(w http.ResponseWriter, r *http.Request, p pro
 	}
 	res, err := s.deps.Actors.CreateActor(r.Context(), p, r.PathValue("agent"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	status := http.StatusCreated
@@ -211,7 +211,7 @@ func (s *Server) handleListActors(w http.ResponseWriter, r *http.Request, p prot
 		ParentID:   q.Get("parent"),
 	}, limit, q.Get("cursor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -220,7 +220,7 @@ func (s *Server) handleListActors(w http.ResponseWriter, r *http.Request, p prot
 func (s *Server) handleGetActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	actor, err := s.deps.Actors.GetActor(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, actor)
@@ -233,7 +233,7 @@ func (s *Server) handleUpdateActor(w http.ResponseWriter, r *http.Request, p pro
 	}
 	actor, err := s.deps.Actors.UpdateActor(r.Context(), p, r.PathValue("actor"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, actor)
@@ -242,7 +242,7 @@ func (s *Server) handleUpdateActor(w http.ResponseWriter, r *http.Request, p pro
 func (s *Server) handleDeleteActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	force := r.URL.Query().Get("force") == "true"
 	if err := s.deps.Actors.DeleteActor(r.Context(), p, r.PathValue("actor"), force); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -251,7 +251,7 @@ func (s *Server) handleDeleteActor(w http.ResponseWriter, r *http.Request, p pro
 func (s *Server) handleArchiveActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	actor, err := s.deps.Actors.ArchiveActor(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, actor)
@@ -260,7 +260,7 @@ func (s *Server) handleArchiveActor(w http.ResponseWriter, r *http.Request, p pr
 func (s *Server) handleUnarchiveActor(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	actor, err := s.deps.Actors.UnarchiveActor(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, actor)
@@ -269,7 +269,7 @@ func (s *Server) handleUnarchiveActor(w http.ResponseWriter, r *http.Request, p 
 func (s *Server) handleListActorSecrets(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Actors.ListActorSecrets(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -281,7 +281,7 @@ func (s *Server) handleSetActorSecret(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	if err := s.deps.Actors.SetActorSecret(r.Context(), p, r.PathValue("actor"), r.PathValue("name"), req.Value); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -289,7 +289,7 @@ func (s *Server) handleSetActorSecret(w http.ResponseWriter, r *http.Request, p 
 
 func (s *Server) handleDeleteActorSecret(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Actors.DeleteActorSecret(r.Context(), p, r.PathValue("actor"), r.PathValue("name")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -298,7 +298,7 @@ func (s *Server) handleDeleteActorSecret(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleListActorMCPs(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Actors.ListActorMCPs(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -311,7 +311,7 @@ func (s *Server) handleUpsertActorMCP(w http.ResponseWriter, r *http.Request, p 
 	}
 	mcp, err := s.deps.Actors.UpsertActorMCP(r.Context(), p, r.PathValue("actor"), r.PathValue("name"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, mcp)
@@ -319,7 +319,7 @@ func (s *Server) handleUpsertActorMCP(w http.ResponseWriter, r *http.Request, p 
 
 func (s *Server) handleDeleteActorMCP(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Actors.DeleteActorMCP(r.Context(), p, r.PathValue("actor"), r.PathValue("name")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -331,7 +331,7 @@ func (s *Server) handleSetActorEnv(w http.ResponseWriter, r *http.Request, p pro
 		return
 	}
 	if err := s.deps.Actors.SetActorEnv(r.Context(), p, r.PathValue("actor"), r.PathValue("name"), req.Value); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -339,7 +339,7 @@ func (s *Server) handleSetActorEnv(w http.ResponseWriter, r *http.Request, p pro
 
 func (s *Server) handleDeleteActorEnv(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Actors.DeleteActorEnv(r.Context(), p, r.PathValue("actor"), r.PathValue("name")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -354,7 +354,7 @@ func (s *Server) handleSendInput(w http.ResponseWriter, r *http.Request, p proto
 	}
 	res, err := s.deps.Actors.SendInput(r.Context(), p, r.PathValue("actor"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, res)
@@ -368,7 +368,7 @@ func (s *Server) handleListInputs(w http.ResponseWriter, r *http.Request, p prot
 	pendingOnly := r.URL.Query().Get("pending") == "true"
 	res, err := s.deps.Actors.ListInputs(r.Context(), p, r.PathValue("actor"), pendingOnly, limit, r.URL.Query().Get("cursor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -400,7 +400,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, p pr
 	asc := q.Get("order") != "desc"
 	res, err := s.deps.Actors.ListMessages(r.Context(), p, r.PathValue("actor"), afterSeq, beforeSeq, asc, limit)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -423,7 +423,7 @@ func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p pro
 
 	replay, liveCh, unsub, err := s.deps.Actors.SubscribeEvents(r.Context(), p, r.PathValue("actor"), afterSeq)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	defer unsub()
@@ -507,7 +507,7 @@ func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p pro
 func (s *Server) handleListActorStore(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Actors.ListStore(r.Context(), p, r.PathValue("actor"), r.URL.Query().Get("key"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -516,7 +516,7 @@ func (s *Server) handleListActorStore(w http.ResponseWriter, r *http.Request, p 
 func (s *Server) handleListActorSubagents(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Actors.ListSubagents(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -525,7 +525,7 @@ func (s *Server) handleListActorSubagents(w http.ResponseWriter, r *http.Request
 func (s *Server) handleGetActorBlob(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	data, mediaType, err := s.deps.Actors.GetActorBlob(r.Context(), p, r.PathValue("actor"), r.PathValue("digest"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", mediaType)

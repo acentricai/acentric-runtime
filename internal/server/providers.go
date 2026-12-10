@@ -40,7 +40,7 @@ func (s *Server) handleGetProvider(w http.ResponseWriter, r *http.Request, _ pro
 	}
 	prov, err := s.deps.Accounts.GetProvider(r.PathValue("provider"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, prov)
@@ -53,7 +53,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request, p p
 	}
 	acc, err := s.deps.Accounts.CreateAccount(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, acc)
@@ -77,7 +77,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request, p pr
 		r.URL.Query().Get("cursor"),
 	)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -86,7 +86,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request, p pr
 func (s *Server) handleGetAccount(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	acc, err := s.deps.Accounts.GetAccount(r.Context(), p, r.PathValue("account"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, acc)
@@ -99,7 +99,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, p p
 	}
 	acc, err := s.deps.Accounts.UpdateAccount(r.Context(), p, r.PathValue("account"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, acc)
@@ -107,7 +107,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request, p p
 
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Accounts.DeleteAccount(r.Context(), p, r.PathValue("account")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -120,7 +120,7 @@ func (s *Server) handleStartSignIn(w http.ResponseWriter, r *http.Request, p pro
 	}
 	si, err := s.deps.Accounts.StartSignIn(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, si)
@@ -129,7 +129,7 @@ func (s *Server) handleStartSignIn(w http.ResponseWriter, r *http.Request, p pro
 func (s *Server) handleGetSignIn(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	si, err := s.deps.Accounts.GetSignIn(r.Context(), p, r.PathValue("signIn"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, si)
@@ -142,7 +142,7 @@ func (s *Server) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, p 
 	}
 	acc, err := s.deps.Accounts.CompleteSignIn(r.Context(), p, r.PathValue("signIn"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, acc)
@@ -150,7 +150,7 @@ func (s *Server) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, p 
 
 func (s *Server) handleCancelSignIn(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Accounts.CancelSignIn(r.Context(), p, r.PathValue("signIn")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

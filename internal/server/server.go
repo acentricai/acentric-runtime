@@ -254,7 +254,7 @@ func writeError(w http.ResponseWriter, status int, code protocol.ErrorCode, mess
 	})
 }
 
-func writeCoreError(w http.ResponseWriter, err error) {
+func writeDomainError(w http.ResponseWriter, err error) {
 	waitOf(w, err)
 	switch {
 	case errors.Is(err, kit.ErrRateLimited):

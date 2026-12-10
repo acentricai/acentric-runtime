@@ -71,7 +71,7 @@ func (s *Server) handleGetSandboxProvider(w http.ResponseWriter, r *http.Request
 	}
 	spec, err := s.deps.Machines.GetSandboxProvider(r.PathValue("provider"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, spec)
@@ -82,7 +82,7 @@ func (s *Server) handleGetSandboxProvider(w http.ResponseWriter, r *http.Request
 func (s *Server) handleListSandboxAccounts(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.ListSandboxAccounts(r.Context(), p, r.URL.Query().Get("provider"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -95,7 +95,7 @@ func (s *Server) handleCreateSandboxAccount(w http.ResponseWriter, r *http.Reque
 	}
 	res, err := s.deps.Machines.CreateSandboxAccount(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -104,7 +104,7 @@ func (s *Server) handleCreateSandboxAccount(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleGetSandboxAccount(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.GetSandboxAccount(r.Context(), p, r.PathValue("account"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -113,7 +113,7 @@ func (s *Server) handleGetSandboxAccount(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleListAccountSandboxes(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.ListAccountSandboxes(r.Context(), p, r.PathValue("account"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -126,7 +126,7 @@ func (s *Server) handleUpdateSandboxAccount(w http.ResponseWriter, r *http.Reque
 	}
 	res, err := s.deps.Machines.UpdateSandboxAccount(r.Context(), p, r.PathValue("account"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -134,7 +134,7 @@ func (s *Server) handleUpdateSandboxAccount(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleDeleteSandboxAccount(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Machines.DeleteSandboxAccount(r.Context(), p, r.PathValue("account")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -145,7 +145,7 @@ func (s *Server) handleDeleteSandboxAccount(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleListSandboxTemplates(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.ListSandboxTemplates(r.Context(), p, r.PathValue("account"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -158,7 +158,7 @@ func (s *Server) handleCreateSandboxTemplate(w http.ResponseWriter, r *http.Requ
 	}
 	res, err := s.deps.Machines.CreateSandboxTemplate(r.Context(), p, r.PathValue("account"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, res)
@@ -167,7 +167,7 @@ func (s *Server) handleCreateSandboxTemplate(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleGetSandboxTemplate(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.GetSandboxTemplate(r.Context(), p, r.PathValue("account"), r.PathValue("template"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -175,7 +175,7 @@ func (s *Server) handleGetSandboxTemplate(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleDeleteSandboxTemplate(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Machines.DeleteSandboxTemplate(r.Context(), p, r.PathValue("account"), r.PathValue("template")); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -190,7 +190,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request, p p
 	}
 	res, err := s.deps.Machines.CreateSandbox(r.Context(), p, req, s.serverOf(r))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -205,7 +205,7 @@ func (s *Server) handleCreateMachine(w http.ResponseWriter, r *http.Request, p p
 	}
 	res, err := s.deps.Machines.CreateMachine(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -221,7 +221,7 @@ func (s *Server) handleListMachines(w http.ResponseWriter, r *http.Request, p pr
 		Actors:  idList(q.Get("actor")),
 	})
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -230,7 +230,7 @@ func (s *Server) handleListMachines(w http.ResponseWriter, r *http.Request, p pr
 func (s *Server) handleGetMachine(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.GetMachine(r.Context(), p, r.PathValue("machine"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -243,7 +243,7 @@ func (s *Server) handleUpdateMachine(w http.ResponseWriter, r *http.Request, p p
 	}
 	res, err := s.deps.Machines.UpdateMachine(r.Context(), p, r.PathValue("machine"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -252,7 +252,7 @@ func (s *Server) handleUpdateMachine(w http.ResponseWriter, r *http.Request, p p
 func (s *Server) handleDeleteMachine(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	force := r.URL.Query().Get("force") == "true"
 	if err := s.deps.Machines.DeleteMachine(r.Context(), p, r.PathValue("machine"), force); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -261,7 +261,7 @@ func (s *Server) handleDeleteMachine(w http.ResponseWriter, r *http.Request, p p
 func (s *Server) handleIssueMachineToken(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.IssueToken(r.Context(), p, r.PathValue("machine"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -275,7 +275,7 @@ func (s *Server) handleEnrolMachine(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.deps.Machines.Enrol(r.Context(), r.PathValue("machine"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -293,7 +293,7 @@ func (s *Server) handleConnectMachine(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStartMachine(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.StartSandbox(r.Context(), p, r.PathValue("machine"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -302,7 +302,7 @@ func (s *Server) handleStartMachine(w http.ResponseWriter, r *http.Request, p pr
 func (s *Server) handleStopMachine(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.StopSandbox(r.Context(), p, r.PathValue("machine"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -317,7 +317,7 @@ func (s *Server) handleRunMachineCommand(w http.ResponseWriter, r *http.Request,
 	}
 	res, err := s.deps.Machines.RunDirectCommand(r.Context(), p, r.PathValue("machine"), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -330,7 +330,7 @@ func (s *Server) handleListMachineCommands(w http.ResponseWriter, r *http.Reques
 	}
 	res, err := s.deps.Machines.ListDirectCommands(r.Context(), p, r.PathValue("machine"), limit)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -348,7 +348,7 @@ func (s *Server) handleGetMachineCommand(w http.ResponseWriter, r *http.Request,
 	}
 	res, err := s.deps.Machines.GetDirectCommand(r.Context(), p, r.PathValue("machine"), r.PathValue("command"), wait)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -357,7 +357,7 @@ func (s *Server) handleGetMachineCommand(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleStopMachineCommand(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.StopDirectCommand(r.Context(), p, r.PathValue("machine"), r.PathValue("command"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -373,7 +373,7 @@ func (s *Server) handleReadMachineFile(w http.ResponseWriter, r *http.Request, p
 
 	data, totalSize, err := s.deps.Machines.ReadMachineFile(r.Context(), p, r.PathValue("machine"), path, from, maxBytes)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -400,7 +400,7 @@ func (s *Server) handleWriteMachineFile(w http.ResponseWriter, r *http.Request, 
 
 	res, err := s.deps.Machines.WriteMachineFile(r.Context(), p, r.PathValue("machine"), path, from, data)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

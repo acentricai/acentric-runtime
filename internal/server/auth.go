@@ -48,7 +48,7 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 			}
 			p, err := s.deps.Auth.AuthenticateBearer(r.Context(), strings.TrimSpace(token))
 			if err != nil {
-				writeCoreError(w, err)
+				writeDomainError(w, err)
 				return
 			}
 			whose(w, p)
@@ -63,7 +63,7 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 		}
 		p, err := s.deps.Auth.AuthenticateSession(r.Context(), cookie.Value)
 		if err != nil {
-			writeCoreError(w, err)
+			writeDomainError(w, err)
 			return
 		}
 		whose(w, p)
@@ -78,7 +78,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	res, rawToken, err := s.deps.Auth.Setup(r.Context(), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	setSessionCookie(w, r, rawToken)
@@ -92,7 +92,7 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	res, rawToken, err := s.deps.Auth.SignIn(r.Context(), req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	setSessionCookie(w, r, rawToken)
@@ -101,7 +101,7 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if err := s.deps.Auth.SignOut(r.Context(), p); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	clearSessionCookie(w, r)
@@ -118,7 +118,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	if err := s.deps.Auth.ChangePassword(r.Context(), p, req); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -127,7 +127,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, p 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	items, err := s.deps.Auth.ListSessions(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, protocol.SessionListResponse{Items: items})
@@ -136,7 +136,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, p pr
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	sessionID := r.PathValue("session")
 	if err := s.deps.Auth.DeleteSession(r.Context(), p, sessionID); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -149,7 +149,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, p proto
 	}
 	res, err := s.deps.Auth.CreateAPIKey(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -168,7 +168,7 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, p protoc
 	cursor := r.URL.Query().Get("cursor")
 	res, err := s.deps.Auth.ListAPIKeys(r.Context(), p, limit, cursor)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -178,7 +178,7 @@ func (s *Server) handleGetKey(w http.ResponseWriter, r *http.Request, p protocol
 	keyID := r.PathValue("key")
 	key, err := s.deps.Auth.GetAPIKey(r.Context(), p, keyID)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, key)
@@ -187,7 +187,7 @@ func (s *Server) handleGetKey(w http.ResponseWriter, r *http.Request, p protocol
 func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	keyID := r.PathValue("key")
 	if err := s.deps.Auth.DeleteAPIKey(r.Context(), p, keyID); err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

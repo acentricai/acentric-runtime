@@ -97,7 +97,7 @@ type Provider struct {
 	// Plan says its calls are paid by a subscription, not by the token. They are still priced as
 	// the API would price them, and recorded in usage; a dearer long-context price does not make
 	// it compact earlier (DearerAbove). Only a server on SQLite turns one on
-	// (core.ValidateProviderStorage).
+	// (providers.ValidateProviderStorage).
 	Plan bool `json:"plan"`
 	// WebSearch says it searches the web itself; otherwise an agent that searches is given the
 	// server's search.

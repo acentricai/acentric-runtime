@@ -71,7 +71,7 @@ func (s *Server) handleQueryUsage(w http.ResponseWriter, r *http.Request, p prot
 	q := r.URL.Query()
 	res, err := s.deps.Ops.QueryUsage(r.Context(), p, f, q.Get("by"), q.Get("split"), q.Get("tz"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -88,7 +88,7 @@ func (s *Server) handleListUsageCalls(w http.ResponseWriter, r *http.Request, p 
 	}
 	res, err := s.deps.Ops.ListUsageCalls(r.Context(), p, f, limit, r.URL.Query().Get("cursor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -97,7 +97,7 @@ func (s *Server) handleListUsageCalls(w http.ResponseWriter, r *http.Request, p 
 func (s *Server) handleGetActorUsage(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Ops.GetActorUsage(r.Context(), p, r.PathValue("actor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -106,7 +106,7 @@ func (s *Server) handleGetActorUsage(w http.ResponseWriter, r *http.Request, p p
 func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Ops.GetStats(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -122,7 +122,7 @@ func (s *Server) handleListAuditEvents(w http.ResponseWriter, r *http.Request, p
 	q := r.URL.Query()
 	res, err := s.deps.Ops.ListAuditEvents(r.Context(), p, q.Get("action"), q.Get("resource"), limit, q.Get("cursor"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -169,7 +169,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request, p pro
 	}
 	res, err := b.List(r.Context())
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	if res == nil {
@@ -186,7 +186,7 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, p pr
 	}
 	res, err := b.Take(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, fmt.Errorf("%w: the backup failed: %v", kit.ErrUnavailable, err))
+		writeDomainError(w, fmt.Errorf("%w: the backup failed: %v", kit.ErrUnavailable, err))
 		return
 	}
 	if res == nil {
@@ -215,7 +215,7 @@ func (s *Server) handlePutBackupSettings(w http.ResponseWriter, r *http.Request,
 	}
 	res, err := b.Configure(r.Context(), req, p)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -227,7 +227,7 @@ func (s *Server) handleGetUpdates(w http.ResponseWriter, r *http.Request, p prot
 	refresh := r.URL.Query().Get("refresh") == "true"
 	res, err := s.deps.Ops.GetUpdates(r.Context(), p, refresh)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -240,7 +240,7 @@ func (s *Server) handleRequestUpdate(w http.ResponseWriter, r *http.Request, p p
 	}
 	res, err := s.deps.Ops.RequestUpdate(r.Context(), p, req)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -249,7 +249,7 @@ func (s *Server) handleRequestUpdate(w http.ResponseWriter, r *http.Request, p p
 func (s *Server) handleCancelUpdate(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Ops.CancelUpdate(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -296,7 +296,7 @@ func (s *Server) handleDownloadMachineBinary(w http.ResponseWriter, r *http.Requ
 	}
 	data, shaHex, err := s.deps.Ops.GetMachineBinary(r.PathValue("os"), r.PathValue("arch"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -312,7 +312,7 @@ func (s *Server) handleDownloadMachineBinarySHA256(w http.ResponseWriter, r *htt
 	}
 	_, shaHex, err := s.deps.Ops.GetMachineBinary(r.PathValue("os"), r.PathValue("arch"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -325,7 +325,7 @@ func (s *Server) handleDownloadMachineBinarySHA256(w http.ResponseWriter, r *htt
 func (s *Server) handleUpgradeMachine(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.UpgradeMachine(r.Context(), p, r.PathValue("machine"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -334,7 +334,7 @@ func (s *Server) handleUpgradeMachine(w http.ResponseWriter, r *http.Request, p 
 func (s *Server) handleBulkUpgradeMachines(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.BulkUpgradeMachines(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -343,7 +343,7 @@ func (s *Server) handleBulkUpgradeMachines(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleRebuildSandboxTemplate(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	res, err := s.deps.Machines.RebuildSandboxTemplate(r.Context(), p, r.PathValue("account"), r.PathValue("template"))
 	if err != nil {
-		writeCoreError(w, err)
+		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, res)
