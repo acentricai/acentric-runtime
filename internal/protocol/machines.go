@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,20 +172,27 @@ func (a MachineAgents) MarshalJSON() ([]byte, error) {
 }
 
 func (a *MachineAgents) UnmarshalJSON(raw []byte) error {
-	var all string
-	if err := json.Unmarshal(raw, &all); err == nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var all string
+		if err := json.Unmarshal(trimmed, &all); err != nil {
+			return errors.New(`agents is "*" or a list of agent IDs`)
+		}
 		if all != "*" {
 			return fmt.Errorf(`agents is "*" or a list of agent IDs, not %q`, all)
 		}
 		*a = MachineAgents{All: true}
 		return nil
 	}
-	var ids []string
-	if err := json.Unmarshal(raw, &ids); err != nil {
-		return errors.New(`agents is "*" or a list of agent IDs`)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var ids []string
+		if err := json.Unmarshal(trimmed, &ids); err != nil {
+			return errors.New(`agents is "*" or a list of agent IDs`)
+		}
+		*a = MachineAgents{IDs: ids}
+		return nil
 	}
-	*a = MachineAgents{IDs: ids}
-	return nil
+	return errors.New(`agents is "*" or a list of agent IDs`)
 }
 
 // SandboxDetails is attached to Machine when kind == "sandbox".

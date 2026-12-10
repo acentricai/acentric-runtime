@@ -273,7 +273,13 @@ func (p Provider) DearerAbove(m ProviderModel) int {
 	if p.Plan || m.Price == nil || len(m.Price.LongContext) == 0 {
 		return 0
 	}
-	return m.Price.LongContext[0].Over
+	lowest := 0
+	for _, lc := range m.Price.LongContext {
+		if lc.Over > 0 && (lowest == 0 || lc.Over < lowest) {
+			lowest = lc.Over
+		}
+	}
+	return lowest
 }
 
 // InputLimit is the most tokens the model reads.
@@ -358,6 +364,14 @@ type AccountListResponse struct {
 type OptionalString struct {
 	Set   bool
 	Value *string
+}
+
+// MarshalJSON emits JSON null when Value is nil or the JSON string otherwise.
+func (o OptionalString) MarshalJSON() ([]byte, error) {
+	if o.Value == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(*o.Value)
 }
 
 // UnmarshalJSON records presence even when the JSON value is null.

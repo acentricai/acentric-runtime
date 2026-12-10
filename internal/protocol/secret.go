@@ -1,11 +1,11 @@
 package protocol
 
-import (
-	"encoding/json"
-	"log/slog"
-)
+import "log/slog"
 
-const redactedValue = "[REDACTED]"
+const (
+	redactedValue = "[REDACTED]"
+	redactedJSON  = `"[REDACTED]"`
+)
 
 // Secret wraps sensitive material (API keys, actor secrets, MCP headers, tokens)
 // so it can never accidentally leak via fmt, slog, JSON marshaling, or error wrapping.
@@ -52,5 +52,5 @@ func (s Secret) MarshalText() ([]byte, error) {
 
 // MarshalJSON implements json.Marshaler and always redacts the secret.
 func (s Secret) MarshalJSON() ([]byte, error) {
-	return json.Marshal(redactedValue)
+	return []byte(redactedJSON), nil
 }

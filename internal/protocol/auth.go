@@ -204,7 +204,7 @@ func (p Principal) CanAgent(perm Permission, agent string) bool {
 	case ScopeEngine:
 		return true
 	case ScopeAgent:
-		return p.Scope.Agent == agent
+		return agent != "" && p.Scope.Agent == agent
 	default:
 		return false
 	}
@@ -222,9 +222,9 @@ func (p Principal) CanActor(perm Permission, agent, actor string) bool {
 	case ScopeEngine:
 		return true
 	case ScopeAgent:
-		return p.Scope.Agent == agent
+		return agent != "" && p.Scope.Agent == agent
 	case ScopeActor:
-		return p.Scope.Actor == actor
+		return actor != "" && p.Scope.Actor == actor
 	default:
 		return false
 	}

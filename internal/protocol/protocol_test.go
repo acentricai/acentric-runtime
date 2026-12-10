@@ -118,6 +118,13 @@ func TestPrincipalAuthorization(t *testing.T) {
 	if !agentKey.CanActor(PermActorsRead, "ag_1", "act_any") || agentKey.CanActor(PermActorsRead, "ag_2", "act_any") {
 		t.Fatal("agent key must only access actors belonging to its own agent")
 	}
+
+	// Malformed principals with empty scope target must fail closed on empty IDs.
+	emptyAgentKey := Principal{Kind: PrincipalKey, Scope: &KeyScope{Kind: ScopeAgent}, Permissions: []Permission{PermActorsRead}}
+	emptyActorKey := Principal{Kind: PrincipalKey, Scope: &KeyScope{Kind: ScopeActor}, Permissions: []Permission{PermActorsRead}}
+	if emptyAgentKey.CanAgent(PermActorsRead, "") || emptyAgentKey.CanActor(PermActorsRead, "", "act_1") || emptyActorKey.CanActor(PermActorsRead, "ag_1", "") {
+		t.Fatal("malformed key with empty scope target must fail closed")
+	}
 }
 
 func TestCustomJSONCodecs(t *testing.T) {
@@ -134,6 +141,12 @@ func TestCustomJSONCodecs(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"name":"bot"}`), &p3); err != nil || !p3.Name.Set || p3.Name.Value == nil || *p3.Name.Value != "bot" {
 		t.Fatalf("value: got %+v err=%v", p3.Name, err)
+	}
+	if b, err := json.Marshal(p2); err != nil || string(b) != `{"name":null}` {
+		t.Fatalf("OptionalString marshal null = %q (err=%v)", b, err)
+	}
+	if b, err := json.Marshal(p3); err != nil || string(b) != `{"name":"bot"}` {
+		t.Fatalf("OptionalString marshal value = %q (err=%v)", b, err)
 	}
 
 	// MachineAgents: "*" vs explicit list, nil marshals as [], invalid strings fail.
@@ -175,7 +188,7 @@ func TestProviderAndModelHelpers(t *testing.T) {
 					{Retention: "1h", TTL: 3_600_000, Price: 6.0},
 				},
 			},
-			LongContext: []LongContextPrice{{Over: 100_000}},
+			LongContext: []LongContextPrice{{Over: 200_000}, {Over: 100_000}},
 		},
 		Reasoning: ModelReasoning{ReadableFrom: []string{"m-1", "m-0"}},
 	}
