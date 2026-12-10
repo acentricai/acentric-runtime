@@ -1,5 +1,3 @@
-// Package mcp implements a Streamable HTTP JSON-RPC 2.0 MCP client for core.MCPClient
-// with optional SSRF / private-network egress blocking at dial time ([HAR-024]).
 package mcp
 
 import (
@@ -13,11 +11,9 @@ import (
 	"net/netip"
 	"strings"
 	"time"
-
-	"github.com/acentricai/acentric-runtime/internal/core"
 )
 
-// Options configures HTTP MCP transport and SSRF egress rules.
+// Options configures HTTP MCP transport and SSRF egress rules ([HAR-024]).
 type Options struct {
 	HTTPClient           *http.Client
 	BlockPrivateNetworks bool
@@ -26,20 +22,20 @@ type Options struct {
 	Allow []string
 }
 
-// Client implements core.MCPClient over HTTP JSON-RPC 2.0.
-type Client struct {
+// HTTPClient implements Client over HTTP JSON-RPC 2.0.
+type HTTPClient struct {
 	httpClient *http.Client
 }
 
-var _ core.MCPClient = (*Client)(nil)
+var _ Client = (*HTTPClient)(nil)
 
 // NewClient constructs an HTTP MCP client (for custom transports or loopback tests).
-func NewClient(httpClient *http.Client) *Client {
+func NewClient(httpClient *http.Client) *HTTPClient {
 	return NewClientWithOptions(Options{HTTPClient: httpClient})
 }
 
 // NewClientWithOptions constructs an HTTP MCP client with optional private-network egress blocking.
-func NewClientWithOptions(opts Options) *Client {
+func NewClientWithOptions(opts Options) *HTTPClient {
 	hc := opts.HTTPClient
 	if hc == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -69,7 +65,7 @@ func NewClientWithOptions(opts Options) *Client {
 		}
 		hc = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
-	return &Client{httpClient: hc}
+	return &HTTPClient{httpClient: hc}
 }
 
 // allowedPrefixes are the addresses and ranges given, as ranges; what is not one is left out.
@@ -107,7 +103,7 @@ func isPrivateOrRestrictedIP(ip netip.Addr) bool {
 		ip.IsUnspecified()
 }
 
-func (c *Client) ListTools(ctx context.Context, endpoint string, headers map[string]string) ([]core.MCPTool, error) {
+func (c *HTTPClient) ListTools(ctx context.Context, endpoint string, headers map[string]string) ([]Tool, error) {
 	raw, err := c.rpc(ctx, endpoint, headers, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, err
@@ -122,14 +118,14 @@ func (c *Client) ListTools(ctx context.Context, endpoint string, headers map[str
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("decode mcp tools/list: %w", err)
 	}
-	out := make([]core.MCPTool, 0, len(parsed.Tools))
+	out := make([]Tool, 0, len(parsed.Tools))
 	for _, t := range parsed.Tools {
-		out = append(out, core.MCPTool{Name: t.Name, Description: t.Description, Schema: t.InputSchema})
+		out = append(out, Tool{Name: t.Name, Description: t.Description, Schema: t.InputSchema})
 	}
 	return out, nil
 }
 
-func (c *Client) CallTool(ctx context.Context, endpoint string, headers map[string]string, toolName string, args json.RawMessage) (json.RawMessage, error) {
+func (c *HTTPClient) CallTool(ctx context.Context, endpoint string, headers map[string]string, toolName string, args json.RawMessage) (json.RawMessage, error) {
 	var parsedArgs any = map[string]any{}
 	if len(args) > 0 {
 		_ = json.Unmarshal(args, &parsedArgs)
@@ -140,7 +136,7 @@ func (c *Client) CallTool(ctx context.Context, endpoint string, headers map[stri
 	})
 }
 
-func (c *Client) rpc(ctx context.Context, endpoint string, headers map[string]string, method string, params any) (json.RawMessage, error) {
+func (c *HTTPClient) rpc(ctx context.Context, endpoint string, headers map[string]string, method string, params any) (json.RawMessage, error) {
 	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,

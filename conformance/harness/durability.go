@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/mcp"
 )
 
 // AcquireDataLock acquires the runtime's exclusive OS flock on <dir>/server.lock.

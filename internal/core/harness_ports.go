@@ -4,39 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/acentricai/acentric-runtime/internal/mcp"
+	"github.com/acentricai/acentric-runtime/internal/search"
 )
 
-// MCPServerInfo describes an attached MCP server visible inside `code` mode.
-type MCPServerInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-}
-
-// MCPTool describes one tool discovered from an MCP server or agent definition.
-type MCPTool struct {
-	Name        string         `json:"name"`
-	Server      string         `json:"server,omitempty"`
-	Description string         `json:"description"`
-	Schema      map[string]any `json:"schema,omitempty"`
-}
-
-// MCPClient discovers and invokes tools on remote HTTP MCP servers.
-type MCPClient interface {
-	ListTools(ctx context.Context, endpoint string, headers map[string]string) ([]MCPTool, error)
-	CallTool(ctx context.Context, endpoint string, headers map[string]string, toolName string, args json.RawMessage) (json.RawMessage, error)
-}
-
-// SearchResult is one normalized result returned by a fallback search provider.
-type SearchResult struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Snippet string `json:"snippet"`
-}
-
-// SearchClient executes fallback web search queries (exa, tavily, brave).
-type SearchClient interface {
-	Search(ctx context.Context, provider string, apiKey string, query string) ([]SearchResult, error)
-}
+// MCP and search contracts re-exported from internal/mcp and internal/search during modular extraction.
+type (
+	MCPServerInfo = mcp.ServerInfo
+	MCPTool       = mcp.Tool
+	MCPClient     = mcp.Client
+	SearchResult  = search.Result
+	SearchClient  = search.Client
+)
 
 // CodeTool is one tool a `code` script can call, as `tools.<JS>` and as `tools[Name]`.
 type CodeTool struct {

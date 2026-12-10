@@ -1,4 +1,3 @@
-// Package search implements core.SearchClient for Exa, Tavily, and Brave fallback search.
 package search
 
 import (
@@ -11,25 +10,39 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
-// Client implements core.SearchClient across Exa, Tavily, and Brave.
-type Client struct {
+const (
+	defaultExaURL    = "https://api.exa.ai/search"
+	defaultTavilyURL = "https://api.tavily.com/search"
+	defaultBraveURL  = "https://api.search.brave.com/res/v1/web/search"
+)
+
+// HTTPClient implements Client across Exa, Tavily, and Brave.
+type HTTPClient struct {
 	httpClient *http.Client
+	exaURL     string
+	tavilyURL  string
+	braveURL   string
 }
 
-var _ core.SearchClient = (*Client)(nil)
+var _ Client = (*HTTPClient)(nil)
 
-// NewClient constructs a fallback SearchClient.
-func NewClient(httpClient *http.Client) *Client {
+// NewClient constructs a fallback search HTTPClient.
+func NewClient(httpClient *http.Client) *HTTPClient {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
-	return &Client{httpClient: httpClient}
+	return &HTTPClient{
+		httpClient: httpClient,
+		exaURL:     defaultExaURL,
+		tavilyURL:  defaultTavilyURL,
+		braveURL:   defaultBraveURL,
+	}
 }
 
-func (c *Client) Search(ctx context.Context, provider, apiKey, query string) ([]core.SearchResult, error) {
+func (c *HTTPClient) Search(ctx context.Context, provider, apiKey, query string) ([]Result, error) {
 	switch provider {
 	case "exa":
 		return c.searchExa(ctx, apiKey, query)
@@ -42,9 +55,9 @@ func (c *Client) Search(ctx context.Context, provider, apiKey, query string) ([]
 	}
 }
 
-func (c *Client) searchExa(ctx context.Context, apiKey, query string) ([]core.SearchResult, error) {
+func (c *HTTPClient) searchExa(ctx context.Context, apiKey, query string) ([]Result, error) {
 	body, _ := json.Marshal(map[string]any{"query": query, "numResults": 5, "contents": map[string]any{"text": true}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.exa.ai/search", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.exaURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -64,16 +77,16 @@ func (c *Client) searchExa(ctx context.Context, apiKey, query string) ([]core.Se
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
 	}
-	out := make([]core.SearchResult, 0, len(parsed.Results))
+	out := make([]Result, 0, len(parsed.Results))
 	for _, r := range parsed.Results {
-		out = append(out, core.SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Text})
+		out = append(out, Result{Title: r.Title, URL: r.URL, Snippet: r.Text})
 	}
 	return out, nil
 }
 
-func (c *Client) searchTavily(ctx context.Context, apiKey, query string) ([]core.SearchResult, error) {
+func (c *HTTPClient) searchTavily(ctx context.Context, apiKey, query string) ([]Result, error) {
 	body, _ := json.Marshal(map[string]any{"api_key": apiKey, "query": query, "max_results": 5})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.tavily.com/search", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tavilyURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -92,15 +105,15 @@ func (c *Client) searchTavily(ctx context.Context, apiKey, query string) ([]core
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
 	}
-	out := make([]core.SearchResult, 0, len(parsed.Results))
+	out := make([]Result, 0, len(parsed.Results))
 	for _, r := range parsed.Results {
-		out = append(out, core.SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Content})
+		out = append(out, Result{Title: r.Title, URL: r.URL, Snippet: r.Content})
 	}
 	return out, nil
 }
 
-func (c *Client) searchBrave(ctx context.Context, apiKey, query string) ([]core.SearchResult, error) {
-	endpoint := "https://api.search.brave.com/res/v1/web/search?count=5&q=" + url.QueryEscape(query)
+func (c *HTTPClient) searchBrave(ctx context.Context, apiKey, query string) ([]Result, error) {
+	endpoint := c.braveURL + "?count=5&q=" + url.QueryEscape(query)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -123,14 +136,14 @@ func (c *Client) searchBrave(ctx context.Context, apiKey, query string) ([]core.
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
 	}
-	out := make([]core.SearchResult, 0, len(parsed.Web.Results))
+	out := make([]Result, 0, len(parsed.Web.Results))
 	for _, r := range parsed.Web.Results {
-		out = append(out, core.SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Description})
+		out = append(out, Result{Title: r.Title, URL: r.URL, Snippet: r.Description})
 	}
 	return out, nil
 }
 
-func (c *Client) do(req *http.Request) ([]byte, error) {
+func (c *HTTPClient) do(req *http.Request) ([]byte, error) {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -141,7 +154,7 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: search HTTP %d: %s", core.ErrSearchKeyRejected, resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("%w: search HTTP %d: %s", kit.ErrSearchKeyRejected, resp.StatusCode, string(raw))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("search HTTP %d: %s", resp.StatusCode, string(raw))
