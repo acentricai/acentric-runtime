@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
-	fakeexec "github.com/acentricai/acentric-runtime/internal/executor/fake"
+	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
 	"github.com/acentricai/acentric-runtime/internal/machine/daemon"
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"

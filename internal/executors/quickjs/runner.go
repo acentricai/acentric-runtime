@@ -1,4 +1,4 @@
-// Package quickjs implements core.CodeRunner on QuickJS (modernc.org/quickjs, pure Go): each
+// Package quickjs implements executors.CodeRunner on QuickJS (modernc.org/quickjs, pure Go): each
 // script runs in a VM of its own, on a goroutine of its own, with nothing but ECMAScript and the
 // calls the engine gives it. No filesystem, network, timers, or module loader exist in the VM.
 package quickjs
@@ -15,7 +15,7 @@ import (
 
 	qjs "modernc.org/quickjs"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executors"
 )
 
 //go:embed prelude.js
@@ -35,7 +35,7 @@ type Runner struct {
 	MemoryLimit uintptr
 }
 
-var _ core.CodeRunner = (*Runner)(nil)
+var _ executors.CodeRunner = (*Runner)(nil)
 
 // New returns a Runner with a 64 MiB memory limit per script.
 func New() *Runner { return &Runner{MemoryLimit: DefaultMemoryLimit} }
@@ -43,13 +43,13 @@ func New() *Runner { return &Runner{MemoryLimit: DefaultMemoryLimit} }
 type delivery struct {
 	at      int64
 	id      int
-	outcome core.CodeOutcome
+	outcome executors.CodeOutcome
 }
 
 type run struct {
-	req    core.CodeStart
+	req    executors.CodeStart
 	limit  uintptr
-	onCall func(core.CodeCall)
+	onCall func(executors.CodeCall)
 
 	mu       sync.Mutex
 	inbox    map[int]delivery
@@ -59,16 +59,16 @@ type run struct {
 	stopOnce sync.Once
 	stopped  chan struct{}
 	done     chan struct{}
-	end      core.CodeEnd
+	end      executors.CodeEnd
 
 	// Owned by the VM goroutine.
 	finished bool
-	result   core.CodeEnd
-	output   []core.CodeOutput
+	result   executors.CodeEnd
+	output   []executors.CodeOutput
 }
 
 // Start starts a script on a VM of its own.
-func (r *Runner) Start(ctx context.Context, req core.CodeStart, onCall func(core.CodeCall)) (core.CodeRun, error) {
+func (r *Runner) Start(ctx context.Context, req executors.CodeStart, onCall func(executors.CodeCall)) (executors.CodeRun, error) {
 	limit := r.MemoryLimit
 	if limit == 0 {
 		limit = DefaultMemoryLimit
@@ -90,7 +90,7 @@ func (r *Runner) Start(ctx context.Context, req core.CodeStart, onCall func(core
 	return x, nil
 }
 
-func (x *run) Deliver(seq int, at int64, id int, outcome core.CodeOutcome) error {
+func (x *run) Deliver(seq int, at int64, id int, outcome executors.CodeOutcome) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if _, dup := x.inbox[seq]; dup || seq < x.nextSeq {
@@ -131,7 +131,7 @@ func (x *run) Stop() {
 
 func (x *run) Done() <-chan struct{} { return x.done }
 
-func (x *run) End() core.CodeEnd {
+func (x *run) End() executors.CodeEnd {
 	<-x.done
 	return x.end
 }
@@ -160,28 +160,28 @@ func (x *run) loop(ctx context.Context) {
 }
 
 // ended is how the script ended when the VM stopped it, or when the VM failed.
-func (x *run) ended(ctx context.Context, deadline time.Time, err error) core.CodeEnd {
+func (x *run) ended(ctx context.Context, deadline time.Time, err error) executors.CodeEnd {
 	switch {
 	case x.isStopped() || ctx.Err() != nil:
-		return core.CodeEnd{ErrKind: core.CodeErrAborted, ErrMessage: "The script was stopped"}
+		return executors.CodeEnd{ErrKind: executors.CodeErrAborted, ErrMessage: "The script was stopped"}
 	case !time.Now().Before(deadline):
-		return core.CodeEnd{ErrKind: core.CodeErrTimeout, ErrMessage: "The script ran out of time"}
+		return executors.CodeEnd{ErrKind: executors.CodeErrTimeout, ErrMessage: "The script ran out of time"}
 	}
 	msg := "the VM failed"
 	if err != nil {
 		msg = err.Error()
 	}
-	return core.CodeEnd{ErrKind: core.CodeErrSandbox, ErrMessage: msg}
+	return executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: msg}
 }
 
-func (x *run) execute(ctx context.Context, deadline time.Time) (end core.CodeEnd) {
+func (x *run) execute(ctx context.Context, deadline time.Time) (end executors.CodeEnd) {
 	vm, err := qjs.NewVM()
 	if err != nil {
-		return core.CodeEnd{ErrKind: core.CodeErrSandbox, ErrMessage: err.Error()}
+		return executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: err.Error()}
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			end = core.CodeEnd{ErrKind: core.CodeErrSandbox, ErrMessage: fmt.Sprintf("the VM failed: %v", p)}
+			end = executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: fmt.Sprintf("the VM failed: %v", p)}
 		}
 		_ = vm.Close()
 	}()
@@ -205,7 +205,7 @@ func (x *run) execute(ctx context.Context, deadline time.Time) (end core.CodeEnd
 	}
 
 	if err := vm.RegisterHostFunc(bridgeName, x.bridge); err != nil {
-		return core.CodeEnd{ErrKind: core.CodeErrSandbox, ErrMessage: err.Error()}
+		return executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: err.Error()}
 	}
 	tools, _ := json.Marshal(nonNil(x.req.Tools))
 	globals, _ := json.Marshal(nonNilGlobals(x.req.Globals))
@@ -363,18 +363,18 @@ func (x *run) bridge(args []any) (any, error) {
 		if s, ok := str(3); ok {
 			raw = json.RawMessage(s)
 		}
-		x.onCall(core.CodeCall{ID: toInt(arg(1)), Global: kind == "global", Name: name, Args: raw})
+		x.onCall(executors.CodeCall{ID: toInt(arg(1)), Global: kind == "global", Name: name, Args: raw})
 	case "output":
 		what, _ := str(1)
 		data, _ := str(2)
 		switch what {
 		case "image":
 			mime, _ := str(3)
-			x.output = append(x.output, core.CodeOutput{Type: "image", Data: data, MimeType: mime})
+			x.output = append(x.output, executors.CodeOutput{Type: "image", Data: data, MimeType: mime})
 		case "console":
-			x.output = append(x.output, core.CodeOutput{Type: "text", Text: data, Console: true})
+			x.output = append(x.output, executors.CodeOutput{Type: "text", Text: data, Console: true})
 		default:
-			x.output = append(x.output, core.CodeOutput{Type: "text", Text: data})
+			x.output = append(x.output, executors.CodeOutput{Type: "text", Text: data})
 		}
 	case "done":
 		if x.finished {
@@ -384,7 +384,7 @@ func (x *run) bridge(args []any) (any, error) {
 		ok, _ := arg(1).(bool)
 		payload, has := str(2)
 		if ok {
-			x.result = core.CodeEnd{OK: true}
+			x.result = executors.CodeEnd{OK: true}
 			if has {
 				x.result.Value = json.RawMessage(payload)
 			}
@@ -401,8 +401,8 @@ func (x *run) bridge(args []any) (any, error) {
 	return nil, nil
 }
 
-func scriptError(name, message, stack string) core.CodeEnd {
-	return core.CodeEnd{ErrKind: core.CodeErrScript, ErrName: name, ErrMessage: message, ErrStack: stack}
+func scriptError(name, message, stack string) executors.CodeEnd {
+	return executors.CodeEnd{ErrKind: executors.CodeErrScript, ErrName: name, ErrMessage: message, ErrStack: stack}
 }
 
 func lineSuffix(line int) string {
@@ -429,16 +429,16 @@ func jsString(s string) string {
 	return string(b)
 }
 
-func nonNil(t []core.CodeTool) []core.CodeTool {
+func nonNil(t []executors.CodeTool) []executors.CodeTool {
 	if t == nil {
-		return []core.CodeTool{}
+		return []executors.CodeTool{}
 	}
 	return t
 }
 
-func nonNilGlobals(g []core.CodeGlobal) []core.CodeGlobal {
+func nonNilGlobals(g []executors.CodeGlobal) []executors.CodeGlobal {
 	if g == nil {
-		return []core.CodeGlobal{}
+		return []executors.CodeGlobal{}
 	}
 	return g
 }

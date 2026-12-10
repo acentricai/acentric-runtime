@@ -72,7 +72,6 @@ var substrateAdapters = map[string]bool{
 var legacyAdapters = map[string]bool{
 	"provider": true,
 	"machine":  true,
-	"executor": true,
 	"ops":      true,
 }
 

@@ -24,7 +24,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executors"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -80,7 +81,7 @@ func (l *lines) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Executor implements core.Executor backed by supervised workerd processes. Each key goes to
+// Executor implements executors.Executor backed by supervised workerd processes. Each key goes to
 // one of a fixed number of slots, the one with the fewest keys when it is first seen, and stays
 // there. A slot's process that died is started again when it is next needed.
 type Executor struct {
@@ -108,7 +109,7 @@ func (s *slot) live() *process {
 	return nil
 }
 
-var _ core.Executor = (*Executor)(nil)
+var _ executors.Executor = (*Executor)(nil)
 
 // New constructs a workerd Executor (processes start lazily or via Start).
 func New(opts Options) (*Executor, error) {
@@ -197,24 +198,24 @@ func (e *Executor) Inspect(ctx context.Context, key, code string) (protocol.Agen
 		return protocol.AgentDefinition{}, fmt.Errorf("decode inspect result: %w", err)
 	}
 	if res.Error != "" {
-		return protocol.AgentDefinition{}, fmt.Errorf("%w: %s", core.ErrInvalidRequest, res.Error)
+		return protocol.AgentDefinition{}, fmt.Errorf("%w: %s", kit.ErrInvalidRequest, res.Error)
 	}
 	if res.Protocol != protocol.BundleProtocolVersion {
-		return protocol.AgentDefinition{}, fmt.Errorf("%w: unsupported bundle protocol %d (expected %d)", core.ErrInvalidRequest, res.Protocol, protocol.BundleProtocolVersion)
+		return protocol.AgentDefinition{}, fmt.Errorf("%w: unsupported bundle protocol %d (expected %d)", kit.ErrInvalidRequest, res.Protocol, protocol.BundleProtocolVersion)
 	}
 	if res.Definition == nil {
-		return protocol.AgentDefinition{}, fmt.Errorf("%w: bundle describe() returned no definition", core.ErrInvalidRequest)
+		return protocol.AgentDefinition{}, fmt.Errorf("%w: bundle describe() returned no definition", kit.ErrInvalidRequest)
 	}
 	return *res.Definition, nil
 }
 
 // Call invokes one tagged BundleOp inside workerd with GuardedHost and real AbortSignal cancellation.
-func (e *Executor) Call(ctx context.Context, params core.BundleCallParams) (protocol.CallOutcome, error) {
+func (e *Executor) Call(ctx context.Context, params executors.BundleCallParams) (protocol.CallOutcome, error) {
 	proc, err := e.ensureProcess(ctx, e.slotOf(params.Key))
 	if err != nil {
 		return protocol.CallOutcome{}, err
 	}
-	guarded := core.NewGuardedHost(params.Host, params.AllowedSecrets, params.Context.Machine != nil)
+	guarded := executors.NewGuardedHost(params.Host, params.AllowedSecrets, params.Context.Machine != nil)
 	raw, err := proc.call(ctx, params.Key, params.Code, params.Op, params.Context, guarded)
 	if err != nil {
 		return protocol.CallOutcome{}, err
@@ -227,16 +228,16 @@ func (e *Executor) Call(ctx context.Context, params core.BundleCallParams) (prot
 }
 
 // Ping checks every process's isolates and returns their loaded/loading/queued counts, summed.
-func (e *Executor) Ping(ctx context.Context) (core.ExecutorTelemetry, error) {
-	var sum core.ExecutorTelemetry
+func (e *Executor) Ping(ctx context.Context) (executors.ExecutorTelemetry, error) {
+	var sum executors.ExecutorTelemetry
 	for slot := range e.opts.Processes {
 		proc, err := e.ensureProcess(ctx, slot)
 		if err != nil {
-			return core.ExecutorTelemetry{}, err
+			return executors.ExecutorTelemetry{}, err
 		}
 		tel, err := proc.ping(ctx)
 		if err != nil {
-			return core.ExecutorTelemetry{}, err
+			return executors.ExecutorTelemetry{}, err
 		}
 		sum.Loaded += tel.Loaded
 		sum.Loading += tel.Loading
@@ -294,7 +295,7 @@ func (e *Executor) ensureProcess(ctx context.Context, i int) (*process, error) {
 
 type pendingCall struct {
 	done  chan callResp
-	host  core.BundleHost
+	host  executors.BundleHost
 	retry func() // called when host replies with needCode
 }
 
@@ -313,7 +314,7 @@ type process struct {
 	dead    bool
 	loaded  map[string]bool
 	pending map[int64]*pendingCall
-	pings   map[int64]chan core.ExecutorTelemetry
+	pings   map[int64]chan executors.ExecutorTelemetry
 	nextID  atomic.Int64
 	doneCh  chan struct{}
 }
@@ -438,7 +439,7 @@ func startProcess(ctx context.Context, opts Options) (*process, error) {
 		conn:    conn,
 		loaded:  make(map[string]bool),
 		pending: make(map[int64]*pendingCall),
-		pings:   make(map[int64]chan core.ExecutorTelemetry),
+		pings:   make(map[int64]chan executors.ExecutorTelemetry),
 		doneCh:  make(chan struct{}),
 	}
 
@@ -508,7 +509,7 @@ func (p *process) markDead(reason error) {
 	pending := p.pending
 	p.pending = make(map[int64]*pendingCall)
 	pings := p.pings
-	p.pings = make(map[int64]chan core.ExecutorTelemetry)
+	p.pings = make(map[int64]chan executors.ExecutorTelemetry)
 	close(p.doneCh)
 	p.stateMu.Unlock()
 
@@ -618,7 +619,7 @@ func (p *process) handleMessage(data []byte) {
 		delete(p.pings, msg.N)
 		p.stateMu.Unlock()
 		if ch != nil {
-			ch <- core.ExecutorTelemetry{Loaded: msg.Loaded, Loading: msg.Loading, Queued: msg.Queued}
+			ch <- executors.ExecutorTelemetry{Loaded: msg.Loaded, Loading: msg.Loading, Queued: msg.Queued}
 		}
 	case "result":
 		p.stateMu.Lock()
@@ -641,7 +642,7 @@ func (p *process) handleMessage(data []byte) {
 		delete(p.pending, msg.ID)
 		p.stateMu.Unlock()
 		if pc != nil {
-			pc.done <- callResp{err: fmt.Errorf("%w: %s", core.ErrInvalidRequest, msg.Message)}
+			pc.done <- callResp{err: fmt.Errorf("%w: %s", kit.ErrInvalidRequest, msg.Message)}
 		}
 	case "secret":
 		p.stateMu.Lock()
@@ -662,7 +663,7 @@ func (p *process) handleMessage(data []byte) {
 	}
 }
 
-func (p *process) serveSecret(id, sid int64, name string, host core.BundleHost) {
+func (p *process) serveSecret(id, sid int64, name string, host executors.BundleHost) {
 	val, ok, err := host.Secret(context.Background(), name)
 	if err != nil {
 		_ = p.sendJSON(map[string]any{
@@ -678,7 +679,7 @@ func (p *process) serveSecret(id, sid int64, name string, host core.BundleHost) 
 	_ = p.sendJSON(map[string]any{"t": "secret", "id": id, "sid": sid, "value": val})
 }
 
-func (p *process) serveFile(id, sid int64, req protocol.MachineFileRequest, host core.BundleHost) {
+func (p *process) serveFile(id, sid int64, req protocol.MachineFileRequest, host executors.BundleHost) {
 	part, err := host.File(context.Background(), req)
 	if err != nil {
 		_ = p.sendJSON(map[string]any{
@@ -722,7 +723,7 @@ func (p *process) inspect(ctx context.Context, key, code string) (json.RawMessag
 	}
 }
 
-func (p *process) call(ctx context.Context, key, code string, op protocol.BundleOp, bctx protocol.BundleContext, host core.BundleHost) (json.RawMessage, error) {
+func (p *process) call(ctx context.Context, key, code string, op protocol.BundleOp, bctx protocol.BundleContext, host executors.BundleHost) (json.RawMessage, error) {
 	id := p.nextID.Add(1)
 	sendFrame := func(forceCode bool) error {
 		msg := map[string]any{
@@ -789,14 +790,14 @@ func (p *process) call(ctx context.Context, key, code string, op protocol.Bundle
 	}
 }
 
-func (p *process) ping(ctx context.Context) (core.ExecutorTelemetry, error) {
+func (p *process) ping(ctx context.Context) (executors.ExecutorTelemetry, error) {
 	n := p.nextID.Add(1)
-	ch := make(chan core.ExecutorTelemetry, 1)
+	ch := make(chan executors.ExecutorTelemetry, 1)
 
 	p.stateMu.Lock()
 	if p.dead {
 		p.stateMu.Unlock()
-		return core.ExecutorTelemetry{}, errors.New("workerd process is dead")
+		return executors.ExecutorTelemetry{}, errors.New("workerd process is dead")
 	}
 	p.pings[n] = ch
 	p.stateMu.Unlock()
@@ -805,20 +806,20 @@ func (p *process) ping(ctx context.Context) (core.ExecutorTelemetry, error) {
 		p.stateMu.Lock()
 		delete(p.pings, n)
 		p.stateMu.Unlock()
-		return core.ExecutorTelemetry{}, err
+		return executors.ExecutorTelemetry{}, err
 	}
 
 	select {
 	case tel, ok := <-ch:
 		if !ok {
-			return core.ExecutorTelemetry{}, errors.New("workerd disconnected during ping")
+			return executors.ExecutorTelemetry{}, errors.New("workerd disconnected during ping")
 		}
 		return tel, nil
 	case <-ctx.Done():
 		p.stateMu.Lock()
 		delete(p.pings, n)
 		p.stateMu.Unlock()
-		return core.ExecutorTelemetry{}, ctx.Err()
+		return executors.ExecutorTelemetry{}, ctx.Err()
 	}
 }
 
