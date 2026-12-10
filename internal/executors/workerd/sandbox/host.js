@@ -91,9 +91,15 @@ class Connection {
   send(message) {
     const text = JSON.stringify(message);
     if (text.length <= PART) return this.#socket.send(text);
-    for (let at = 0; at < text.length; at += PART) {
-      const t = at + PART >= text.length ? 'last' : 'part';
-      this.#socket.send(JSON.stringify({ t, d: text.slice(at, at + PART) }));
+    for (let at = 0; at < text.length; ) {
+      let end = Math.min(at + PART, text.length);
+      if (end < text.length) {
+        const code = text.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+      }
+      const t = end >= text.length ? 'last' : 'part';
+      this.#socket.send(JSON.stringify({ t, d: text.slice(at, end) }));
+      at = end;
     }
   }
 

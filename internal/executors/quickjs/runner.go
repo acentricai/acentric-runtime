@@ -21,6 +21,13 @@ import (
 //go:embed prelude.js
 var preludeSource string
 
+// preludePrefix is precomputed once to avoid allocating 100 KB of newlines and
+// re-stripping prelude.js comments on every script invocation.
+var preludePrefix = "(function (b) { delete globalThis." + bridgeName + "; const api = " +
+	strings.Repeat("\n", preludeLine-1) +
+	strings.TrimSpace(stripLeadingComments(preludeSource)) +
+	"(b, "
+
 const (
 	// DefaultMemoryLimit is how much memory a script's VM may use.
 	DefaultMemoryLimit = 64 << 20
@@ -91,6 +98,11 @@ func (r *Runner) Start(ctx context.Context, req executors.CodeStart, onCall func
 }
 
 func (x *run) Deliver(seq int, at int64, id int, outcome executors.CodeOutcome) error {
+	select {
+	case <-x.done:
+		return nil
+	default:
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if _, dup := x.inbox[seq]; dup || seq < x.nextSeq {
@@ -114,11 +126,10 @@ func (x *run) Stop() {
 			defer tick.Stop()
 			for {
 				x.mu.Lock()
-				vm := x.vm
-				x.mu.Unlock()
-				if vm != nil {
-					vm.Interrupt()
+				if x.vm != nil {
+					x.vm.Interrupt()
 				}
+				x.mu.Unlock()
 				select {
 				case <-x.done:
 					return
@@ -147,6 +158,15 @@ func (x *run) isStopped() bool {
 
 func (x *run) loop(ctx context.Context) {
 	defer close(x.done)
+	if ctx.Done() != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				x.Stop()
+			case <-x.done:
+			}
+		}()
+	}
 	deadline := time.Now().Add(x.req.Timeout)
 	if x.req.Timeout <= 0 {
 		deadline = time.Now().Add(time.Hour)
@@ -154,9 +174,6 @@ func (x *run) loop(ctx context.Context) {
 	end := x.execute(ctx, deadline)
 	end.Output = x.output
 	x.end = end
-	x.mu.Lock()
-	x.vm = nil
-	x.mu.Unlock()
 }
 
 // ended is how the script ended when the VM stopped it, or when the VM failed.
@@ -183,16 +200,20 @@ func (x *run) execute(ctx context.Context, deadline time.Time) (end executors.Co
 		if p := recover(); p != nil {
 			end = executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: fmt.Sprintf("the VM failed: %v", p)}
 		}
+		// Hold x.mu while clearing x.vm and closing so Stop()'s Interrupt() can never race Close().
+		x.mu.Lock()
+		x.vm = nil
 		_ = vm.Close()
+		x.mu.Unlock()
 	}()
 	vm.SetMemoryLimit(x.limit)
 	vm.SetCanBlock(false)
 	x.mu.Lock()
 	x.vm = vm
-	x.mu.Unlock()
 	if x.isStopped() {
 		vm.Interrupt()
 	}
+	x.mu.Unlock()
 
 	// arm bounds the next entry into the VM by what is left of the script's time.
 	arm := func() bool {
@@ -211,10 +232,14 @@ func (x *run) execute(ctx context.Context, deadline time.Time) (end executors.Co
 	globals, _ := json.Marshal(nonNilGlobals(x.req.Globals))
 	config, _ := json.Marshal(map[string]any{"startedAt": x.req.StartedAt, "seed": x.req.Seed, "preludeLine": preludeLine})
 	var src strings.Builder
-	src.WriteString("(function (b) { delete globalThis." + bridgeName + "; const api = ")
-	src.WriteString(strings.Repeat("\n", preludeLine-1))
-	src.WriteString(strings.TrimSpace(stripLeadingComments(preludeSource)))
-	src.WriteString("(b, " + jsString(string(tools)) + ", " + jsString(string(globals)) + ", " + jsString(string(config)) + "); return api; })(globalThis." + bridgeName + ")")
+	src.Grow(len(preludePrefix) + len(tools) + len(globals) + len(config) + 128)
+	src.WriteString(preludePrefix)
+	src.WriteString(jsString(string(tools)))
+	src.WriteString(", ")
+	src.WriteString(jsString(string(globals)))
+	src.WriteString(", ")
+	src.WriteString(jsString(string(config)))
+	src.WriteString("); return api; })(globalThis." + bridgeName + ")")
 
 	if !arm() {
 		return x.ended(ctx, deadline, nil)

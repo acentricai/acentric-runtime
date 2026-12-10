@@ -123,4 +123,37 @@ func TestRunnerStopAndTimeout(t *testing.T) {
 	if end := r2.End(); end.OK || end.ErrKind != executors.CodeErrTimeout {
 		t.Fatalf("Timeout end = %+v, want ErrKind=%q", end, executors.CodeErrTimeout)
 	}
+
+	// Context cancellation aborts an infinite loop promptly (without waiting for Timeout).
+	cancelCtx, cancel := context.WithCancel(ctx)
+	r3, err := runner.Start(cancelCtx, executors.CodeStart{
+		Script:  `while (true) {}`,
+		Timeout: 10 * time.Second,
+	}, func(executors.CodeCall) {})
+	if err != nil {
+		t.Fatalf("Start cancel: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case <-r3.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("ctx cancellation did not interrupt tight JS loop promptly")
+	}
+	if end := r3.End(); end.OK || end.ErrKind != executors.CodeErrAborted {
+		t.Fatalf("Cancel end = %+v, want ErrKind=%q", end, executors.CodeErrAborted)
+	}
+
+	// Stalled promise (no pending call) fails immediately as a script error.
+	r4, err := runner.Start(ctx, executors.CodeStart{
+		Script:  `await new Promise(() => {});`,
+		Timeout: 5 * time.Second,
+	}, func(executors.CodeCall) {})
+	if err != nil {
+		t.Fatalf("Start stalled: %v", err)
+	}
+	<-r4.Done()
+	if end := r4.End(); end.OK || end.ErrKind != executors.CodeErrScript {
+		t.Fatalf("Stalled end = %+v, want ErrKind=%q", end, executors.CodeErrScript)
+	}
 }

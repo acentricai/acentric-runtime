@@ -6,9 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -33,8 +32,10 @@ import (
 var sandboxFS embed.FS
 
 const (
-	wsChunkSize       = 256 * 1024
-	defaultCompatDate = "2026-01-01"
+	wsChunkSize            = 256 * 1024
+	maxWorkerdMessageBytes = 32 << 20
+	maxNeedCodeRetries     = 2
+	defaultCompatDate      = "2026-01-01"
 )
 
 // Options configures the workerd Executor supervisor.
@@ -73,10 +74,13 @@ func (l *lines) Write(p []byte) (int, error) {
 		}
 		l.part = l.part[i+1:]
 	}
-	// A line longer than this is told in parts.
-	if len(l.part) > 16*1024 {
+	// Reuse the backing slice when completely drained.
+	if len(l.part) == 0 {
+		l.part = l.part[:0]
+	} else if len(l.part) > 16*1024 {
+		// A line longer than this is told in parts.
 		l.log(string(l.part))
-		l.part = nil
+		l.part = l.part[:0]
 	}
 	return len(p), nil
 }
@@ -294,6 +298,7 @@ func (e *Executor) ensureProcess(ctx context.Context, i int) (*process, error) {
 }
 
 type pendingCall struct {
+	ctx   context.Context
 	done  chan callResp
 	host  executors.BundleHost
 	retry func() // called when host replies with needCode
@@ -305,9 +310,10 @@ type callResp struct {
 }
 
 type process struct {
-	cmd  *exec.Cmd
-	dir  string
-	conn *websocket.Conn
+	cmd    *exec.Cmd
+	dir    string
+	conn   *websocket.Conn
+	exited chan struct{}
 
 	writeMu sync.Mutex
 	stateMu sync.Mutex
@@ -372,11 +378,10 @@ func startProcess(ctx context.Context, opts Options) (*process, error) {
 		return nil, err
 	}
 
-	tokenBytes := make([]byte, 24)
-	if _, err := rand.Read(tokenBytes); err != nil {
+	token, err := kit.RandomHex(24)
+	if err != nil {
 		return nil, err
 	}
-	token := hex.EncodeToString(tokenBytes)
 
 	capnp, err := renderCapnpConfig(opts.Network, token, opts.CompatibilityDate, opts.LoadConcurrency)
 	if err != nil {
@@ -430,13 +435,14 @@ func startProcess(ctx context.Context, opts Options) (*process, error) {
 		_ = cmd.Wait()
 		return nil, fmt.Errorf("dial workerd ws: %w", err)
 	}
-	conn.SetReadLimit(32 << 20) // 32 MiB
+	conn.SetReadLimit(maxWorkerdMessageBytes)
 
 	cleanupDir = false
 	p := &process{
 		cmd:     cmd,
 		dir:     dir,
 		conn:    conn,
+		exited:  make(chan struct{}),
 		loaded:  make(map[string]bool),
 		pending: make(map[int64]*pendingCall),
 		pings:   make(map[int64]chan executors.ExecutorTelemetry),
@@ -445,6 +451,7 @@ func startProcess(ctx context.Context, opts Options) (*process, error) {
 
 	go p.readLoop()
 	go func() {
+		defer close(p.exited)
 		_ = cmd.Wait()
 		p.markDead(errors.New("workerd process exited"))
 	}()
@@ -527,10 +534,23 @@ func (p *process) markDead(reason error) {
 
 func (p *process) stop() {
 	p.markDead(errors.New("executor stopped"))
-	if p.cmd.Process != nil {
+	if p.cmd != nil && p.cmd.Process != nil {
 		_ = p.cmd.Process.Kill()
+		if p.exited != nil {
+			select {
+			case <-p.exited:
+			case <-time.After(2 * time.Second):
+			}
+		}
 	}
-	_ = os.RemoveAll(p.dir)
+	if p.dir != "" {
+		_ = os.RemoveAll(p.dir)
+	}
+}
+
+type chunkFrame struct {
+	T string `json:"t"`
+	D string `json:"d"`
 }
 
 func (p *process) sendJSON(v any) error {
@@ -538,32 +558,48 @@ func (p *process) sendJSON(v any) error {
 	if err != nil {
 		return err
 	}
-	text := string(raw)
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if len(text) <= wsChunkSize {
+	if len(raw) <= wsChunkSize {
 		return p.conn.Write(ctx, websocket.MessageText, raw)
 	}
-	for at := 0; at < len(text); at += wsChunkSize {
-		end := min(at+wsChunkSize, len(text))
+	for at := 0; at < len(raw); {
+		end := min(at+wsChunkSize, len(raw))
+		if end < len(raw) {
+			// Back up to a valid UTF-8 rune boundary so json.Marshal never corrupts
+			// a split multi-byte rune into U+FFFD.
+			for end > at && !utf8.RuneStart(raw[end]) {
+				end--
+			}
+			if end == at {
+				end = min(at+wsChunkSize, len(raw))
+			}
+		}
 		t := "part"
-		if end >= len(text) {
+		if end >= len(raw) {
 			t = "last"
 		}
-		frame, _ := json.Marshal(map[string]string{"t": t, "d": text[at:end]})
+		frame, err := json.Marshal(chunkFrame{T: t, D: string(raw[at:end])})
+		if err != nil {
+			return err
+		}
 		if err := p.conn.Write(ctx, websocket.MessageText, frame); err != nil {
 			return err
 		}
+		at = end
 	}
 	return nil
 }
 
 func (p *process) readLoop() {
-	var parts []string
+	var (
+		parts     []string
+		partBytes int
+	)
 	for {
 		_, data, err := p.conn.Read(context.Background())
 		if err != nil {
@@ -579,16 +615,23 @@ func (p *process) readLoop() {
 		}
 		switch envelope.T {
 		case "part":
+			partBytes += len(envelope.D)
+			if partBytes > maxWorkerdMessageBytes {
+				p.markDead(fmt.Errorf("workerd chunked message exceeded %d bytes", maxWorkerdMessageBytes))
+				return
+			}
 			parts = append(parts, envelope.D)
 			continue
 		case "last":
-			parts = append(parts, envelope.D)
-			joined := ""
-			for _, part := range parts {
-				joined += part
+			partBytes += len(envelope.D)
+			if partBytes > maxWorkerdMessageBytes {
+				p.markDead(fmt.Errorf("workerd chunked message exceeded %d bytes", maxWorkerdMessageBytes))
+				return
 			}
+			parts = append(parts, envelope.D)
+			data = []byte(strings.Join(parts, ""))
 			parts = nil
-			data = []byte(joined)
+			partBytes = 0
 		}
 		p.handleMessage(data)
 	}
@@ -651,7 +694,7 @@ func (p *process) handleMessage(data []byte) {
 		if pc == nil {
 			return
 		}
-		go p.serveSecret(msg.ID, msg.SID, msg.Name, pc.host)
+		go p.serveSecret(pc.ctx, msg.ID, msg.SID, msg.Name, pc.host)
 	case "file":
 		p.stateMu.Lock()
 		pc := p.pending[msg.ID]
@@ -659,12 +702,18 @@ func (p *process) handleMessage(data []byte) {
 		if pc == nil {
 			return
 		}
-		go p.serveFile(msg.ID, msg.SID, msg.Request, pc.host)
+		go p.serveFile(pc.ctx, msg.ID, msg.SID, msg.Request, pc.host)
 	}
 }
 
-func (p *process) serveSecret(id, sid int64, name string, host executors.BundleHost) {
-	val, ok, err := host.Secret(context.Background(), name)
+func (p *process) serveSecret(ctx context.Context, id, sid int64, name string, host executors.BundleHost) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	val, ok, err := host.Secret(ctx, name)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		_ = p.sendJSON(map[string]any{
 			"t": "secret", "id": id, "sid": sid,
@@ -679,8 +728,14 @@ func (p *process) serveSecret(id, sid int64, name string, host executors.BundleH
 	_ = p.sendJSON(map[string]any{"t": "secret", "id": id, "sid": sid, "value": val})
 }
 
-func (p *process) serveFile(id, sid int64, req protocol.MachineFileRequest, host executors.BundleHost) {
-	part, err := host.File(context.Background(), req)
+func (p *process) serveFile(ctx context.Context, id, sid int64, req protocol.MachineFileRequest, host executors.BundleHost) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	part, err := host.File(ctx, req)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		_ = p.sendJSON(map[string]any{
 			"t": "file", "id": id, "sid": sid,
@@ -745,14 +800,34 @@ func (p *process) call(ctx context.Context, key, code string, op protocol.Bundle
 		return p.sendJSON(msg)
 	}
 
+	callCtx, cancelCall := context.WithCancel(ctx)
+	defer cancelCall()
+
 	pc := &pendingCall{
+		ctx:  callCtx,
 		done: make(chan callResp, 1),
 		host: host,
 	}
+	var retries atomic.Int32
 	pc.retry = func() {
+		if callCtx.Err() != nil {
+			return
+		}
+		if retries.Add(1) > maxNeedCodeRetries {
+			p.removePending(id)
+			select {
+			case pc.done <- callResp{err: errors.New("workerd repeatedly requested bundle code")}:
+			default:
+			}
+			return
+		}
 		p.stateMu.Lock()
+		_, stillPending := p.pending[id]
 		delete(p.loaded, key)
 		p.stateMu.Unlock()
+		if !stillPending {
+			return
+		}
 		if err := sendFrame(true); err != nil {
 			p.removePending(id)
 			select {

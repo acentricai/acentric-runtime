@@ -37,12 +37,13 @@ func normalizeCIDR(raw string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("invalid CIDR %q: %w", raw, err)
 		}
-		return p.String(), nil
+		return p.Masked().String(), nil
 	}
 	addr, err := netip.ParseAddr(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("invalid IP address %q: %w", raw, err)
 	}
+	addr = addr.Unmap()
 	return netip.PrefixFrom(addr, addr.BitLen()).String(), nil
 }
 
