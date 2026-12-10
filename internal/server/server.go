@@ -8,7 +8,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -21,8 +22,8 @@ type Deps struct {
 	Auth      AuthService
 	Accounts  AccountService
 	Agents    AgentService
-	Actors    *core.ActorService
-	Harness   *core.Harness
+	Actors    *engine.ActorService
+	Harness   *engine.Harness
 	Settings  *ops.SettingsService
 	Machines  *machines.MachineService
 	MachineWS MachineConnector
@@ -259,47 +260,47 @@ func writeError(w http.ResponseWriter, status int, code protocol.ErrorCode, mess
 func writeCoreError(w http.ResponseWriter, err error) {
 	waitOf(w, err)
 	switch {
-	case errors.Is(err, core.ErrRateLimited):
+	case errors.Is(err, kit.ErrRateLimited):
 		writeError(w, http.StatusTooManyRequests, protocol.ErrRateLimited, err.Error(), nil)
-	case errors.Is(err, core.ErrInvalidRequest):
+	case errors.Is(err, kit.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, err.Error(), nil)
-	case errors.Is(err, core.ErrUnauthorized):
+	case errors.Is(err, kit.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, protocol.ErrUnauthorized, err.Error(), nil)
-	case errors.Is(err, core.ErrForbidden):
+	case errors.Is(err, kit.ErrForbidden):
 		writeError(w, http.StatusForbidden, protocol.ErrForbidden, err.Error(), nil)
-	case errors.Is(err, core.ErrNotFound):
+	case errors.Is(err, kit.ErrNotFound):
 		writeError(w, http.StatusNotFound, protocol.ErrNotFound, err.Error(), nil)
-	case errors.Is(err, core.ErrConflict):
+	case errors.Is(err, kit.ErrConflict):
 		writeError(w, http.StatusConflict, protocol.ErrConflict, err.Error(), nil)
-	case errors.Is(err, core.ErrNameTaken):
+	case errors.Is(err, kit.ErrNameTaken):
 		writeError(w, http.StatusConflict, protocol.ErrNameTaken, err.Error(), nil)
-	case errors.Is(err, core.ErrProviderFailed):
+	case errors.Is(err, kit.ErrProviderFailed):
 		writeError(w, http.StatusUnprocessableEntity, protocol.ErrProviderFailed, err.Error(), nil)
-	case errors.Is(err, core.ErrUnavailable):
+	case errors.Is(err, kit.ErrUnavailable):
 		writeError(w, http.StatusServiceUnavailable, protocol.ErrUnavailable, err.Error(), nil)
-	case errors.Is(err, core.ErrUnsupportedProtocol):
+	case errors.Is(err, kit.ErrUnsupportedProtocol):
 		writeError(w, http.StatusBadRequest, protocol.ErrUnsupportedProtocol, err.Error(), nil)
-	case errors.Is(err, core.ErrInvalidAgent):
+	case errors.Is(err, kit.ErrInvalidAgent):
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidAgent, err.Error(), nil)
-	case errors.Is(err, core.ErrUnsupportedFeature):
+	case errors.Is(err, kit.ErrUnsupportedFeature):
 		writeError(w, http.StatusBadRequest, protocol.ErrUnsupportedFeature, err.Error(), nil)
-	case errors.Is(err, core.ErrInvalidConfiguration):
+	case errors.Is(err, kit.ErrInvalidConfiguration):
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidConfiguration, err.Error(), nil)
-	case errors.Is(err, core.ErrActorBusy):
+	case errors.Is(err, kit.ErrActorBusy):
 		writeError(w, http.StatusConflict, protocol.ErrActorBusy, err.Error(), nil)
-	case errors.Is(err, core.ErrActorArchived):
+	case errors.Is(err, kit.ErrActorArchived):
 		writeError(w, http.StatusConflict, protocol.ErrActorArchived, err.Error(), nil)
-	case errors.Is(err, core.ErrUnknownInput):
+	case errors.Is(err, kit.ErrUnknownInput):
 		writeError(w, http.StatusBadRequest, protocol.ErrUnknownInput, err.Error(), nil)
-	case errors.Is(err, core.ErrInvalidInput):
+	case errors.Is(err, kit.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidInput, err.Error(), nil)
-	case errors.Is(err, core.ErrMachineOffline):
+	case errors.Is(err, kit.ErrMachineOffline):
 		writeError(w, http.StatusConflict, protocol.ErrMachineOffline, err.Error(), nil)
-	case errors.Is(err, core.ErrMachineRefused):
+	case errors.Is(err, kit.ErrMachineRefused):
 		writeError(w, http.StatusForbidden, protocol.ErrMachineRefused, err.Error(), nil)
-	case errors.Is(err, core.ErrSandboxProviderError):
+	case errors.Is(err, kit.ErrSandboxProviderError):
 		writeError(w, http.StatusBadGateway, protocol.ErrSandboxProviderError, err.Error(), nil)
-	case errors.Is(err, core.ErrTooLarge):
+	case errors.Is(err, kit.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, err.Error(), nil)
 	default:
 		failedOf(w, err)

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
@@ -35,7 +35,7 @@ func TestPagesHaveTheValues(t *testing.T) {
 // What a description says an adapter does, the adapter does: a field that needs code of the
 // adapter's has it, and code that a field would need has the field.
 func TestDescriptionsAreWhatAdaptersDo(t *testing.T) {
-	adapters := []core.ModelProvider{(*anthropic.Provider)(nil), (*openai.Provider)(nil), (*chatgpt.Provider)(nil), (*fireworks.Provider)(nil), (*claude.Provider)(nil)}
+	adapters := []providers.ModelProvider{(*anthropic.Provider)(nil), (*openai.Provider)(nil), (*chatgpt.Provider)(nil), (*fireworks.Provider)(nil), (*claude.Provider)(nil)}
 	for i, adapter := range adapters {
 		p := Providers()[i]
 		if adapter.Describe().ID != p.ID {
@@ -46,11 +46,11 @@ func TestDescriptionsAreWhatAdaptersDo(t *testing.T) {
 			levelInPlace = levelInPlace || m.Reasoning.LevelInPlace
 			toolsInPlace = toolsInPlace || m.Reasoning.ToolsInPlace
 		}
-		_, changesLevel := adapter.(core.ReasoningChanger)
-		_, changesTools := adapter.(core.ToolsChanger)
-		_, compacts := adapter.(core.NativeCompactor)
-		_, reads := adapter.(core.SummaryReader)
-		_, renews := adapter.(core.CredentialRenewer)
+		_, changesLevel := adapter.(providers.ReasoningChanger)
+		_, changesTools := adapter.(providers.ToolsChanger)
+		_, compacts := adapter.(providers.NativeCompactor)
+		_, reads := adapter.(providers.SummaryReader)
+		_, renews := adapter.(providers.CredentialRenewer)
 		native := p.Compaction.Mode == protocol.CompactionOlder || p.Compaction.Mode == protocol.CompactionAll
 		for _, c := range []struct {
 			what      string

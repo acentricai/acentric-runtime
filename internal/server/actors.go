@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -176,7 +176,7 @@ func (s *Server) handleListActors(w http.ResponseWriter, r *http.Request, p prot
 		return
 	}
 	q := r.URL.Query()
-	res, err := s.deps.Actors.ListActors(r.Context(), p, core.ActorListFilter{
+	res, err := s.deps.Actors.ListActors(r.Context(), p, engine.ActorListFilter{
 		AgentID:    q.Get("agent"),
 		Provider:   q.Get("provider"),
 		Status:     q.Get("status"),

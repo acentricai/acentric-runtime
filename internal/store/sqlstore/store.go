@@ -1,4 +1,4 @@
-// Package sqlstore implements core.Store over standard database/sql for both SQLite and PostgreSQL.
+// Package sqlstore implements module Store interfaces over standard database/sql for SQLite and PostgreSQL.
 package sqlstore
 
 import (
@@ -9,7 +9,7 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/auth"
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/providers"
@@ -23,7 +23,7 @@ const (
 	DialectPostgres
 )
 
-// Store implements core.Store over a dialect-aware database/sql handle.
+// Store implements Acentric's module Store interfaces over a dialect-aware database/sql handle.
 type Store struct {
 	raw     *sql.DB
 	db      *execer
@@ -31,7 +31,7 @@ type Store struct {
 }
 
 var (
-	_ core.Store                  = (*Store)(nil)
+	_ engine.Store                = (*Store)(nil)
 	_ auth.Store                  = (*Store)(nil)
 	_ agents.Store                = (*Store)(nil)
 	_ providers.Store             = (*Store)(nil)
@@ -45,7 +45,7 @@ var (
 	_ ops.BackupSettingsStore     = (*Store)(nil)
 )
 
-// New wraps an open, migrated *sql.DB as a dialect-aware core.Store.
+// New wraps an open, migrated *sql.DB as a dialect-aware Store.
 func New(db *sql.DB, dialect Dialect) *Store {
 	return &Store{
 		raw:     db,

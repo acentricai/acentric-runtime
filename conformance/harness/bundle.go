@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executors"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
 	"github.com/acentricai/acentric-runtime/internal/executors/workerd"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -76,15 +76,15 @@ func (h *BundleHostFuncs) File(_ context.Context, req protocol.MachineFileReques
 	}
 }
 
-// GuardedSecretCheck verifies engine-side core.GuardedHost secret enforcement.
+// GuardedSecretCheck verifies engine-side executors.GuardedHost secret enforcement.
 func GuardedSecretCheck(allowed []string, secrets map[string]string, name string) (string, bool, error) {
-	host := core.NewGuardedHost(&BundleHostFuncs{Secrets: secrets}, allowed, false)
+	host := executors.NewGuardedHost(&BundleHostFuncs{Secrets: secrets}, allowed, false)
 	return host.Secret(context.Background(), name)
 }
 
-// GuardedFileCheck verifies engine-side core.GuardedHost machine file bounds.
+// GuardedFileCheck verifies engine-side executors.GuardedHost machine file bounds.
 func GuardedFileCheck(hasMachine bool, req protocol.MachineFileRequest) error {
-	host := core.NewGuardedHost(&BundleHostFuncs{Files: map[string][]byte{"a.txt": []byte("ok")}}, nil, hasMachine)
+	host := executors.NewGuardedHost(&BundleHostFuncs{Files: map[string][]byte{"a.txt": []byte("ok")}}, nil, hasMachine)
 	_, err := host.File(context.Background(), req)
 	return err
 }
@@ -121,7 +121,7 @@ func (w *WorkerdHandle) Inspect(ctx context.Context, key, code string) (protocol
 }
 
 func (w *WorkerdHandle) Call(ctx context.Context, key, code string, allowedSecrets []string, op protocol.BundleOp, bctx protocol.BundleContext, host *BundleHostFuncs) (protocol.CallOutcome, error) {
-	return w.exec.Call(ctx, core.BundleCallParams{
+	return w.exec.Call(ctx, executors.BundleCallParams{
 		Key:            key,
 		Code:           code,
 		AllowedSecrets: allowedSecrets,

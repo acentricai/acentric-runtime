@@ -1,13 +1,23 @@
-package core
+// Package engine implements Acentric's central actor & durable turn execution engine:
+// actor lifecycle, mailbox/inputs, KV store, blobs, SSE events, durable turn loop,
+// crash recovery, built-in tools, subagents, schedules, deterministic code-mode replay,
+// cross-provider projection, and non-destructive compaction.
+//
+// Architectural Law (enforced by tools/lint):
+// internal/engine imports ONLY Go stdlib (no database/sql, net/http, os/exec),
+// internal/protocol, internal/kit, and module root contract packages
+// (internal/agents, internal/providers, internal/machines, internal/executors,
+// internal/mcp, internal/search, internal/ops) — never concrete sub-adapters,
+// storage implementations, or internal/server.
+package engine
 
 import (
 	"context"
 	"encoding/json"
 
 	"github.com/acentricai/acentric-runtime/internal/agents"
-	"github.com/acentricai/acentric-runtime/internal/auth"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
-	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 )
@@ -177,39 +187,32 @@ type ReasoningRecord struct {
 	Tools string
 }
 
-// Store is the persistence seam for acentric-runtime.
-// Implementations: SQLite (default single-node) and Postgres (multi-node scaling).
+// Store is the persistence contract required by the central engine.
 type Store interface {
-	auth.Store
 	agents.Store
 	providers.Store
-	providers.AccountRefCounter
 	providers.SessionLogStore
 	machines.Store
-	machines.AgentResolver
-	ops.Store
-	ops.SettingsStore
-	ops.ResealStore
 
 	// Actors & Sealed Sub-Resources
-	CreateActor(ctx context.Context, actor ActorRecord, secrets []SealedSecretRecord, mcps []ActorMCPRecord, env []SealedSecretRecord) (ActorRecord, error)
+	CreateActor(ctx context.Context, actor ActorRecord, secrets []kit.SealedSecretRecord, mcps []ActorMCPRecord, env []kit.SealedSecretRecord) (ActorRecord, error)
 	GetActor(ctx context.Context, id string) (*ActorRecord, error)
 	GetActorByExternalID(ctx context.Context, agentID, externalID string) (*ActorRecord, error)
 	ListActors(ctx context.Context, filter ActorListFilter, limit int, cursor string) ([]ActorRecord, *string, error)
 	UpdateActor(ctx context.Context, actor ActorRecord, expectedEpoch int64) (ActorRecord, error)
 	DeleteActor(ctx context.Context, id string) error
 
-	ListActorSecrets(ctx context.Context, actorID string) ([]SealedSecretRecord, error)
-	GetActorSecret(ctx context.Context, actorID, name string) (*SealedSecretRecord, error)
-	SetActorSecret(ctx context.Context, actorID string, sec SealedSecretRecord) error
+	ListActorSecrets(ctx context.Context, actorID string) ([]kit.SealedSecretRecord, error)
+	GetActorSecret(ctx context.Context, actorID, name string) (*kit.SealedSecretRecord, error)
+	SetActorSecret(ctx context.Context, actorID string, sec kit.SealedSecretRecord) error
 	DeleteActorSecret(ctx context.Context, actorID, name string) error
 
 	ListActorMCPs(ctx context.Context, actorID string) ([]ActorMCPRecord, error)
 	UpsertActorMCP(ctx context.Context, actorID string, mcp ActorMCPRecord) error
 	DeleteActorMCP(ctx context.Context, actorID, name string) error
 
-	ListActorEnv(ctx context.Context, actorID string) ([]SealedSecretRecord, error)
-	SetActorEnv(ctx context.Context, actorID string, env SealedSecretRecord) error
+	ListActorEnv(ctx context.Context, actorID string) ([]kit.SealedSecretRecord, error)
+	SetActorEnv(ctx context.Context, actorID string, env kit.SealedSecretRecord) error
 	DeleteActorEnv(ctx context.Context, actorID, name string) error
 
 	// Inputs, Messages, Store KV, Blobs
@@ -238,7 +241,7 @@ type Store interface {
 	ClearPendingToolCalls(ctx context.Context, actorID string) error
 	SetPendingToolCallResult(ctx context.Context, actorID, callID string, result []byte) error
 
-	// The turn under way: ErrNotFound when there is none.
+	// The turn under way: kit.ErrNotFound when there is none.
 	GetActorTurn(ctx context.Context, actorID string) (ActorTurnRecord, error)
 	PutActorTurn(ctx context.Context, turn ActorTurnRecord) error
 	// LeaveOutMessages marks the actor's entries from fromSeq on as kept, and never sent to the model.
@@ -274,7 +277,7 @@ type Store interface {
 	LatestCompaction(ctx context.Context, actorID string) (*CompactionRecord, error)
 	ListCompactions(ctx context.Context, actorID string) ([]CompactionRecord, error)
 
-	// Reasoning watermark ([HAR-023]). GetActorReasoning returns ErrNotFound for an actor that
+	// Reasoning watermark ([HAR-023]). GetActorReasoning returns kit.ErrNotFound for an actor that
 	// has none yet.
 	GetActorReasoning(ctx context.Context, actorID string) (*ReasoningRecord, error)
 	PutActorReasoning(ctx context.Context, rec ReasoningRecord) error

@@ -26,9 +26,11 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
+	"github.com/acentricai/acentric-runtime/internal/executors"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
 	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/machines/hub"
 	"github.com/acentricai/acentric-runtime/internal/machines/install"
@@ -36,6 +38,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
@@ -45,6 +48,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/server"
 	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
+	"github.com/acentricai/acentric-runtime/internal/store/sqlstore"
 )
 
 // Sealer exposes authenticated encryption verification to black-box conformance tests.
@@ -55,7 +59,7 @@ type Sealer interface {
 
 // NewSealer constructs the runtime's AES-256-GCM sealer for conformance verification.
 func NewSealer(key []byte) (Sealer, error) {
-	return core.NewAESGCMSealer(key)
+	return kit.NewAESGCMSealer(key)
 }
 
 // ProviderError exposes normalized failure details to black-box conformance tests.
@@ -113,7 +117,7 @@ type GenerateParams struct {
 }
 
 type actorRefOverride struct {
-	store  core.Store
+	store  providers.AccountRefCounter
 	mu     sync.Mutex
 	counts map[string]int
 }
@@ -151,13 +155,13 @@ type Runtime struct {
 	inputHandlers sync.Map
 	metricsTS     *httptest.Server
 	MetricsURL    string
-	store         core.Store
-	blobs         core.BlobStore
+	store         *sqlstore.Store
+	blobs         kit.BlobStore
 	bus           *bus.MemoryBus
 	fakeExec      *fakeexec.Executor
-	registry      *core.ProviderRegistry
-	actorSvc      *core.ActorService
-	harnessSvc    *core.Harness
+	registry      *providers.Registry
+	actorSvc      *engine.ActorService
+	harnessSvc    *engine.Harness
 	settingsSvc   *ops.SettingsService
 	machineSvc    *machines.MachineService
 	machineHub    *hub.Hub
@@ -269,7 +273,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	t.Helper()
 
 	var (
-		store       core.Store
+		store       *sqlstore.Store
 		backupStore backups.SettingsStore
 	)
 	// ACENTRIC_TEST_STORE=postgres runs each runtime that keeps nothing across restarts on a
@@ -289,7 +293,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		if err != nil {
 			t.Fatalf("open postgres: %v", err)
 		}
-		store = pgStore
+		store = pgStore.Store
 		t.Cleanup(func() { _ = pgStore.Close() })
 	} else {
 		dbPath := opts.DBPath
@@ -300,12 +304,12 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		if err != nil {
 			t.Fatalf("open sqlite (%s): %v", dbPath, err)
 		}
-		store = sqStore
-		backupStore = sqStore
+		store = sqStore.Store
+		backupStore = sqStore.Store
 		t.Cleanup(func() { _ = sqStore.Close() })
 	}
 
-	var blobStore core.BlobStore = blob.NewMemory()
+	var blobStore kit.BlobStore = blob.NewMemory()
 	if opts.BlobDir != "" {
 		fsBlobs, err := blob.OpenFS(opts.BlobDir)
 		if err != nil {
@@ -318,9 +322,9 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	if len(masterKey) == 0 {
 		masterKey = bytes.Repeat([]byte{0x11}, 32)
 	}
-	var sealer core.Sealer = core.NoKeySealer{}
+	var sealer kit.Sealer = kit.NoKeySealer{}
 	if !opts.NoSecretKey {
-		multi, err := core.NewMultiKeySealer(masterKey, opts.OldMasterKeys...)
+		multi, err := kit.NewMultiKeySealer(masterKey, opts.OldMasterKeys...)
 		if err != nil {
 			t.Fatalf("init sealer: %v", err)
 		}
@@ -343,7 +347,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	rt.fakeStrict = fake.NewAPIKeyProvider("fake-strict", false, rt.Now)
 	rt.fakePlan = fake.NewSignInProvider("fake-plan", protocol.SignInFlowCode, rt.Now)
 
-	providers := []core.ModelProvider{
+	modelProviders := []providers.ModelProvider{
 		anthropic.New(nil),
 		openai.New(nil),
 		fireworks.New(nil),
@@ -353,7 +357,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		rt.fakePlan,
 	}
 	if opts.ChatGPT != nil {
-		providers = append(providers, chatgpt.New(chatgpt.Options{
+		modelProviders = append(modelProviders, chatgpt.New(chatgpt.Options{
 			Issuer:     opts.ChatGPT.Issuer,
 			APIBaseURL: opts.ChatGPT.APIBaseURL,
 			Now:        rt.Now,
@@ -373,27 +377,27 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		if err != nil {
 			t.Fatalf("bootstrap claude provider: %v", err)
 		}
-		providers = append(providers, cp)
+		modelProviders = append(modelProviders, cp)
 	}
-	rt.registry = core.NewProviderRegistry(providers...)
+	rt.registry = providers.NewRegistry(modelProviders...)
 
 	authSvc, setupToken, err := auth.NewService(store, "", rt.Now)
 	if err != nil {
 		t.Fatalf("init auth service: %v", err)
 	}
-	accountSvc := core.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
+	accountSvc := providers.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
 	agentSvc := agents.NewService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
-	actorSvc := core.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
+	actorSvc := engine.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
 	settingsSvc := ops.NewSettingsService(store, sealer, func(k string) string {
 		rt.envMu.Lock()
 		defer rt.envMu.Unlock()
 		return rt.envMap[k]
 	}, rt.Now)
 	mcpClient := mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: opts.BlockPrivateMCP})
-	harnessSvc := core.NewHarness(
+	harnessSvc := engine.NewHarness(
 		store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, actorSvc, settingsSvc,
 		quickjs.New(), mcpClient, rt.searchClient,
-		rt.Now, core.HarnessOptions{
+		rt.Now, engine.HarnessOptions{
 			MaxRetries:         3,
 			InitialBackoff:     5 * time.Millisecond,
 			MaxBackoff:         20 * time.Millisecond,
@@ -474,7 +478,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		Report:    told.Failed,
 		KeepAlive: opts.KeepAlive,
 		Ready: func(ctx context.Context) []string {
-			if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, core.ErrNotFound) {
+			if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, kit.ErrNotFound) {
 				return []string{"its database does not answer: " + err.Error()}
 			}
 			return nil
@@ -505,7 +509,7 @@ func (r *Runtime) RegisterFakeBundle(code string, def protocol.AgentDefinition, 
 	hash := hex.EncodeToString(sum[:])
 	bundle := fakeexec.Bundle{
 		Definition: def,
-		Handle: func(_ context.Context, op protocol.BundleOp, bctx protocol.BundleContext, _ core.BundleHost) (protocol.CallOutcome, error) {
+		Handle: func(_ context.Context, op protocol.BundleOp, bctx protocol.BundleContext, _ executors.BundleHost) (protocol.CallOutcome, error) {
 			switch op.Op {
 			case protocol.BundleOpConfigValidate:
 				if validateConfig != nil {
@@ -550,7 +554,7 @@ func (r *Runtime) SetActorStatus(t *testing.T, actorID string, status protocol.A
 // TryStaleEpochCommit attempts to commit a status change with a stale epoch and returns whether ErrConflict occurred.
 func (r *Runtime) TryStaleEpochCommit(actorID string, staleEpoch int64) bool {
 	_, err := r.actorSvc.TransitionStatus(context.Background(), actorID, staleEpoch, protocol.ActorWorking, nil)
-	return errors.Is(err, core.ErrConflict)
+	return errors.Is(err, kit.ErrConflict)
 }
 
 // ResolveActorSecret verifies `actor secret ?? agent secret` resolution.
@@ -603,7 +607,7 @@ func (r *Runtime) PutActorBlob(t *testing.T, actorID, mediaType string, data []b
 func (r *Runtime) CreateChildActor(t *testing.T, parentID, parentName, agentID, depID string) string {
 	t.Helper()
 	childID := "act_child_" + strings.ReplaceAll(parentID, "act_", "")[:8]
-	rec, err := r.store.CreateActor(context.Background(), core.ActorRecord{
+	rec, err := r.store.CreateActor(context.Background(), engine.ActorRecord{
 		ID:                childID,
 		AgentID:           agentID,
 		DeploymentID:      depID,
@@ -705,7 +709,7 @@ func (r *Runtime) ProviderGenerate(t *testing.T, p GenerateParams) (GenerateTurn
 	t.Helper()
 	res, err := r.ProviderGenerateRaw(t, p)
 	if err != nil {
-		if pe, ok := err.(*core.ProviderError); ok {
+		if pe, ok := err.(*providers.ProviderError); ok {
 			return GenerateTurnResult{}, &ProviderError{
 				Kind:         pe.Kind,
 				Message:      pe.Message,
@@ -725,9 +729,9 @@ func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateT
 	if !ok {
 		t.Fatalf("provider %q not registered", p.Provider)
 	}
-	msgs := make([]core.ConversationMessage, 0, len(p.Messages))
+	msgs := make([]providers.ConversationMessage, 0, len(p.Messages))
 	for _, m := range p.Messages {
-		msgs = append(msgs, core.ConversationMessage{
+		msgs = append(msgs, providers.ConversationMessage{
 			Role:       m.Role,
 			Text:       m.Text,
 			Parts:      m.Parts,
@@ -736,9 +740,9 @@ func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateT
 			Native:     m.Native,
 		})
 	}
-	tools := make([]core.ToolSpec, 0, len(p.Tools))
+	tools := make([]providers.ToolSpec, 0, len(p.Tools))
 	for _, td := range p.Tools {
-		tools = append(tools, core.ToolSpec{
+		tools = append(tools, providers.ToolSpec{
 			Name:        td.Name,
 			Description: td.Description,
 			Schema:      td.Schema,
@@ -748,7 +752,7 @@ func (r *Runtime) ProviderGenerateRaw(t *testing.T, p GenerateParams) (GenerateT
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := prov.Generate(ctx, core.GenerateRequest{
+	res, err := prov.Generate(ctx, providers.GenerateRequest{
 		Credential:     protocol.NewSecret(p.APIKey),
 		BaseURL:        p.BaseURL,
 		Model:          p.Model,
@@ -775,7 +779,7 @@ func (r *Runtime) ProviderReasoningChange(t *testing.T, providerID, model string
 	if !ok {
 		t.Fatalf("provider %q not registered", providerID)
 	}
-	changer, ok := prov.(core.ReasoningChanger)
+	changer, ok := prov.(providers.ReasoningChanger)
 	if !ok {
 		return nil, false
 	}
@@ -790,7 +794,7 @@ func (r *Runtime) ProviderCompacted(t *testing.T, providerID string, msg protoco
 	if !ok {
 		t.Fatalf("provider %q not registered", providerID)
 	}
-	compactor, ok := prov.(core.NativeCompactor)
+	compactor, ok := prov.(providers.NativeCompactor)
 	if !ok {
 		return protocol.AssistantMessage{}, false
 	}

@@ -1,4 +1,4 @@
-package core
+package engine
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 const (
@@ -431,7 +432,7 @@ func (h *Harness) hasUserMail(actorID string) bool {
 
 // compactAtFor is, for a provider that compacts inside, the size past which it is to compact
 // the conversation it keeps: the actor's threshold.
-func compactAtFor(prov ModelProvider, threshold int) int {
+func compactAtFor(prov providers.ModelProvider, threshold int) int {
 	if prov.Describe().Compaction.Mode != protocol.CompactionInside {
 		return 0
 	}
@@ -478,7 +479,7 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 	return formatContentJSON(raw), nil
 }
 
-func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.ContentPart, target ModelProvider, model string) []protocol.ContentPart {
+func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.ContentPart, target providers.ModelProvider, model string) []protocol.ContentPart {
 	if len(parts) == 0 {
 		return nil
 	}
@@ -527,11 +528,11 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, parts []protocol.
 // computePromptFingerprint names what a call sends besides its conversation: the
 // instructions, the offered tools, and the provider's own web search when it is asked for. The
 // same for the same ones, and another when anything of them differs.
-func computePromptFingerprint(systemPrompt string, tools []ToolSpec, webSearch bool) string {
+func computePromptFingerprint(systemPrompt string, tools []providers.ToolSpec, webSearch bool) string {
 	payload, _ := json.Marshal(struct {
-		System    string     `json:"system"`
-		Tools     []ToolSpec `json:"tools"`
-		WebSearch bool       `json:"webSearch,omitempty"`
+		System    string               `json:"system"`
+		Tools     []providers.ToolSpec `json:"tools"`
+		WebSearch bool                 `json:"webSearch,omitempty"`
 	}{
 		System:    systemPrompt,
 		Tools:     tools,
@@ -542,7 +543,7 @@ func computePromptFingerprint(systemPrompt string, tools []ToolSpec, webSearch b
 }
 
 // modelTakes says whether a provider's model takes a kind of input. Every model takes text.
-func modelTakes(prov ModelProvider, model string, kind protocol.InputKind) bool {
+func modelTakes(prov providers.ModelProvider, model string, kind protocol.InputKind) bool {
 	if kind == protocol.InputText {
 		return true
 	}

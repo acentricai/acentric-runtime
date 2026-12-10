@@ -7,11 +7,12 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-func (s *Store) DrainPendingInputs(ctx context.Context, actorID string, deliveredAt int64) ([]core.ActorInputRecord, error) {
+func (s *Store) DrainPendingInputs(ctx context.Context, actorID string, deliveredAt int64) ([]engine.ActorInputRecord, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -28,7 +29,7 @@ func (s *Store) DrainPendingInputs(ctx context.Context, actorID string, delivere
 	if err != nil {
 		return nil, err
 	}
-	var items []core.ActorInputRecord
+	var items []engine.ActorInputRecord
 	for rows.Next() {
 		rec, err := scanActorInput(rows)
 		if err != nil {
@@ -90,7 +91,7 @@ func (s *Store) ActorStoreTotalBytes(ctx context.Context, actorID string) (int64
 
 // --- Pending Tool Calls (Crash Recovery) ---
 
-func (s *Store) SavePendingToolCalls(ctx context.Context, actorID string, calls []core.PendingToolCallRecord) error {
+func (s *Store) SavePendingToolCalls(ctx context.Context, actorID string, calls []engine.PendingToolCallRecord) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -118,7 +119,7 @@ func (s *Store) SavePendingToolCalls(ctx context.Context, actorID string, calls 
 	return tx.Commit()
 }
 
-func (s *Store) ListPendingToolCalls(ctx context.Context, actorID string) ([]core.PendingToolCallRecord, error) {
+func (s *Store) ListPendingToolCalls(ctx context.Context, actorID string) ([]engine.PendingToolCallRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT actor_id, call_id, tool_name, args_json, retry_safe, ordinal, result_json
 		 FROM actor_pending_calls WHERE actor_id = ? ORDER BY ordinal ASC`,
@@ -129,10 +130,10 @@ func (s *Store) ListPendingToolCalls(ctx context.Context, actorID string) ([]cor
 	}
 	defer rows.Close()
 
-	var out []core.PendingToolCallRecord
+	var out []engine.PendingToolCallRecord
 	for rows.Next() {
 		var (
-			r        core.PendingToolCallRecord
+			r        engine.PendingToolCallRecord
 			argsStr  string
 			retryInt int
 			result   sql.NullString
@@ -160,16 +161,16 @@ func (s *Store) SetPendingToolCallResult(ctx context.Context, actorID, callID st
 	return err
 }
 
-func (s *Store) GetActorTurn(ctx context.Context, actorID string) (core.ActorTurnRecord, error) {
-	rec := core.ActorTurnRecord{ActorID: actorID}
+func (s *Store) GetActorTurn(ctx context.Context, actorID string) (engine.ActorTurnRecord, error) {
+	rec := engine.ActorTurnRecord{ActorID: actorID}
 	err := s.db.QueryRowContext(ctx, `SELECT start_seq, cut_offs FROM actor_turns WHERE actor_id = ?`, actorID).Scan(&rec.StartSeq, &rec.CutOffs)
 	if errors.Is(err, sql.ErrNoRows) {
-		return core.ActorTurnRecord{}, core.ErrNotFound
+		return engine.ActorTurnRecord{}, kit.ErrNotFound
 	}
 	return rec, err
 }
 
-func (s *Store) PutActorTurn(ctx context.Context, turn core.ActorTurnRecord) error {
+func (s *Store) PutActorTurn(ctx context.Context, turn engine.ActorTurnRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO actor_turns (actor_id, start_seq, cut_offs) VALUES (?, ?, ?)
 		 ON CONFLICT (actor_id) DO UPDATE SET start_seq = excluded.start_seq, cut_offs = excluded.cut_offs`,
@@ -214,7 +215,7 @@ func (s *Store) NextTaskID(ctx context.Context, actorID, prefix string) (string,
 	return fmt.Sprintf("%s%d", prefix, seq), nil
 }
 
-func (s *Store) CreateTask(ctx context.Context, t core.TaskRecord) error {
+func (s *Store) CreateTask(ctx context.Context, t engine.TaskRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO actor_tasks (id, actor_id, kind, label, status, spec_json, result_json, logs, error, runs, max_runs, next_run_at, consecutive_errors, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -224,7 +225,7 @@ func (s *Store) CreateTask(ctx context.Context, t core.TaskRecord) error {
 	return err
 }
 
-func (s *Store) GetTask(ctx context.Context, actorID, taskID string) (*core.TaskRecord, error) {
+func (s *Store) GetTask(ctx context.Context, actorID, taskID string) (*engine.TaskRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, actor_id, kind, label, status, spec_json, result_json, logs, error, runs, max_runs, next_run_at, consecutive_errors, created_at, updated_at
 		 FROM actor_tasks WHERE actor_id = ? AND id = ?`,
@@ -233,7 +234,7 @@ func (s *Store) GetTask(ctx context.Context, actorID, taskID string) (*core.Task
 	return scanTask(row)
 }
 
-func (s *Store) ListTasks(ctx context.Context, actorID string, runningOnly bool) ([]core.TaskRecord, error) {
+func (s *Store) ListTasks(ctx context.Context, actorID string, runningOnly bool) ([]engine.TaskRecord, error) {
 	query := `SELECT id, actor_id, kind, label, status, spec_json, result_json, logs, error, runs, max_runs, next_run_at, consecutive_errors, created_at, updated_at
 		FROM actor_tasks WHERE actor_id = ?`
 	if runningOnly {
@@ -247,7 +248,7 @@ func (s *Store) ListTasks(ctx context.Context, actorID string, runningOnly bool)
 	}
 	defer rows.Close()
 
-	var out []core.TaskRecord
+	var out []engine.TaskRecord
 	for rows.Next() {
 		rec, err := scanTask(rows)
 		if err != nil {
@@ -258,7 +259,7 @@ func (s *Store) ListTasks(ctx context.Context, actorID string, runningOnly bool)
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateTask(ctx context.Context, t core.TaskRecord) error {
+func (s *Store) UpdateTask(ctx context.Context, t engine.TaskRecord) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE actor_tasks
 		 SET label = ?, status = ?, spec_json = ?, result_json = ?, logs = ?, error = ?,
@@ -273,12 +274,12 @@ func (s *Store) UpdateTask(ctx context.Context, t core.TaskRecord) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) ListDueSchedules(ctx context.Context, nowMs int64) ([]core.TaskRecord, error) {
+func (s *Store) ListDueSchedules(ctx context.Context, nowMs int64) ([]engine.TaskRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, actor_id, kind, label, status, spec_json, result_json, logs, error, runs, max_runs, next_run_at, consecutive_errors, created_at, updated_at
 		 FROM actor_tasks
@@ -291,7 +292,7 @@ func (s *Store) ListDueSchedules(ctx context.Context, nowMs int64) ([]core.TaskR
 	}
 	defer rows.Close()
 
-	var out []core.TaskRecord
+	var out []engine.TaskRecord
 	for rows.Next() {
 		rec, err := scanTask(rows)
 		if err != nil {
@@ -302,7 +303,7 @@ func (s *Store) ListDueSchedules(ctx context.Context, nowMs int64) ([]core.TaskR
 	return out, rows.Err()
 }
 
-func (s *Store) ListRunningDetachedTasks(ctx context.Context) ([]core.TaskRecord, error) {
+func (s *Store) ListRunningDetachedTasks(ctx context.Context) ([]engine.TaskRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, actor_id, kind, label, status, spec_json, result_json, logs, error, runs, max_runs, next_run_at, consecutive_errors, created_at, updated_at
 		 FROM actor_tasks
@@ -314,7 +315,7 @@ func (s *Store) ListRunningDetachedTasks(ctx context.Context) ([]core.TaskRecord
 	}
 	defer rows.Close()
 
-	var out []core.TaskRecord
+	var out []engine.TaskRecord
 	for rows.Next() {
 		rec, err := scanTask(rows)
 		if err != nil {
@@ -384,7 +385,7 @@ func (s *Store) ListStoppingActorIDs(ctx context.Context) ([]string, error) {
 
 // --- Compactions ---
 
-func (s *Store) CreateCompaction(ctx context.Context, c core.CompactionRecord) error {
+func (s *Store) CreateCompaction(ctx context.Context, c engine.CompactionRecord) error {
 	replJSON, err := json.Marshal(c.Replacement)
 	if err != nil {
 		return err
@@ -397,7 +398,7 @@ func (s *Store) CreateCompaction(ctx context.Context, c core.CompactionRecord) e
 	return err
 }
 
-func (s *Store) LatestCompaction(ctx context.Context, actorID string) (*core.CompactionRecord, error) {
+func (s *Store) LatestCompaction(ctx context.Context, actorID string) (*engine.CompactionRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at, provider, account
 		 FROM actor_compactions WHERE actor_id = ? ORDER BY at_seq DESC, created_at DESC LIMIT 1`,
@@ -406,7 +407,7 @@ func (s *Store) LatestCompaction(ctx context.Context, actorID string) (*core.Com
 	return scanCompaction(row)
 }
 
-func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]core.CompactionRecord, error) {
+func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]engine.CompactionRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, actor_id, at_seq, kind, replacement_json, keep_from_seq, created_at, provider, account
 		 FROM actor_compactions WHERE actor_id = ? ORDER BY at_seq DESC, created_at DESC`,
@@ -417,7 +418,7 @@ func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]core.Com
 	}
 	defer rows.Close()
 
-	var out []core.CompactionRecord
+	var out []engine.CompactionRecord
 	for rows.Next() {
 		rec, err := scanCompaction(rows)
 		if err != nil {
@@ -430,14 +431,14 @@ func (s *Store) ListCompactions(ctx context.Context, actorID string) ([]core.Com
 
 // --- Reasoning watermark ---
 
-func (s *Store) GetActorReasoning(ctx context.Context, actorID string) (*core.ReasoningRecord, error) {
-	rec := core.ReasoningRecord{ActorID: actorID}
+func (s *Store) GetActorReasoning(ctx context.Context, actorID string) (*engine.ReasoningRecord, error) {
+	rec := engine.ReasoningRecord{ActorID: actorID}
 	err := s.db.QueryRowContext(ctx,
 		`SELECT provider, account, fingerprint, reasoning_from, reasoning_sent, reasoning_tools FROM actor_reasoning WHERE actor_id = ?`,
 		actorID,
 	).Scan(&rec.Provider, &rec.Account, &rec.Fingerprint, &rec.ReasoningFrom, &rec.Sent, &rec.Tools)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -447,7 +448,7 @@ func (s *Store) GetActorReasoning(ctx context.Context, actorID string) (*core.Re
 
 // PutActorReasoning stores rec. Its watermark never moves back: the stored one is kept when
 // it is the larger.
-func (s *Store) PutActorReasoning(ctx context.Context, rec core.ReasoningRecord) error {
+func (s *Store) PutActorReasoning(ctx context.Context, rec engine.ReasoningRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO actor_reasoning (actor_id, provider, account, fingerprint, reasoning_from, reasoning_sent, reasoning_tools) VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(actor_id) DO UPDATE SET provider = excluded.provider, account = excluded.account,
@@ -459,9 +460,9 @@ func (s *Store) PutActorReasoning(ctx context.Context, rec core.ReasoningRecord)
 	return err
 }
 
-func scanTask(row rowScanner) (*core.TaskRecord, error) {
+func scanTask(row rowScanner) (*engine.TaskRecord, error) {
 	var (
-		rec        core.TaskRecord
+		rec        engine.TaskRecord
 		kind       string
 		status     string
 		specJSON   sql.NullString
@@ -474,7 +475,7 @@ func scanTask(row rowScanner) (*core.TaskRecord, error) {
 		&rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -494,15 +495,15 @@ func scanTask(row rowScanner) (*core.TaskRecord, error) {
 	return &rec, nil
 }
 
-func scanCompaction(row rowScanner) (*core.CompactionRecord, error) {
+func scanCompaction(row rowScanner) (*engine.CompactionRecord, error) {
 	var (
-		rec      core.CompactionRecord
+		rec      engine.CompactionRecord
 		kind     string
 		replJSON string
 	)
 	err := row.Scan(&rec.ID, &rec.ActorID, &rec.AtSeq, &kind, &replJSON, &rec.KeepFromSeq, &rec.CreatedAt, &rec.Provider, &rec.Account)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err

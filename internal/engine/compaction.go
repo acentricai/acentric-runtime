@@ -1,4 +1,4 @@
-package core
+package engine
 
 // Compaction plans ([HAR-021], [HAR-027]): what a conversation is replaced with, for the model,
 // once it has grown long. Nothing is taken out of the conversation itself: a compaction is a
@@ -26,7 +26,9 @@ import (
 	"math"
 	"strings"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 const (
@@ -63,7 +65,7 @@ type storedItem struct {
 type sentEntry struct {
 	seq  int64
 	item storedItem
-	msg  ConversationMessage
+	msg  providers.ConversationMessage
 }
 
 const summaryInstructions = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
@@ -134,17 +136,17 @@ func (e *noSummaryError) Error() string { return e.reason }
 // answer is read.
 type compactionPlan struct {
 	kind     protocol.CompactionMode
-	messages []ConversationMessage
+	messages []providers.ConversationMessage
 	// byProvider: the actor's own step, with its instructions and tools, asks the provider to
 	// compact. Otherwise a call with summaryInstructions and no tools asks for text.
 	byProvider bool
 	// finish gives what stands for the older part once the model has answered, and where the
 	// conversation follows it as it is. A *noSummaryError when the answer holds none.
-	finish func(res GenerateResult) ([]storedItem, int64, error)
+	finish func(res providers.GenerateResult) ([]storedItem, int64, error)
 }
 
 // estimateMessageTokens is a message's size, roughly: four characters a token.
-func estimateMessageTokens(m ConversationMessage) int {
+func estimateMessageTokens(m providers.ConversationMessage) int {
 	if m.Role == "assistant" {
 		if m.Assistant != nil {
 			raw, _ := json.Marshal(m.Assistant.Content)
@@ -184,7 +186,7 @@ func summaryItem(summary string) storedItem {
 
 // summaryIn is the summary an entry holds, if it is one a compaction left: a written one, or a
 // provider's block its provider says can be read.
-func summaryIn(e sentEntry, reader ModelProvider) (string, bool) {
+func summaryIn(e sentEntry, reader providers.ModelProvider) (string, bool) {
 	switch e.item.Role {
 	case itemSummary:
 		text := e.msg.Text
@@ -194,7 +196,7 @@ func summaryIn(e sentEntry, reader ModelProvider) (string, bool) {
 		return text, true
 	case itemAssistant:
 		if e.msg.Assistant != nil {
-			return summaryOf(reader, *e.msg.Assistant)
+			return providers.SummaryOf(reader, *e.msg.Assistant)
 		}
 	}
 	return "", false
@@ -272,7 +274,7 @@ func olderCut(entries []sentEntry, reserve int, turnChange bool) (int, bool) {
 // directly and unchanged, starting where the model's turn and another's change over, and the
 // instructions and tools have to be the same on this call as on the calls around it. It is the
 // actor's own step that asks, so they are.
-func planOlder(entries []sentEntry, reserve int, nextSeq int64, compactor NativeCompactor, turnChange bool) *compactionPlan {
+func planOlder(entries []sentEntry, reserve int, nextSeq int64, compactor providers.NativeCompactor, turnChange bool) *compactionPlan {
 	cut, ok := olderCut(entries, reserve, turnChange)
 	if !ok {
 		return nil
@@ -293,7 +295,7 @@ func planOlder(entries []sentEntry, reserve int, nextSeq int64, compactor Native
 		kind:       protocol.CompactionOlder,
 		messages:   messagesOf(older),
 		byProvider: true,
-		finish: func(res GenerateResult) ([]storedItem, int64, error) {
+		finish: func(res providers.GenerateResult) ([]storedItem, int64, error) {
 			// Of the answer only the block is kept, exactly as it came: it is signed.
 			block, ok := compactor.Compacted(res.Message)
 			if !ok {
@@ -330,7 +332,7 @@ func recentUserItems(entries []sentEntry, budget int) []storedItem {
 // to be made, asking to compact instead of answer. Its one item stands for everything before
 // it, so nothing of the conversation follows it as it was: what is kept is the user's recent
 // messages, before the item.
-func planAll(entries []sentEntry, reserve int, nextSeq int64, compactor NativeCompactor) *compactionPlan {
+func planAll(entries []sentEntry, reserve int, nextSeq int64, compactor providers.NativeCompactor) *compactionPlan {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -338,7 +340,7 @@ func planAll(entries []sentEntry, reserve int, nextSeq int64, compactor NativeCo
 		kind:       protocol.CompactionAll,
 		messages:   messagesOf(entries),
 		byProvider: true,
-		finish: func(res GenerateResult) ([]storedItem, int64, error) {
+		finish: func(res providers.GenerateResult) ([]storedItem, int64, error) {
 			item, ok := compactor.Compacted(res.Message)
 			if !ok {
 				return nil, 0, &noSummaryError{"the provider answered a compaction with nothing that stands for the conversation"}
@@ -352,7 +354,7 @@ func planAll(entries []sentEntry, reserve int, nextSeq int64, compactor NativeCo
 
 // serialize is the conversation as text for the summarizer. A model's reasoning is left out:
 // what it said, what it called and what came back say what happened.
-func serialize(entries []sentEntry, reader ModelProvider) string {
+func serialize(entries []sentEntry, reader providers.ModelProvider) string {
 	var parts []string
 	for _, e := range entries {
 		switch e.msg.Role {
@@ -400,7 +402,7 @@ func serialize(entries []sentEntry, reader ModelProvider) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func messageText(m ConversationMessage) string {
+func messageText(m providers.ConversationMessage) string {
 	if len(m.Parts) == 0 {
 		return m.Text
 	}
@@ -459,7 +461,7 @@ type summarySplit struct {
 	keepFromSeq int64
 }
 
-func splitForSummary(entries []sentEntry, reserve int, nextSeq int64, reader ModelProvider) (summarySplit, bool) {
+func splitForSummary(entries []sentEntry, reserve int, nextSeq int64, reader providers.ModelProvider) (summarySplit, bool) {
 	var s summarySplit
 	if len(entries) > 0 {
 		s.previous, s.hasPrevious = summaryIn(entries[0], reader)
@@ -507,7 +509,7 @@ func summaryPrompt(conversation, previous string, hasPrevious bool) string {
 // compaction left is updated, not summarized again. maxChars is how much of the older part the
 // summarizer is shown, from its end: what is older than that is left out, for a conversation
 // too long to be read whole. Nil when there is nothing to summarize.
-func planSummary(entries []sentEntry, reserve int, nextSeq int64, reader ModelProvider, maxChars int) *compactionPlan {
+func planSummary(entries []sentEntry, reserve int, nextSeq int64, reader providers.ModelProvider, maxChars int) *compactionPlan {
 	s, ok := splitForSummary(entries, reserve, nextSeq, reader)
 	if !ok {
 		return nil
@@ -519,8 +521,8 @@ func planSummary(entries []sentEntry, reserve int, nextSeq int64, reader ModelPr
 	prompt := summaryPrompt(earlier, s.previous, s.hasPrevious)
 	return &compactionPlan{
 		kind:     protocol.CompactionSummary,
-		messages: []ConversationMessage{{Role: "user", Text: prompt}},
-		finish: func(res GenerateResult) ([]storedItem, int64, error) {
+		messages: []providers.ConversationMessage{{Role: "user", Text: prompt}},
+		finish: func(res providers.GenerateResult) ([]storedItem, int64, error) {
 			summary, err := readSummary(res, reader)
 			if err != nil {
 				return nil, 0, err
@@ -531,10 +533,10 @@ func planSummary(entries []sentEntry, reserve int, nextSeq int64, reader ModelPr
 }
 
 // readSummary is the summary a summarizer's answer holds, when it wrote a whole one.
-func readSummary(res GenerateResult, reader ModelProvider) (string, error) {
+func readSummary(res providers.GenerateResult, reader providers.ModelProvider) (string, error) {
 	switch res.StopReason {
-	case "", StopEnd:
-	case StopLength:
+	case "", providers.StopEnd:
+	case providers.StopLength:
 		return "", &noSummaryError{"the summarizer did not write a summary: it reached its output limit, so the summary is not whole"}
 	default:
 		return "", &noSummaryError{fmt.Sprintf("the summarizer did not write a summary: it ended with %s", res.StopReason)}
@@ -555,7 +557,7 @@ type chunkedSummary struct {
 	chunks []string
 }
 
-func planChunkedSummary(entries []sentEntry, reserve int, nextSeq int64, reader ModelProvider, maxChars int) *chunkedSummary {
+func planChunkedSummary(entries []sentEntry, reserve int, nextSeq int64, reader providers.ModelProvider, maxChars int) *chunkedSummary {
 	s, ok := splitForSummary(entries, reserve, nextSeq, reader)
 	if !ok || len(s.earlier) <= maxChars {
 		return nil
@@ -575,7 +577,7 @@ func (c *chunkedSummary) finish(summary string) []storedItem {
 
 // compactionNumbers are the size a conversation may reach before it is compacted, how much of
 // its end is kept as it is, and the model's window.
-func compactionNumbers(dep *DeploymentRecord, prov ModelProvider, modelID string) (threshold, reserve, window int) {
+func compactionNumbers(dep *agents.DeploymentRecord, prov providers.ModelProvider, modelID string) (threshold, reserve, window int) {
 	desc := prov.Describe()
 	window = defaultContextWindow
 	dearer := 0
@@ -610,8 +612,8 @@ func compactionNumbers(dep *DeploymentRecord, prov ModelProvider, modelID string
 	return threshold, reserve, window
 }
 
-func messagesOf(entries []sentEntry) []ConversationMessage {
-	out := make([]ConversationMessage, len(entries))
+func messagesOf(entries []sentEntry) []providers.ConversationMessage {
+	out := make([]providers.ConversationMessage, len(entries))
 	for i, e := range entries {
 		out[i] = e.msg
 	}
@@ -625,9 +627,9 @@ func assistantItem(am protocol.AssistantMessage) storedItem {
 	return storedItem{Role: itemAssistant, Data: data}
 }
 
-func stopOf(res GenerateResult) StopReason {
+func stopOf(res providers.GenerateResult) providers.StopReason {
 	if res.StopReason == "" {
-		return StopEnd
+		return providers.StopEnd
 	}
 	return res.StopReason
 }

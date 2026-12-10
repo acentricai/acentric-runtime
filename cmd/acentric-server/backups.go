@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/backups"
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
@@ -48,7 +48,7 @@ func keyIDs(s settings) []string {
 
 // withPostgres is what a command of the data says to a server whose database is in Postgres.
 func withPostgres(s settings) bool {
-	if resolveStorageBackend(s.StorageBackend, s.DatabaseURL) != core.StoragePostgres {
+	if resolveStorageBackend(s.StorageBackend, s.DatabaseURL) != kit.StoragePostgres {
 		return false
 	}
 	fmt.Fprintln(os.Stderr, "This server keeps its database in Postgres, which is backed up and put back with Postgres's own tools (pg_dump and pg_restore), and its folder of blobs as a folder is")

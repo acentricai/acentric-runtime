@@ -1,4 +1,4 @@
-package core
+package engine
 
 import (
 	"context"
@@ -11,35 +11,39 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
+	"github.com/acentricai/acentric-runtime/internal/executors"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // ActorService manages actor creation, updates, sealed sub-resources, lifecycle, inputs,
 // messages, store KV, blobs, and whole-message SSE event subscriptions.
 type ActorService struct {
 	store    Store
-	blobs    BlobStore
-	bus      EventBus
-	sealer   Sealer
-	executor Executor
-	registry *ProviderRegistry
-	audit    AuditRecorder
+	blobs    kit.BlobStore
+	bus      kit.EventBus
+	sealer   kit.Sealer
+	executor executors.Executor
+	registry *providers.Registry
+	audit    kit.AuditRecorder
 	now      func() time.Time
 	onWake   func(actorID string)
 	// handleInput is what the agent's code makes of an input as it is sent ([ACT-010]).
-	handleInput func(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)
-	settings    *SettingsService
-	observing   observing
+	handleInput func(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)
+	settings    SearchSettings
+	observing   kit.Observing
 }
 
 // SetSettings attaches the server settings actors are checked against: the fallback search.
-func (s *ActorService) SetSettings(settings *SettingsService) { s.settings = settings }
+func (s *ActorService) SetSettings(settings SearchSettings) { s.settings = settings }
 
 // SetAudit attaches an immutable audit recorder for actor mutations.
-func (s *ActorService) SetAudit(audit AuditRecorder) { s.audit = audit }
+func (s *ActorService) SetAudit(audit kit.AuditRecorder) { s.audit = audit }
 
 // SetInputHandler registers what runs an input's handler as it is sent.
-func (s *ActorService) SetInputHandler(fn func(ctx context.Context, actor *ActorRecord, agent *AgentRecord, dep *DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)) {
+func (s *ActorService) SetInputHandler(fn func(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, typ string, payload json.RawMessage) (json.RawMessage, error)) {
 	s.handleInput = fn
 }
 
@@ -49,7 +53,7 @@ func (s *ActorService) SetWakeHook(fn func(actorID string)) {
 }
 
 // NewActorService constructs an ActorService.
-func NewActorService(store Store, blobs BlobStore, bus EventBus, sealer Sealer, executor Executor, registry *ProviderRegistry, now func() time.Time) *ActorService {
+func NewActorService(store Store, blobs kit.BlobStore, bus kit.EventBus, sealer kit.Sealer, executor executors.Executor, registry *providers.Registry, now func() time.Time) *ActorService {
 	if now == nil {
 		now = time.Now
 	}
@@ -70,15 +74,15 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 	if err != nil {
 		return protocol.CreateActorResponse{}, err
 	}
-	if !canAgentByIDOrName(p, protocol.PermActorsWrite, agent.ID, agent.Name) {
-		return protocol.CreateActorResponse{}, fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanAgentByIDOrName(p, protocol.PermActorsWrite, agent.ID, agent.Name) {
+		return protocol.CreateActorResponse{}, fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 
 	// Idempotent externalId lookup before any side effects.
 	if req.ExternalID != nil {
 		ext := strings.TrimSpace(*req.ExternalID)
 		if ext == "" || len(ext) > 256 {
-			return protocol.CreateActorResponse{}, fmt.Errorf("%w: externalId must be 1..256 chars", ErrInvalidRequest)
+			return protocol.CreateActorResponse{}, fmt.Errorf("%w: externalId must be 1..256 chars", kit.ErrInvalidRequest)
 		}
 		existing, err := s.store.GetActorByExternalID(ctx, agent.ID, ext)
 		if err == nil {
@@ -88,7 +92,7 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 			}
 			return protocol.CreateActorResponse{Actor: dto, Created: false}, nil
 		}
-		if !errors.Is(err, ErrNotFound) {
+		if !errors.Is(err, kit.ErrNotFound) {
 			return protocol.CreateActorResponse{}, err
 		}
 		req.ExternalID = &ext
@@ -96,15 +100,15 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
-		if !isValidSlug(n) {
-			return protocol.CreateActorResponse{}, fmt.Errorf("%w: invalid actor name %q", ErrInvalidRequest, *req.Name)
+		if !kit.IsValidSlug(n) {
+			return protocol.CreateActorResponse{}, fmt.Errorf("%w: invalid actor name %q", kit.ErrInvalidRequest, *req.Name)
 		}
 		req.Name = &n
 	}
 
 	// Resolve target deployment (pinned or active).
 	var (
-		dep    *DeploymentRecord
+		dep    *agents.DeploymentRecord
 		pinned bool
 	)
 	if req.Version != nil {
@@ -133,17 +137,17 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 	var (
 		machineID  *string
 		machineCwd *string
-		envRecs    []SealedSecretRecord
+		envRecs    []kit.SealedSecretRecord
 	)
 	nowMs := s.now().UnixMilli()
 	if dep.Definition.Machine {
 		if req.Machine == nil {
-			return protocol.CreateActorResponse{}, fmt.Errorf("%w: machine is required for this agent", ErrInvalidRequest)
+			return protocol.CreateActorResponse{}, fmt.Errorf("%w: machine is required for this agent", kit.ErrInvalidRequest)
 		}
 		mid := strings.TrimSpace(req.Machine.ID)
 		cwd := strings.TrimSpace(req.Machine.Cwd)
 		if mid == "" || (!strings.HasPrefix(cwd, "/") && !strings.HasPrefix(cwd, "~")) {
-			return protocol.CreateActorResponse{}, fmt.Errorf("%w: machine.id and absolute/home machine.cwd are required", ErrInvalidRequest)
+			return protocol.CreateActorResponse{}, fmt.Errorf("%w: machine.id and absolute/home machine.cwd are required", kit.ErrInvalidRequest)
 		}
 		if mid, err = s.resolveMachine(ctx, mid, agent.ID); err != nil {
 			return protocol.CreateActorResponse{}, err
@@ -151,37 +155,37 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 		machineID = &mid
 		machineCwd = &cwd
 		for k, v := range req.Machine.Env {
-			if !secretNameRe.MatchString(k) {
-				return protocol.CreateActorResponse{}, fmt.Errorf("%w: invalid env variable name %q", ErrInvalidRequest, k)
+			if !kit.IsValidSecretName(k) {
+				return protocol.CreateActorResponse{}, fmt.Errorf("%w: invalid env variable name %q", kit.ErrInvalidRequest, k)
 			}
 			sealed, err := s.sealer.Seal([]byte(v))
 			if err != nil {
 				return protocol.CreateActorResponse{}, err
 			}
-			envRecs = append(envRecs, SealedSecretRecord{Name: k, SealedValue: sealed, UpdatedAt: nowMs})
+			envRecs = append(envRecs, kit.SealedSecretRecord{Name: k, SealedValue: sealed, UpdatedAt: nowMs})
 		}
 	} else if req.Machine != nil {
-		return protocol.CreateActorResponse{}, fmt.Errorf("%w: agent does not declare machine: true", ErrUnsupportedFeature)
+		return protocol.CreateActorResponse{}, fmt.Errorf("%w: agent does not declare machine: true", kit.ErrUnsupportedFeature)
 	}
 
 	// Validate secrets against declared agent secrets.
-	var secretRecs []SealedSecretRecord
+	var secretRecs []kit.SealedSecretRecord
 	for k, v := range req.Secrets {
 		if !slices.Contains(dep.Definition.Secrets, k) {
-			return protocol.CreateActorResponse{}, fmt.Errorf("%w: secret %q is not declared by this agent", ErrInvalidRequest, k)
+			return protocol.CreateActorResponse{}, fmt.Errorf("%w: secret %q is not declared by this agent", kit.ErrInvalidRequest, k)
 		}
 		sealed, err := s.sealer.Seal([]byte(v))
 		if err != nil {
 			return protocol.CreateActorResponse{}, err
 		}
-		secretRecs = append(secretRecs, SealedSecretRecord{Name: k, SealedValue: sealed, UpdatedAt: nowMs})
+		secretRecs = append(secretRecs, kit.SealedSecretRecord{Name: k, SealedValue: sealed, UpdatedAt: nowMs})
 	}
 
 	// Validate MCPs.
 	var mcpRecs []ActorMCPRecord
 	if len(req.MCPs) > 0 {
 		if !dep.Definition.MCP {
-			return protocol.CreateActorResponse{}, fmt.Errorf("%w: agent does not declare mcp: true", ErrUnsupportedFeature)
+			return protocol.CreateActorResponse{}, fmt.Errorf("%w: agent does not declare mcp: true", kit.ErrUnsupportedFeature)
 		}
 		for name, cfg := range req.MCPs {
 			rec, err := s.buildMCPRecord(name, cfg, nowMs)
@@ -202,7 +206,7 @@ func (s *ActorService) CreateActor(ctx context.Context, p protocol.Principal, ag
 		return protocol.CreateActorResponse{}, err
 	}
 
-	idHex, err := randomHex(13)
+	idHex, err := kit.RandomHex(13)
 	if err != nil {
 		return protocol.CreateActorResponse{}, err
 	}
@@ -248,8 +252,8 @@ func (s *ActorService) GetActor(ctx context.Context, p protocol.Principal, actor
 	if err != nil {
 		return protocol.Actor{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.Actor{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
+		return protocol.Actor{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	return s.toActorDTO(ctx, *actor)
 }
@@ -260,7 +264,7 @@ func (s *ActorService) ListActors(ctx context.Context, p protocol.Principal, fil
 	if filter.AgentID != "" {
 		if ag, err := s.store.GetAgent(ctx, filter.AgentID); err == nil {
 			filter.AgentID = ag.ID
-		} else if errors.Is(err, ErrNotFound) {
+		} else if errors.Is(err, kit.ErrNotFound) {
 			return protocol.ActorListResponse{Items: []protocol.Actor{}}, nil
 		} else {
 			return protocol.ActorListResponse{}, err
@@ -270,24 +274,24 @@ func (s *ActorService) ListActors(ctx context.Context, p protocol.Principal, fil
 	// Enforce scope visibility.
 	if p.Kind == protocol.PrincipalKey && p.Scope != nil {
 		if !slices.Contains(p.Permissions, protocol.PermActorsRead) {
-			return protocol.ActorListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
+			return protocol.ActorListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 		}
 		switch p.Scope.Kind {
 		case protocol.ScopeAgent:
 			ag, err := s.store.GetAgent(ctx, p.Scope.Agent)
-			if errors.Is(err, ErrNotFound) {
+			if errors.Is(err, kit.ErrNotFound) {
 				return protocol.ActorListResponse{Items: []protocol.Actor{}}, nil
 			}
 			if err != nil {
 				return protocol.ActorListResponse{}, err
 			}
 			if filter.AgentID != "" && filter.AgentID != ag.ID {
-				return protocol.ActorListResponse{}, fmt.Errorf("%w: key is scoped to agent %q", ErrForbidden, p.Scope.Agent)
+				return protocol.ActorListResponse{}, fmt.Errorf("%w: key is scoped to agent %q", kit.ErrForbidden, p.Scope.Agent)
 			}
 			filter.AgentID = ag.ID
 		case protocol.ScopeActor:
 			rec, err := s.store.GetActor(ctx, p.Scope.Actor)
-			if errors.Is(err, ErrNotFound) {
+			if errors.Is(err, kit.ErrNotFound) {
 				return protocol.ActorListResponse{Items: []protocol.Actor{}}, nil
 			}
 			if err != nil {
@@ -300,10 +304,10 @@ func (s *ActorService) ListActors(ctx context.Context, p protocol.Principal, fil
 			return protocol.ActorListResponse{Items: []protocol.Actor{dto}}, nil
 		}
 	} else if !p.CanEngine(protocol.PermActorsRead) {
-		return protocol.ActorListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
+		return protocol.ActorListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 
-	limit = clampLimit(limit)
+	limit = kit.ClampLimit(limit)
 	recs, next, err := s.store.ListActors(ctx, filter, limit, cursor)
 	if err != nil {
 		return protocol.ActorListResponse{}, err
@@ -325,16 +329,16 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 	if err != nil {
 		return protocol.Actor{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return protocol.Actor{}, fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return protocol.Actor{}, fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return protocol.Actor{}, fmt.Errorf("%w: cannot update an archived actor", ErrActorArchived)
+		return protocol.Actor{}, fmt.Errorf("%w: cannot update an archived actor", kit.ErrActorArchived)
 	}
 
 	hasBetweenTurnChange := req.Name.Set || req.Model != nil || len(req.Configuration) > 0 || len(req.Version) > 0
 	if hasBetweenTurnChange && actor.Status == protocol.ActorWorking {
-		return protocol.Actor{}, fmt.Errorf("%w: cannot modify name, model, configuration, or version while actor is working", ErrActorBusy)
+		return protocol.Actor{}, fmt.Errorf("%w: cannot modify name, model, configuration, or version while actor is working", kit.ErrActorBusy)
 	}
 
 	updated := *actor
@@ -359,8 +363,8 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 			updated.Name = nil
 		} else {
 			n := strings.TrimSpace(*req.Name.Value)
-			if !isValidSlug(n) {
-				return protocol.Actor{}, fmt.Errorf("%w: invalid actor name %q", ErrInvalidRequest, *req.Name.Value)
+			if !kit.IsValidSlug(n) {
+				return protocol.Actor{}, fmt.Errorf("%w: invalid actor name %q", kit.ErrInvalidRequest, *req.Name.Value)
 			}
 			updated.Name = &n
 		}
@@ -387,7 +391,7 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 			}
 			updated.Pinned = true
 		} else {
-			return protocol.Actor{}, fmt.Errorf("%w: version must be a positive integer or \"active\"", ErrInvalidRequest)
+			return protocol.Actor{}, fmt.Errorf("%w: version must be a positive integer or \"active\"", kit.ErrInvalidRequest)
 		}
 		updated.DeploymentID = dep.ID
 		updated.DeploymentVersion = dep.Version
@@ -398,7 +402,7 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 		m := updated.Model
 		if req.Model.Provider != nil && *req.Model.Provider != m.Provider {
 			if req.Model.ID == nil || strings.TrimSpace(*req.Model.ID) == "" {
-				return protocol.Actor{}, fmt.Errorf("%w: changing model.provider requires model.id", ErrInvalidRequest)
+				return protocol.Actor{}, fmt.Errorf("%w: changing model.provider requires model.id", kit.ErrInvalidRequest)
 			}
 			m.Provider = *req.Model.Provider
 		}
@@ -422,7 +426,7 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 		if len(req.Configuration) > 0 {
 			if string(req.Configuration) != "null" {
 				if err := json.Unmarshal(req.Configuration, &candidate); err != nil {
-					return protocol.Actor{}, fmt.Errorf("%w: configuration must be a JSON object", ErrInvalidConfiguration)
+					return protocol.Actor{}, fmt.Errorf("%w: configuration must be a JSON object", kit.ErrInvalidConfiguration)
 				}
 			}
 		} else {
@@ -485,9 +489,9 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 	}
 	// A level is changed by a message in the conversation only on a model its provider says
 	// takes one.
-	var changer ReasoningChanger
+	var changer providers.ReasoningChanger
 	if prov, ok := s.registry.Get(after.Model.Provider); ok && levelInPlace(prov, after.Model.ID) {
-		changer, _ = prov.(ReasoningChanger)
+		changer, _ = prov.(providers.ReasoningChanger)
 	}
 	say := func(level protocol.Reasoning) error {
 		data, err := json.Marshal(map[string]any{
@@ -507,7 +511,7 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 			if err := s.store.PutActorReasoning(ctx, *rec); err != nil {
 				return err
 			}
-		} else if err != nil && !errors.Is(err, ErrNotFound) {
+		} else if err != nil && !errors.Is(err, kit.ErrNotFound) {
 			return err
 		}
 		if changer == nil {
@@ -523,7 +527,7 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 		return nil
 	}
 	rec, err := s.store.GetActorReasoning(ctx, after.ID)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, kit.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -574,7 +578,7 @@ func (s *ActorService) dropSession(provider, actorID string) {
 		return
 	}
 	if prov, ok := s.registry.Get(provider); ok {
-		if keeper, ok := prov.(SessionKeeper); ok {
+		if keeper, ok := prov.(providers.SessionKeeper); ok {
 			keeper.DropSession(actorID)
 		}
 	}
@@ -586,11 +590,11 @@ func (s *ActorService) ArchiveActor(ctx context.Context, p protocol.Principal, a
 	if err != nil {
 		return protocol.Actor{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return protocol.Actor{}, fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return protocol.Actor{}, fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorWorking {
-		return protocol.Actor{}, fmt.Errorf("%w: cannot archive a working actor", ErrActorBusy)
+		return protocol.Actor{}, fmt.Errorf("%w: cannot archive a working actor", kit.ErrActorBusy)
 	}
 	if actor.Status == protocol.ActorArchived {
 		return s.toActorDTO(ctx, *actor)
@@ -613,8 +617,8 @@ func (s *ActorService) UnarchiveActor(ctx context.Context, p protocol.Principal,
 	if err != nil {
 		return protocol.Actor{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return protocol.Actor{}, fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return protocol.Actor{}, fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status != protocol.ActorArchived {
 		return s.toActorDTO(ctx, *actor)
@@ -636,11 +640,11 @@ func (s *ActorService) DeleteActor(ctx context.Context, p protocol.Principal, ac
 	if err != nil {
 		return err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status != protocol.ActorArchived && !force {
-		return fmt.Errorf("%w: actor must be archived before deletion (or pass ?force=true)", ErrConflict)
+		return fmt.Errorf("%w: actor must be archived before deletion (or pass ?force=true)", kit.ErrConflict)
 	}
 	if err := s.store.DeleteActor(ctx, actor.ID); err != nil {
 		return err
@@ -659,8 +663,8 @@ func (s *ActorService) ListActorSecrets(ctx context.Context, p protocol.Principa
 	if err != nil {
 		return protocol.SecretListResponse{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.SecretListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
+		return protocol.SecretListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	recs, err := s.store.ListActorSecrets(ctx, actor.ID)
 	if err != nil {
@@ -678,24 +682,24 @@ func (s *ActorService) SetActorSecret(ctx context.Context, p protocol.Principal,
 	if err != nil {
 		return err
 	}
-	if !canActorByAgent(p, protocol.PermSecretsWrite, agent.ID, agent.Name, actor.ID) {
-		return fmt.Errorf("%w: requires secrets:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermSecretsWrite, agent.ID, agent.Name, actor.ID) {
+		return fmt.Errorf("%w: requires secrets:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
+		return fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 	dep, err := s.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
 	if err != nil {
 		return err
 	}
 	if !slices.Contains(dep.Definition.Secrets, name) {
-		return fmt.Errorf("%w: secret %q is not declared by this agent", ErrInvalidRequest, name)
+		return fmt.Errorf("%w: secret %q is not declared by this agent", kit.ErrInvalidRequest, name)
 	}
 	sealed, err := s.sealer.Seal([]byte(value))
 	if err != nil {
 		return err
 	}
-	if err := s.store.SetActorSecret(ctx, actor.ID, SealedSecretRecord{Name: name, SealedValue: sealed, UpdatedAt: s.now().UnixMilli()}); err != nil {
+	if err := s.store.SetActorSecret(ctx, actor.ID, kit.SealedSecretRecord{Name: name, SealedValue: sealed, UpdatedAt: s.now().UnixMilli()}); err != nil {
 		return err
 	}
 	if s.audit != nil {
@@ -709,11 +713,11 @@ func (s *ActorService) DeleteActorSecret(ctx context.Context, p protocol.Princip
 	if err != nil {
 		return err
 	}
-	if !canActorByAgent(p, protocol.PermSecretsWrite, agent.ID, agent.Name, actor.ID) {
-		return fmt.Errorf("%w: requires secrets:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermSecretsWrite, agent.ID, agent.Name, actor.ID) {
+		return fmt.Errorf("%w: requires secrets:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
+		return fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 	if err := s.store.DeleteActorSecret(ctx, actor.ID, name); err != nil {
 		return err
@@ -736,7 +740,7 @@ func (s *ActorService) ResolveSecret(ctx context.Context, actorID, name string) 
 			return "", false, err
 		}
 		return string(raw), true, nil
-	} else if !errors.Is(err, ErrNotFound) {
+	} else if !errors.Is(err, kit.ErrNotFound) {
 		return "", false, err
 	}
 	if sec, err := s.store.GetAgentSecret(ctx, actor.AgentID, name); err == nil {
@@ -745,7 +749,7 @@ func (s *ActorService) ResolveSecret(ctx context.Context, actorID, name string) 
 			return "", false, err
 		}
 		return string(raw), true, nil
-	} else if !errors.Is(err, ErrNotFound) {
+	} else if !errors.Is(err, kit.ErrNotFound) {
 		return "", false, err
 	}
 	return "", false, nil
@@ -756,8 +760,8 @@ func (s *ActorService) ListActorMCPs(ctx context.Context, p protocol.Principal, 
 	if err != nil {
 		return protocol.ActorMCPListResponse{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.ActorMCPListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
+		return protocol.ActorMCPListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	recs, err := s.store.ListActorMCPs(ctx, actor.ID)
 	if err != nil {
@@ -775,18 +779,18 @@ func (s *ActorService) UpsertActorMCP(ctx context.Context, p protocol.Principal,
 	if err != nil {
 		return protocol.ActorMCP{}, err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return protocol.ActorMCP{}, fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return protocol.ActorMCP{}, fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return protocol.ActorMCP{}, fmt.Errorf("%w: actor is archived", ErrActorArchived)
+		return protocol.ActorMCP{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 	dep, err := s.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
 	if err != nil {
 		return protocol.ActorMCP{}, err
 	}
 	if !dep.Definition.MCP {
-		return protocol.ActorMCP{}, fmt.Errorf("%w: agent does not declare mcp: true", ErrUnsupportedFeature)
+		return protocol.ActorMCP{}, fmt.Errorf("%w: agent does not declare mcp: true", kit.ErrUnsupportedFeature)
 	}
 	rec, err := s.buildMCPRecord(name, req, s.now().UnixMilli())
 	if err != nil {
@@ -808,11 +812,11 @@ func (s *ActorService) DeleteActorMCP(ctx context.Context, p protocol.Principal,
 	if err != nil {
 		return err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
+		return fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 	if err := s.store.DeleteActorMCP(ctx, actor.ID, name); err != nil {
 		return err
@@ -822,7 +826,7 @@ func (s *ActorService) DeleteActorMCP(ctx context.Context, p protocol.Principal,
 }
 
 func (s *ActorService) enqueueQuietNotice(ctx context.Context, actorID, text string) error {
-	idHex, err := randomHex(13)
+	idHex, err := kit.RandomHex(13)
 	if err != nil {
 		return err
 	}
@@ -839,27 +843,27 @@ func (s *ActorService) enqueueQuietNotice(ctx context.Context, actorID, text str
 }
 
 func (s *ActorService) SetActorEnv(ctx context.Context, p protocol.Principal, actorID, name, value string) error {
-	if !secretNameRe.MatchString(name) {
-		return fmt.Errorf("%w: invalid env variable name %q", ErrInvalidRequest, name)
+	if !kit.IsValidSecretName(name) {
+		return fmt.Errorf("%w: invalid env variable name %q", kit.ErrInvalidRequest, name)
 	}
 	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
 	if err != nil {
 		return err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
+		return fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 	if actor.MachineID == nil {
-		return fmt.Errorf("%w: actor has no machine attached", ErrUnsupportedFeature)
+		return fmt.Errorf("%w: actor has no machine attached", kit.ErrUnsupportedFeature)
 	}
 	sealed, err := s.sealer.Seal([]byte(value))
 	if err != nil {
 		return err
 	}
-	return s.store.SetActorEnv(ctx, actor.ID, SealedSecretRecord{Name: name, SealedValue: sealed, UpdatedAt: s.now().UnixMilli()})
+	return s.store.SetActorEnv(ctx, actor.ID, kit.SealedSecretRecord{Name: name, SealedValue: sealed, UpdatedAt: s.now().UnixMilli()})
 }
 
 func (s *ActorService) DeleteActorEnv(ctx context.Context, p protocol.Principal, actorID, name string) error {
@@ -867,290 +871,23 @@ func (s *ActorService) DeleteActorEnv(ctx context.Context, p protocol.Principal,
 	if err != nil {
 		return err
 	}
-	if !canActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
-		return fmt.Errorf("%w: requires actors:write permission", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermActorsWrite, agent.ID, agent.Name, actor.ID) {
+		return fmt.Errorf("%w: requires actors:write permission", kit.ErrForbidden)
 	}
 	if actor.Status == protocol.ActorArchived {
-		return fmt.Errorf("%w: actor is archived", ErrActorArchived)
+		return fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
 	}
 	return s.store.DeleteActorEnv(ctx, actor.ID, name)
 }
 
-// --- Inputs, Messages, Store, Blobs, Subagents & Events ---
-
-// SendInput queues a typed external input in the actor's mailbox (deduped by externalId).
-func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, actorID string, req protocol.SendInputRequest) (protocol.SendInputResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return protocol.SendInputResponse{}, err
-	}
-	if !canActorByAgent(p, protocol.PermActorsSend, agent.ID, agent.Name, actor.ID) {
-		return protocol.SendInputResponse{}, fmt.Errorf("%w: requires actors:send permission", ErrForbidden)
-	}
-	if actor.Status == protocol.ActorArchived {
-		return protocol.SendInputResponse{}, fmt.Errorf("%w: actor is archived", ErrActorArchived)
-	}
-	dep, err := s.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
-	if err != nil {
-		return protocol.SendInputResponse{}, err
-	}
-	known := false
-	for _, in := range dep.Definition.Inputs {
-		if in.Type == req.Type {
-			known = true
-			break
-		}
-	}
-	if !known {
-		return protocol.SendInputResponse{}, fmt.Errorf("%w: input type %q is not declared by this agent", ErrUnknownInput, req.Type)
-	}
-
-	payload := req.Payload
-	if len(payload) == 0 {
-		payload = json.RawMessage("null")
-	}
-	// Sent again, it is the input it was: nothing of the agent's is run for it.
-	if req.ExternalID != nil && *req.ExternalID != "" {
-		if known, err := s.store.FindActorInput(ctx, actor.ID, *req.ExternalID); err == nil {
-			return protocol.SendInputResponse{Input: toInputDTO(known), Status: "duplicate"}, nil
-		} else if !errors.Is(err, ErrNotFound) {
-			return protocol.SendInputResponse{}, err
-		}
-	}
-	// The agent's handler makes of it what the actor reads, now: what it refuses is not taken.
-	var content json.RawMessage
-	if s.handleInput != nil {
-		if content, err = s.handleInput(ctx, actor, agent, dep, req.Type, payload); err != nil {
-			return protocol.SendInputResponse{}, err
-		}
-	}
-	idHex, err := randomHex(13)
-	if err != nil {
-		return protocol.SendInputResponse{}, err
-	}
-	rec, created, err := s.store.CreateActorInput(ctx, ActorInputRecord{
-		ID:         "inp_" + idHex,
-		ActorID:    actor.ID,
-		Type:       req.Type,
-		Payload:    payload,
-		Content:    content,
-		ExternalID: req.ExternalID,
-		Status:     "pending",
-		CreatedAt:  s.now().UnixMilli(),
-	})
-	if err != nil {
-		return protocol.SendInputResponse{}, err
-	}
-	status := "duplicate"
-	if created {
-		status = "accepted"
-		s.publishStatus(ctx, *actor)
-		if s.onWake != nil {
-			s.onWake(actor.ID)
-		}
-	}
-	return protocol.SendInputResponse{
-		Input:  toInputDTO(rec),
-		Status: status,
-	}, nil
-}
-
-func (s *ActorService) ListInputs(ctx context.Context, p protocol.Principal, actorID string, pendingOnly bool, limit int, cursor string) (protocol.InputListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return protocol.InputListResponse{}, err
-	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.InputListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
-	}
-	limit = clampLimit(limit)
-	recs, next, err := s.store.ListActorInputs(ctx, actor.ID, pendingOnly, limit, cursor)
-	if err != nil {
-		return protocol.InputListResponse{}, err
-	}
-	items := make([]protocol.ActorInput, 0, len(recs))
-	for _, r := range recs {
-		items = append(items, toInputDTO(r))
-	}
-	return protocol.InputListResponse{Items: items, NextCursor: next}, nil
-}
-
-func (s *ActorService) ListMessages(ctx context.Context, p protocol.Principal, actorID string, afterSeq, beforeSeq int64, asc bool, limit int) (protocol.MessageListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return protocol.MessageListResponse{}, err
-	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.MessageListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
-	}
-	limit = clampLimit(limit)
-	items, next, err := s.store.ListMessages(ctx, actor.ID, afterSeq, beforeSeq, asc, limit)
-	if err != nil {
-		return protocol.MessageListResponse{}, err
-	}
-	if items == nil {
-		items = []protocol.ConversationEntry{}
-	}
-	return protocol.MessageListResponse{Items: items, NextCursor: next}, nil
-}
-
-// AppendMessage persists one whole ConversationEntry and publishes a `message` event on EventBus.
-func (s *ActorService) AppendMessage(ctx context.Context, actorID, role string, data json.RawMessage) (protocol.ConversationEntry, error) {
-	entry, err := s.store.AppendMessage(ctx, actorID, role, data, s.now().UnixMilli())
-	if err != nil {
-		return protocol.ConversationEntry{}, err
-	}
-	s.publishEvent(ctx, actorID, protocol.ActorEvent{Type: "message", Entry: &entry})
-	return entry, nil
-}
-
-// TransitionStatus atomically updates an actor's status using optimistic epoch checking and publishes `status`.
-func (s *ActorService) TransitionStatus(ctx context.Context, actorID string, expectedEpoch int64, nextStatus protocol.ActorStatus, lastTurn *protocol.TurnEnd) (ActorRecord, error) {
-	actor, err := s.store.GetActor(ctx, actorID)
-	if err != nil {
-		return ActorRecord{}, err
-	}
-	updated := *actor
-	updated.Status = nextStatus
-	if lastTurn != nil {
-		updated.LastTurn = lastTurn
-	}
-	saved, err := s.store.UpdateActor(ctx, updated, expectedEpoch)
-	if err != nil {
-		return ActorRecord{}, err
-	}
-	s.publishStatus(ctx, saved)
-	if actor.Status != protocol.ActorWorking && saved.Status == protocol.ActorWorking {
-		s.observing.started(saved.ID, saved.AgentID, s.now())
-	}
-	if lastTurn != nil {
-		s.observing.ended(saved.ID, saved.AgentID, lastTurn.End, lastTurn.Reason, s.now())
-	}
-	return saved, nil
-}
-
-// SubscribeEvents authorizes the caller, replays entries with seq > afterSeq + current status,
-// and returns a live event channel + unsubscribe function.
-func (s *ActorService) SubscribeEvents(ctx context.Context, p protocol.Principal, actorID string, afterSeq int64) ([]protocol.ActorEvent, <-chan []byte, func(), error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return nil, nil, nil, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
-	}
-
-	// Subscribe BEFORE reading backlog so no live events are missed between replay and live stream.
-	ch, unsub, err := s.bus.Subscribe(ctx, actorTopic(actor.ID))
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	msgs, _, err := s.store.ListMessages(ctx, actor.ID, afterSeq, 0, true, 500)
-	if err != nil {
-		unsub()
-		return nil, nil, nil, err
-	}
-	pending, _ := s.store.CountPendingInputs(ctx, actor.ID)
-
-	replay := make([]protocol.ActorEvent, 0, len(msgs)+1)
-	for i := range msgs {
-		e := msgs[i]
-		replay = append(replay, protocol.ActorEvent{Type: "message", Entry: &e})
-	}
-	replay = append(replay, protocol.ActorEvent{
-		Type:          "status",
-		Status:        actor.Status,
-		LastTurn:      actor.LastTurn,
-		PendingInputs: pending,
-	})
-	return replay, ch, unsub, nil
-}
-
-func (s *ActorService) ListStore(ctx context.Context, p protocol.Principal, actorID, keyFilter string) (protocol.StoreListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return protocol.StoreListResponse{}, err
-	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.StoreListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
-	}
-	items, err := s.store.ListActorStoreKV(ctx, actor.ID, keyFilter)
-	if err != nil {
-		return protocol.StoreListResponse{}, err
-	}
-	return protocol.StoreListResponse{Items: items}, nil
-}
-
-// PutStoreKV writes one KV entry to an actor's durable code-mode store.
-func (s *ActorService) PutStoreKV(ctx context.Context, actorID, key string, value json.RawMessage) error {
-	return s.store.SetActorStoreKV(ctx, actorID, key, value, s.now().UnixMilli())
-}
-
-// PutActorBlob stores raw bytes in BlobStore and links the digest to actorID.
-func (s *ActorService) PutActorBlob(ctx context.Context, actorID, mediaType string, data []byte) (string, error) {
-	digest, err := s.blobs.Put(ctx, data)
-	if err != nil {
-		return "", err
-	}
-	if mediaType == "" {
-		mediaType = "application/octet-stream"
-	}
-	if err := s.store.LinkActorBlob(ctx, actorID, digest, mediaType, int64(len(data))); err != nil {
-		return "", err
-	}
-	return digest, nil
-}
-
-// GetActorBlob serves raw blob bytes only if linked to actorID.
-func (s *ActorService) GetActorBlob(ctx context.Context, p protocol.Principal, actorID, digest string) ([]byte, string, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return nil, "", err
-	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return nil, "", fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
-	}
-	mediaType, linked, err := s.store.HasActorBlob(ctx, actor.ID, digest)
-	if err != nil {
-		return nil, "", err
-	}
-	if !linked {
-		return nil, "", ErrNotFound
-	}
-	data, err := s.blobs.Get(ctx, digest)
-	if err != nil {
-		return nil, "", err
-	}
-	return data, mediaType, nil
-}
-
-func (s *ActorService) ListSubagents(ctx context.Context, p protocol.Principal, actorID string) (protocol.ActorListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
-	if err != nil {
-		return protocol.ActorListResponse{}, err
-	}
-	if !canActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.ActorListResponse{}, fmt.Errorf("%w: requires actors:read permission", ErrForbidden)
-	}
-	recs, _, err := s.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, "")
-	if err != nil {
-		return protocol.ActorListResponse{}, err
-	}
-	items := make([]protocol.Actor, 0, len(recs))
-	for _, r := range recs {
-		dto, err := s.toActorDTO(ctx, r)
-		if err != nil {
-			return protocol.ActorListResponse{}, err
-		}
-		items = append(items, dto)
-	}
-	return protocol.ActorListResponse{Items: items}, nil
+// SetObserver gives the engine what it tells of its turns and tool calls ([SRV-038]).
+func (s *ActorService) SetObserver(o kit.Observer) {
+	s.observing.Set(o)
 }
 
 // --- Internal helpers ---
 
-func (s *ActorService) loadActorAndAgent(ctx context.Context, actorID string) (*ActorRecord, *AgentRecord, error) {
+func (s *ActorService) loadActorAndAgent(ctx context.Context, actorID string) (*ActorRecord, *agents.AgentRecord, error) {
 	actor, err := s.store.GetActor(ctx, actorID)
 	if err != nil {
 		return nil, nil, err
@@ -1162,7 +899,7 @@ func (s *ActorService) loadActorAndAgent(ctx context.Context, actorID string) (*
 	return actor, agent, nil
 }
 
-func (s *ActorService) loadDeploymentCode(ctx context.Context, dep *DeploymentRecord) (string, error) {
+func (s *ActorService) loadDeploymentCode(ctx context.Context, dep *agents.DeploymentRecord) (string, error) {
 	raw, err := s.blobs.Get(ctx, dep.BlobDigest)
 	if err != nil {
 		return "", err
@@ -1172,12 +909,12 @@ func (s *ActorService) loadDeploymentCode(ctx context.Context, dep *DeploymentRe
 
 func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protocol.ActorModel) error {
 	if strings.TrimSpace(m.Provider) == "" || strings.TrimSpace(m.ID) == "" {
-		return fmt.Errorf("%w: model.provider and model.id are required", ErrInvalidRequest)
+		return fmt.Errorf("%w: model.provider and model.id are required", kit.ErrInvalidRequest)
 	}
 	switch m.Reasoning {
 	case protocol.ReasoningLow, protocol.ReasoningMedium, protocol.ReasoningHigh, protocol.ReasoningXHigh, protocol.ReasoningMax:
 	default:
-		return fmt.Errorf("%w: invalid reasoning level %q", ErrInvalidRequest, m.Reasoning)
+		return fmt.Errorf("%w: invalid reasoning level %q", kit.ErrInvalidRequest, m.Reasoning)
 	}
 	declared := false
 	for _, p := range def.Providers {
@@ -1187,12 +924,12 @@ func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protoc
 		}
 	}
 	if !declared {
-		return fmt.Errorf("%w: provider %q is not declared by this agent", ErrInvalidRequest, m.Provider)
+		return fmt.Errorf("%w: provider %q is not declared by this agent", kit.ErrInvalidRequest, m.Provider)
 	}
 	if s.registry != nil {
 		if prov, ok := s.registry.Get(m.Provider); ok {
 			if _, ok := prov.Describe().Model(m.ID); !ok {
-				return fmt.Errorf("%w: %q is not one of %s's models", ErrInvalidRequest, m.ID, m.Provider)
+				return fmt.Errorf("%w: %q is not one of %s's models", kit.ErrInvalidRequest, m.ID, m.Provider)
 			}
 		}
 	}
@@ -1201,7 +938,7 @@ func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protoc
 
 // levelInPlace says whether a provider's model has its level changed by a message in its
 // conversation.
-func levelInPlace(prov ModelProvider, model string) bool {
+func levelInPlace(prov providers.ModelProvider, model string) bool {
 	m, ok := prov.Describe().Model(model)
 	return ok && m.Reasoning.LevelInPlace
 }
@@ -1226,7 +963,7 @@ func (s *ActorService) checkWebSearch(ctx context.Context, def protocol.AgentDef
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: the agent searches the web, and %s has no search of its own: a fallback search provider is to be set first (PUT /v1/settings/search)", ErrUnavailable, providerID)
+	return fmt.Errorf("%w: the agent searches the web, and %s has no search of its own: a fallback search provider is to be set first (PUT /v1/settings/search)", kit.ErrUnavailable, providerID)
 }
 
 // resolveMachine is the ID of the machine named by its ID or its name ([ACT-015]).
@@ -1234,14 +971,14 @@ func (s *ActorService) checkWebSearch(ctx context.Context, def protocol.AgentDef
 // creates it, the machine says for which agents it is (machines/engine.md).
 func (s *ActorService) resolveMachine(ctx context.Context, idOrName, agentID string) (string, error) {
 	m, err := s.store.GetMachine(ctx, idOrName)
-	if errors.Is(err, ErrNotFound) {
-		return "", fmt.Errorf("%w: there is no machine %s", ErrNotFound, idOrName)
+	if errors.Is(err, kit.ErrNotFound) {
+		return "", fmt.Errorf("%w: there is no machine %s", kit.ErrNotFound, idOrName)
 	}
 	if err != nil {
 		return "", err
 	}
 	if !m.Agents.Allows(agentID) {
-		return "", fmt.Errorf("%w: the machine %s is not for the agent %s: whoever keeps the machines says which agents work on it", ErrInvalidRequest, m.Name, agentID)
+		return "", fmt.Errorf("%w: the machine %s is not for the agent %s: whoever keeps the machines says which agents work on it", kit.ErrInvalidRequest, m.Name, agentID)
 	}
 	return m.ID, nil
 }
@@ -1260,22 +997,22 @@ func (s *ActorService) resolveAccountBindings(ctx context.Context, raw map[strin
 
 func (s *ActorService) resolveSingleAccount(ctx context.Context, provID, ref string) (string, error) {
 	acc, err := s.store.GetAccount(ctx, ref)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, kit.ErrNotFound) {
 		acc, err = s.store.GetAccountByName(ctx, ref)
 	}
 	if err != nil {
-		return "", fmt.Errorf("%w: account %q not found", ErrNotFound, ref)
+		return "", fmt.Errorf("%w: account %q not found", kit.ErrNotFound, ref)
 	}
 	if acc.Provider != provID {
-		return "", fmt.Errorf("%w: account %q belongs to provider %q, not %q", ErrInvalidRequest, ref, acc.Provider, provID)
+		return "", fmt.Errorf("%w: account %q belongs to provider %q, not %q", kit.ErrInvalidRequest, ref, acc.Provider, provID)
 	}
 	return acc.ID, nil
 }
 
-func (s *ActorService) validateConfiguration(ctx context.Context, dep *DeploymentRecord, code string, raw map[string]any) (map[string]any, error) {
+func (s *ActorService) validateConfiguration(ctx context.Context, dep *agents.DeploymentRecord, code string, raw map[string]any) (map[string]any, error) {
 	if dep.Definition.Configuration == nil {
 		if len(raw) > 0 {
-			return nil, fmt.Errorf("%w: agent declares no configuration schema", ErrInvalidConfiguration)
+			return nil, fmt.Errorf("%w: agent declares no configuration schema", kit.ErrInvalidConfiguration)
 		}
 		return nil, nil
 	}
@@ -1283,11 +1020,11 @@ func (s *ActorService) validateConfiguration(ctx context.Context, dep *Deploymen
 	if raw != nil {
 		b, err := json.Marshal(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidConfiguration, err)
+			return nil, fmt.Errorf("%w: %v", kit.ErrInvalidConfiguration, err)
 		}
 		valJSON = b
 	}
-	outcome, err := s.executor.Call(ctx, BundleCallParams{
+	outcome, err := s.executor.Call(ctx, executors.BundleCallParams{
 		Key:  dep.Hash,
 		Code: code,
 		Op:   protocol.BundleOp{Op: protocol.BundleOpConfigValidate, Value: valJSON},
@@ -1302,19 +1039,19 @@ func (s *ActorService) validateConfiguration(ctx context.Context, dep *Deploymen
 		} else if outcome.Error != nil {
 			msg = outcome.Error.Message
 		}
-		return nil, fmt.Errorf("%w: %s", ErrInvalidConfiguration, msg)
+		return nil, fmt.Errorf("%w: %s", kit.ErrInvalidConfiguration, msg)
 	}
 	if len(outcome.Value) == 0 || string(outcome.Value) == "null" {
 		return nil, nil
 	}
 	var out map[string]any
 	if err := json.Unmarshal(outcome.Value, &out); err != nil {
-		return nil, fmt.Errorf("%w: validated configuration must be a JSON object", ErrInvalidConfiguration)
+		return nil, fmt.Errorf("%w: validated configuration must be a JSON object", kit.ErrInvalidConfiguration)
 	}
 	return out, nil
 }
 
-func (s *ActorService) evalInstructions(ctx context.Context, agent *AgentRecord, dep *DeploymentRecord, code string, actor ActorRecord) (string, error) {
+func (s *ActorService) evalInstructions(ctx context.Context, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code string, actor ActorRecord) (string, error) {
 	if dep.Definition.Instructions.Kind == "static" {
 		return dep.Definition.Instructions.Text, nil
 	}
@@ -1333,7 +1070,7 @@ func (s *ActorService) evalInstructions(ctx context.Context, agent *AgentRecord,
 		Configuration: actor.Configuration,
 		Machine:       mach,
 	}
-	outcome, err := s.executor.Call(ctx, BundleCallParams{
+	outcome, err := s.executor.Call(ctx, executors.BundleCallParams{
 		Key:     dep.Hash,
 		Code:    code,
 		Op:      protocol.BundleOp{Op: protocol.BundleOpInstructionsMake},
@@ -1347,22 +1084,22 @@ func (s *ActorService) evalInstructions(ctx context.Context, agent *AgentRecord,
 		if outcome.Error != nil {
 			msg = outcome.Error.Message
 		}
-		return "", fmt.Errorf("%w: %s", ErrInvalidAgent, msg)
+		return "", fmt.Errorf("%w: %s", kit.ErrInvalidAgent, msg)
 	}
 	var text string
 	if err := json.Unmarshal(outcome.Value, &text); err != nil {
-		return "", fmt.Errorf("%w: instructions must return a string", ErrInvalidAgent)
+		return "", fmt.Errorf("%w: instructions must return a string", kit.ErrInvalidAgent)
 	}
 	return text, nil
 }
 
 func (s *ActorService) buildMCPRecord(name string, req protocol.UpsertMCPRequest, nowMs int64) (ActorMCPRecord, error) {
-	if !mcpNameRe.MatchString(name) {
-		return ActorMCPRecord{}, fmt.Errorf("%w: invalid MCP name %q", ErrInvalidRequest, name)
+	if !kit.IsValidMCPName(name) {
+		return ActorMCPRecord{}, fmt.Errorf("%w: invalid MCP name %q", kit.ErrInvalidRequest, name)
 	}
 	parsed, err := url.Parse(strings.TrimSpace(req.URL))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return ActorMCPRecord{}, fmt.Errorf("%w: MCP url must be http:// or https://", ErrInvalidRequest)
+		return ActorMCPRecord{}, fmt.Errorf("%w: MCP url must be http:// or https://", kit.ErrInvalidRequest)
 	}
 	names := make([]string, 0, len(req.Headers))
 	for k := range req.Headers {

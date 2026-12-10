@@ -11,10 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
+	"github.com/acentricai/acentric-runtime/internal/executors"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 	"github.com/acentricai/acentric-runtime/internal/providers/fake"
+	"github.com/acentricai/acentric-runtime/internal/search"
 )
 
 type fakeSearchClient struct {
@@ -25,14 +29,14 @@ type fakeSearchClient struct {
 // RejectedSearchKey is the API key the fake search providers refuse.
 const RejectedSearchKey = "rejected-search-key"
 
-func (f *fakeSearchClient) Search(_ context.Context, provider, apiKey, query string) ([]core.SearchResult, error) {
+func (f *fakeSearchClient) Search(_ context.Context, provider, apiKey, query string) ([]search.Result, error) {
 	if apiKey == RejectedSearchKey {
-		return nil, fmt.Errorf("%w: search HTTP 401", core.ErrSearchKeyRejected)
+		return nil, fmt.Errorf("%w: search HTTP 401", kit.ErrSearchKeyRejected)
 	}
 	f.mu.Lock()
 	f.queries = append(f.queries, provider+":"+apiKey+":"+query)
 	f.mu.Unlock()
-	return []core.SearchResult{
+	return []search.Result{
 		{Title: "Result for " + query, URL: "https://example.com/search", Snippet: "Provider=" + provider},
 	}, nil
 }
@@ -88,9 +92,9 @@ func (r *Runtime) TickSchedules(t *testing.T) {
 // SeedPendingCrash simulates an engine crash right after persisting owed tool calls (before execution).
 func (r *Runtime) SeedPendingCrash(t *testing.T, actorID string, calls []PendingCrashCall) {
 	t.Helper()
-	recs := make([]core.PendingToolCallRecord, len(calls))
+	recs := make([]engine.PendingToolCallRecord, len(calls))
 	for i, c := range calls {
-		recs[i] = core.PendingToolCallRecord{
+		recs[i] = engine.PendingToolCallRecord{
 			ActorID:   actorID,
 			CallID:    c.CallID,
 			ToolName:  c.ToolName,
@@ -118,8 +122,8 @@ func (r *Runtime) SeedPendingCrash(t *testing.T, actorID string, calls []Pending
 func (r *Runtime) SeedModelCutOff(t *testing.T, actorID string, cutOffs int) {
 	t.Helper()
 	turn, err := r.store.GetActorTurn(context.Background(), actorID)
-	if errors.Is(err, core.ErrNotFound) {
-		turn = core.ActorTurnRecord{ActorID: actorID, StartSeq: 1}
+	if errors.Is(err, kit.ErrNotFound) {
+		turn = engine.ActorTurnRecord{ActorID: actorID, StartSeq: 1}
 	} else if err != nil {
 		t.Fatalf("GetActorTurn: %v", err)
 	}
@@ -131,7 +135,7 @@ func (r *Runtime) SeedModelCutOff(t *testing.T, actorID string, cutOffs int) {
 }
 
 // ActorTurn is what the engine keeps of actorID's turn: where it started, and its cut-offs.
-func (r *Runtime) ActorTurn(t *testing.T, actorID string) core.ActorTurnRecord {
+func (r *Runtime) ActorTurn(t *testing.T, actorID string) engine.ActorTurnRecord {
 	t.Helper()
 	turn, err := r.store.GetActorTurn(context.Background(), actorID)
 	if err != nil {
@@ -141,7 +145,7 @@ func (r *Runtime) ActorTurn(t *testing.T, actorID string) core.ActorTurnRecord {
 }
 
 // PendingToolCalls is what actorID owes of its tool calls, with the results of those that ended.
-func (r *Runtime) PendingToolCalls(t *testing.T, actorID string) []core.PendingToolCallRecord {
+func (r *Runtime) PendingToolCalls(t *testing.T, actorID string) []engine.PendingToolCallRecord {
 	t.Helper()
 	calls, err := r.store.ListPendingToolCalls(context.Background(), actorID)
 	if err != nil {
@@ -187,7 +191,7 @@ func (r *Runtime) RegisterScriptedBundle(
 	hash := hex.EncodeToString(sum[:])
 	bundle := fakeexec.Bundle{
 		Definition: def,
-		Handle: func(ctx context.Context, op protocol.BundleOp, bctx protocol.BundleContext, host core.BundleHost) (protocol.CallOutcome, error) {
+		Handle: func(ctx context.Context, op protocol.BundleOp, bctx protocol.BundleContext, host executors.BundleHost) (protocol.CallOutcome, error) {
 			switch op.Op {
 			case protocol.BundleOpConfigValidate:
 				if validateConfig != nil {
@@ -254,7 +258,7 @@ func (r *Runtime) EnqueueFakeStop(providerID, stop, text string, toolCalls ...pr
 			"arguments": args,
 		})
 	}
-	p.EnqueueResult(core.GenerateResult{
+	p.EnqueueResult(providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
@@ -263,25 +267,25 @@ func (r *Runtime) EnqueueFakeStop(providerID, stop, text string, toolCalls ...pr
 			Content:  content,
 		},
 		Usage:      protocol.Usage{TotalInput: 20, Input: 20, Output: 10, DurationMs: 1},
-		StopReason: core.StopReason(stop),
+		StopReason: providers.StopReason(stop),
 	})
 }
 
 // EnqueueFakeError queues a normalized ProviderError on the next Generate call.
 func (r *Runtime) EnqueueFakeError(providerID string, kind protocol.FailureKind, retryable bool, message string) {
 	p := r.fakeProvider(providerID)
-	p.EnqueueError(&core.ProviderError{Kind: kind, Retryable: retryable, Message: message, RetryAfterMs: 5})
+	p.EnqueueError(&providers.ProviderError{Kind: kind, Retryable: retryable, Message: message, RetryAfterMs: 5})
 }
 
 // BlockNextFakeGenerate blocks the next Generate call until ctx is cancelled (for interrupt/abort tests).
 func (r *Runtime) BlockNextFakeGenerate(providerID string, started chan struct{}) {
 	p := r.fakeProvider(providerID)
 	var once sync.Once
-	p.SetGenerateHook(func(ctx context.Context, _ core.GenerateRequest) (core.GenerateResult, error) {
+	p.SetGenerateHook(func(ctx context.Context, _ providers.GenerateRequest) (providers.GenerateResult, error) {
 		once.Do(func() { close(started) })
 		<-ctx.Done()
 		p.SetGenerateHook(nil)
-		return core.GenerateResult{}, ctx.Err()
+		return providers.GenerateResult{}, ctx.Err()
 	})
 }
 
@@ -316,7 +320,7 @@ type RecordedTool struct {
 	Schema      map[string]any
 }
 
-func recordedTools(tools []core.ToolSpec) []RecordedTool {
+func recordedTools(tools []providers.ToolSpec) []RecordedTool {
 	out := make([]RecordedTool, 0, len(tools))
 	for _, t := range tools {
 		out = append(out, RecordedTool{Name: t.Name, Description: t.Description, Schema: t.Schema})
@@ -357,10 +361,10 @@ func (r *Runtime) FakeProviderRequests(providerID string) []RecordedRequestSumma
 }
 
 func (r *Runtime) fakeProvider(id string) interface {
-	EnqueueResult(core.GenerateResult)
+	EnqueueResult(providers.GenerateResult)
 	EnqueueError(error)
-	SetGenerateHook(func(context.Context, core.GenerateRequest) (core.GenerateResult, error))
-	Requests() []core.GenerateRequest
+	SetGenerateHook(func(context.Context, providers.GenerateRequest) (providers.GenerateResult, error))
+	Requests() []providers.GenerateRequest
 } {
 	if id == "fake-alt" {
 		return r.fakeAlt
@@ -404,7 +408,7 @@ func (r *Runtime) SetFakeModelInput(providerID, model string, input []protocol.I
 
 // EnqueueFakeContent queues an answer made of the given content blocks, with the given usage.
 func (r *Runtime) EnqueueFakeContent(providerID string, content []map[string]any, usage protocol.Usage) {
-	r.fakeByID(providerID).EnqueueResult(core.GenerateResult{
+	r.fakeByID(providerID).EnqueueResult(providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,

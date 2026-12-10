@@ -1,10 +1,11 @@
-package core
+package engine
 
 import (
 	"encoding/json"
 	"strings"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // The engine's own tools the model is offered, each with the arguments it takes, and told what
@@ -12,7 +13,7 @@ import (
 // what a schedule can run ([HAR-007], [HAR-009], [HAR-016]).
 
 // scheduleTool is `schedule`: a note, or a check in code or bash where the actor has them.
-func scheduleTool(def protocol.AgentDefinition) ToolSpec {
+func scheduleTool(def protocol.AgentDefinition) providers.ToolSpec {
 	props := map[string]any{
 		"note": map[string]any{"type": "string", "description": "What the notice will say when it fires."},
 	}
@@ -38,7 +39,7 @@ func scheduleTool(def protocol.AgentDefinition) ToolSpec {
 		"required": []string{"expression"},
 	}
 	props["label"] = map[string]any{"type": "string", "description": "A short name for it, in the list of tasks."}
-	return ToolSpec{
+	return providers.ToolSpec{
 		Name: "schedule",
 		Description: "Has " + actions + " run for you later: once, `in` seconds or `at` a time, or on a `cron`. " +
 			"Give one of them, and one of `in`, `at` and `cron`. You are told nothing until it fires, and then it arrives as a notice and sets you to work: " +
@@ -49,7 +50,7 @@ func scheduleTool(def protocol.AgentDefinition) ToolSpec {
 
 // spawnAgentTool is `spawn_agent`, listing the subagents the actor can create, with what each
 // is created with.
-func spawnAgentTool(subagents []protocol.AgentSubagentDef) ToolSpec {
+func spawnAgentTool(subagents []protocol.AgentSubagentDef) providers.ToolSpec {
 	var b strings.Builder
 	b.WriteString("Creates a subagent: another agent that works for you, and that you talk with by messages. ")
 	b.WriteString("Creating it gives it nothing to do: it is idle until you send it a message with `message_agent`. ")
@@ -64,7 +65,7 @@ func spawnAgentTool(subagents []protocol.AgentSubagentDef) ToolSpec {
 			}
 		}
 	}
-	return ToolSpec{
+	return providers.ToolSpec{
 		Name:        "spawn_agent",
 		Description: b.String(),
 		Schema: map[string]any{
@@ -80,7 +81,7 @@ func spawnAgentTool(subagents []protocol.AgentSubagentDef) ToolSpec {
 }
 
 // messageAgentTool is `message_agent`, to the actor's subagents, its parent, or both.
-func messageAgentTool(hasSubagents, hasParent bool) ToolSpec {
+func messageAgentTool(hasSubagents, hasParent bool) providers.ToolSpec {
 	var who []string
 	if hasSubagents {
 		who = append(who, "one of your subagents, by the name you gave it")
@@ -88,7 +89,7 @@ func messageAgentTool(hasSubagents, hasParent bool) ToolSpec {
 	if hasParent {
 		who = append(who, "`parent`, the agent that created you")
 	}
-	return ToolSpec{
+	return providers.ToolSpec{
 		Name: "message_agent",
 		Description: "Sends a message to " + strings.Join(who, ", or ") + ". It is sent, and you are not answered here: " +
 			"when the other has something to say, a message arrives for you, marked with who it is from. " +

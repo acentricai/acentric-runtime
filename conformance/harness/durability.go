@@ -7,10 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // AcquireDataLock acquires the runtime's exclusive OS flock on <dir>/server.lock.
@@ -57,7 +58,7 @@ func (r *Runtime) SeedStoppingActor(t *testing.T, actorID string) {
 func (r *Runtime) SeedOrphanedRunningTask(t *testing.T, actorID string, kind protocol.TaskKind, taskID, label string) {
 	t.Helper()
 	now := r.Now().UnixMilli()
-	err := r.store.CreateTask(context.Background(), core.TaskRecord{
+	err := r.store.CreateTask(context.Background(), engine.TaskRecord{
 		ID:        taskID,
 		ActorID:   actorID,
 		Kind:      kind,
@@ -92,7 +93,7 @@ func (r *Runtime) EnqueueFakeReplyWithUsage(providerID, text string, usage proto
 			"arguments": args,
 		})
 	}
-	p.EnqueueResult(core.GenerateResult{
+	p.EnqueueResult(providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
@@ -110,7 +111,7 @@ func (r *Runtime) SetConcurrencyProbe(providerID string, delay time.Duration) (p
 	p := r.fakeProvider(providerID)
 	var inflight int64
 	var maxSeen int64
-	p.SetGenerateHook(func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+	p.SetGenerateHook(func(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 		cur := atomic.AddInt64(&inflight, 1)
 		defer atomic.AddInt64(&inflight, -1)
 		for {
@@ -122,13 +123,13 @@ func (r *Runtime) SetConcurrencyProbe(providerID string, delay time.Duration) (p
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
-			return core.GenerateResult{}, ctx.Err()
+			return providers.GenerateResult{}, ctx.Err()
 		}
 		model := req.Model
 		if model == "" {
 			model = providerID + "-default"
 		}
-		return core.GenerateResult{
+		return providers.GenerateResult{
 			Message: protocol.AssistantMessage{
 				Role:     "assistant",
 				Provider: providerID,

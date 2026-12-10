@@ -1,4 +1,4 @@
-// Package sqlite implements core.Store over pure-Go SQLite (modernc.org/sqlite).
+// Package sqlite implements engine.Store over pure-Go SQLite (modernc.org/sqlite).
 package sqlite
 
 import (
@@ -14,19 +14,19 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlstore"
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Store implements core.Store backed by SQLite.
+// Store implements engine.Store backed by SQLite.
 type Store struct {
 	*sqlstore.Store
 }
 
-var _ core.Store = (*Store)(nil)
+var _ engine.Store = (*Store)(nil)
 
 // Open initializes a SQLite store at dsn (use ":memory:" for isolated tests) and runs migrations.
 func Open(dsn string) (*Store, error) {

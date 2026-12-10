@@ -2,9 +2,9 @@ package harness
 
 import (
 	"context"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
 )
@@ -18,7 +18,7 @@ func ValidateSubscriptionConfig(storageBackend string, enableChatGPT, enableClau
 	if enableClaude {
 		enabled = append(enabled, claude.Description())
 	}
-	return core.ValidateProviderStorage(core.StorageBackend(storageBackend), enabled)
+	return providers.ValidateProviderStorage(kit.StorageBackend(storageBackend), enabled)
 }
 
 // EnsureClaudeSDK exposes the lazy Claude SDK installer for conformance verification.

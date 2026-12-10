@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
 // --- Code scripts: what a running `code` script runs with, and its calls ([HAR-026]) ---
 
-func (s *Store) StartCodeScript(ctx context.Context, rec core.CodeScriptRecord) error {
+func (s *Store) StartCodeScript(ctx context.Context, rec engine.CodeScriptRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO code_scripts (actor_id, script_key, call_id, started_at, seed, catalog_json)
 		 VALUES (?, ?, ?, ?, ?, ?)
@@ -23,15 +24,15 @@ func (s *Store) StartCodeScript(ctx context.Context, rec core.CodeScriptRecord) 
 
 const codeScriptColumns = `actor_id, script_key, call_id, started_at, seed, catalog_json`
 
-func scanCodeScript(row rowScanner) (*core.CodeScriptRecord, error) {
+func scanCodeScript(row rowScanner) (*engine.CodeScriptRecord, error) {
 	var (
-		rec     core.CodeScriptRecord
+		rec     engine.CodeScriptRecord
 		seed    int64
 		catalog string
 	)
 	err := row.Scan(&rec.ActorID, &rec.Key, &rec.CallID, &rec.StartedAt, &seed, &catalog)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -41,14 +42,14 @@ func scanCodeScript(row rowScanner) (*core.CodeScriptRecord, error) {
 	return &rec, nil
 }
 
-func (s *Store) GetCodeScript(ctx context.Context, actorID, key string) (*core.CodeScriptRecord, error) {
+func (s *Store) GetCodeScript(ctx context.Context, actorID, key string) (*engine.CodeScriptRecord, error) {
 	return scanCodeScript(s.db.QueryRowContext(ctx,
 		`SELECT `+codeScriptColumns+` FROM code_scripts WHERE actor_id = ? AND script_key = ?`, actorID, key))
 }
 
-func (s *Store) FindCodeScriptByCall(ctx context.Context, actorID, callID string) (*core.CodeScriptRecord, error) {
+func (s *Store) FindCodeScriptByCall(ctx context.Context, actorID, callID string) (*engine.CodeScriptRecord, error) {
 	if callID == "" {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	return scanCodeScript(s.db.QueryRowContext(ctx,
 		`SELECT `+codeScriptColumns+` FROM code_scripts WHERE actor_id = ? AND call_id = ?`, actorID, callID))
@@ -84,7 +85,7 @@ func (s *Store) DeleteCodeScript(ctx context.Context, actorID, key string) error
 	return tx.Commit()
 }
 
-func (s *Store) AddCodeCall(ctx context.Context, actorID, key string, c core.CodeCallRecord) error {
+func (s *Store) AddCodeCall(ctx context.Context, actorID, key string, c engine.CodeCallRecord) error {
 	rs := 0
 	if c.RetrySafe {
 		rs = 1
@@ -107,12 +108,12 @@ func (s *Store) FinishCodeCall(ctx context.Context, actorID, key string, id, seq
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) ListCodeCalls(ctx context.Context, actorID, key string) ([]core.CodeCallRecord, error) {
+func (s *Store) ListCodeCalls(ctx context.Context, actorID, key string) ([]engine.CodeCallRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT call_id, name, args_json, retry_safe, started_at, done_seq, done_at, outcome_json
 		 FROM code_script_calls WHERE actor_id = ? AND script_key = ? ORDER BY call_id ASC`,
@@ -122,10 +123,10 @@ func (s *Store) ListCodeCalls(ctx context.Context, actorID, key string) ([]core.
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.CodeCallRecord
+	var out []engine.CodeCallRecord
 	for rows.Next() {
 		var (
-			c       core.CodeCallRecord
+			c       engine.CodeCallRecord
 			rs      int
 			outcome sql.NullString
 		)

@@ -1,6 +1,6 @@
-package core
+package engine
 
-// `code`: a script the model wrote, run in the CodeRunner's isolated VM ([HAR-008], [HAR-025]).
+// `code`: a script the model wrote, run in the executors.CodeRunner's isolated VM ([HAR-008], [HAR-025]).
 //
 // The VM runs a script the same way every time: its clock and its random numbers are given to it,
 // and it only moves when it is handed the result of a call. So a script survives an engine restart
@@ -31,6 +31,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
+	"github.com/acentricai/acentric-runtime/internal/executors"
+	"github.com/acentricai/acentric-runtime/internal/kit"
+	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -81,7 +85,7 @@ type codeDownServer struct {
 // codeCatalog is what there is for a script to call, as it was when the script started.
 type codeCatalog struct {
 	Tools   []codeCatalogTool `json:"tools"`
-	Servers []MCPServerInfo   `json:"servers,omitempty"`
+	Servers []mcp.ServerInfo  `json:"servers,omitempty"`
 	Down    []codeDownServer  `json:"down,omitempty"`
 	MCP     bool              `json:"mcp,omitempty"`
 }
@@ -96,8 +100,8 @@ func (c *codeCatalog) find(name string) *codeCatalogTool {
 	return nil
 }
 
-func (c *codeCatalog) globals() []CodeGlobal {
-	g := []CodeGlobal{
+func (c *codeCatalog) globals() []executors.CodeGlobal {
+	g := []executors.CodeGlobal{
 		{Name: codeSearchTools, Spread: true},
 		{Name: codeDescribeTool},
 		{Name: codeSleep},
@@ -109,7 +113,7 @@ func (c *codeCatalog) globals() []CodeGlobal {
 		{Name: codeStoreList},
 	}
 	if c.MCP {
-		g = append(g, CodeGlobal{Name: codeListServers})
+		g = append(g, executors.CodeGlobal{Name: codeListServers})
 	}
 	return g
 }
@@ -154,7 +158,7 @@ func codeSafe(s string) string {
 
 // buildCodeCatalog lists what a script of actor can call: all of the agent's tools, then the tools
 // of the actor's MCP servers, asked for now.
-func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord) codeCatalog {
+func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep *agents.DeploymentRecord) codeCatalog {
 	cat := codeCatalog{MCP: dep.Definition.MCP}
 	taken := map[string]bool{}
 	unique := func(wanted string) string {
@@ -179,7 +183,7 @@ func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep 
 	}
 	host := &actorCodeHost{h: h, actor: actor, dep: dep}
 	for _, m := range mcps {
-		cat.Servers = append(cat.Servers, MCPServerInfo{Name: m.Name, Description: derefStr(m.Description)})
+		cat.Servers = append(cat.Servers, mcp.ServerInfo{Name: m.Name, Description: derefStr(m.Description)})
 		if h.mcp == nil {
 			cat.Down = append(cat.Down, codeDownServer{Server: m.Name, Reason: "MCP client unavailable"})
 			continue
@@ -201,7 +205,7 @@ func (h *Harness) buildCodeCatalog(ctx context.Context, actor *ActorRecord, dep 
 
 // codeEnded is how a script ended, as the engine reports and keeps it.
 type codeEnded struct {
-	end      CodeEnd
+	end      executors.CodeEnd
 	notes    []string
 	diverged string // why the script could not be continued after a restart
 	lost     bool   // the engine is going away: the script is run again by the next one
@@ -212,8 +216,8 @@ type codeEnded struct {
 // codeScriptJob is one script to run (or run again) for actor.
 type codeScriptJob struct {
 	actor   *ActorRecord
-	agent   *AgentRecord
-	dep     *DeploymentRecord
+	agent   *agents.AgentRecord
+	dep     *agents.DeploymentRecord
 	bundle  string
 	key     string // task ID, or "<schedule>/r<run>"
 	callID  string // the model's tool call that started it, if any
@@ -224,20 +228,20 @@ type codeScriptJob struct {
 type codeDelivery struct {
 	id      int
 	at      int64
-	outcome CodeOutcome
+	outcome executors.CodeOutcome
 }
 
 // runCodeScript runs a script to its end, journaling every call so that it can be replayed after
 // a restart. ctx ends the script: as stopped, or as lost when the engine is closing.
 func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnded {
 	if h.code == nil {
-		return codeEnded{end: CodeEnd{ErrKind: CodeErrSandbox, ErrMessage: "code runner unavailable"}}
+		return codeEnded{end: executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: "code runner unavailable"}}
 	}
 	actorID := job.actor.ID
 	closing := func() bool { return ctx.Err() != nil && h.isClosing() }
 
 	rec, err := h.store.GetCodeScript(ctx, actorID, job.key)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, kit.ErrNotFound) {
 		cat := h.buildCodeCatalog(ctx, job.actor, job.dep)
 		raw, _ := json.Marshal(cat)
 		var seed [4]byte
@@ -254,7 +258,7 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 		if closing() {
 			return codeEnded{lost: true}
 		}
-		return codeEnded{end: CodeEnd{ErrKind: CodeErrSandbox, ErrMessage: "the script could not be stored: " + err.Error()}}
+		return codeEnded{end: executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: "the script could not be stored: " + err.Error()}}
 	}
 	var cat codeCatalog
 	_ = json.Unmarshal(rec.Catalog, &cat)
@@ -264,7 +268,7 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 		if closing() {
 			return codeEnded{lost: true}
 		}
-		return codeEnded{end: CodeEnd{ErrKind: CodeErrSandbox, ErrMessage: err.Error()}}
+		return codeEnded{end: executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: err.Error()}}
 	}
 
 	d := &codeDriver{
@@ -280,7 +284,7 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 		row := stored[i]
 		d.rows[row.ID] = &row
 		if row.DoneSeq > 0 {
-			var out CodeOutcome
+			var out executors.CodeOutcome
 			_ = json.Unmarshal(row.Outcome, &out)
 			d.waiting[row.DoneSeq] = codeDelivery{id: row.ID, at: row.DoneAt, outcome: out}
 			if row.DoneSeq > d.lastSeq {
@@ -299,23 +303,23 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 		left = time.Millisecond
 	}
 
-	tools := make([]CodeTool, 0, len(cat.Tools))
+	tools := make([]executors.CodeTool, 0, len(cat.Tools))
 	for _, t := range cat.Tools {
-		tools = append(tools, CodeTool{Name: t.Name, JS: t.JS, Description: t.Description})
+		tools = append(tools, executors.CodeTool{Name: t.Name, JS: t.JS, Description: t.Description})
 	}
 	var abortCtx context.Context
 	abortCtx, d.abort = context.WithCancel(ctx)
 	defer d.abort()
 
-	run, err := h.code.Start(abortCtx, CodeStart{
+	run, err := h.code.Start(abortCtx, executors.CodeStart{
 		Script: job.script, StartedAt: rec.StartedAt, Seed: rec.Seed,
 		Tools: tools, Globals: cat.globals(), Timeout: left,
-	}, func(c CodeCall) {
+	}, func(c executors.CodeCall) {
 		// Not from inside the VM's own step, and after what was stored before it.
 		d.enqueue(func() { d.called(abortCtx, c) })
 	})
 	if err != nil {
-		return codeEnded{end: CodeEnd{ErrKind: CodeErrSandbox, ErrMessage: err.Error()}}
+		return codeEnded{end: executors.CodeEnd{ErrKind: executors.CodeErrSandbox, ErrMessage: err.Error()}}
 	}
 	// What the script asks for before this is queued, and handled once the journal runs.
 	d.run = run
@@ -346,7 +350,7 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 			out.finished++
 		}
 	}
-	if !end.OK && (end.ErrKind == CodeErrAborted || end.ErrKind == CodeErrTimeout) && out.calls > 0 {
+	if !end.OK && (end.ErrKind == executors.CodeErrAborted || end.ErrKind == executors.CodeErrTimeout) && out.calls > 0 {
 		under := out.calls - out.finished
 		note := fmt.Sprintf("[stopped part way: %d of its %d calls had finished", out.finished, out.calls)
 		if under > 0 {
@@ -354,7 +358,7 @@ func (h *Harness) runCodeScript(ctx context.Context, job codeScriptJob) codeEnde
 		}
 		out.notes = append(out.notes, note+"]")
 	}
-	if !end.OK && end.ErrKind == CodeErrScript {
+	if !end.OK && end.ErrKind == executors.CodeErrScript {
 		// It may have failed for a tool of a server that was away when it started.
 		for _, down := range cat.Down {
 			if strings.Contains(end.ErrMessage, "mcp__"+codeSafe(down.Server)+"__") {
@@ -372,7 +376,7 @@ type codeDriver struct {
 	job   codeScriptJob
 	cat   *codeCatalog
 	rec   *CodeScriptRecord
-	run   CodeRun
+	run   executors.CodeRun
 	abort context.CancelFunc
 	sem   chan struct{}
 
@@ -465,7 +469,7 @@ func (d *codeDriver) hand() {
 }
 
 // finish stores a call's result with its place, and hands it on.
-func (d *codeDriver) finish(id int, outcome CodeOutcome) {
+func (d *codeDriver) finish(id int, outcome executors.CodeOutcome) {
 	if d.stopped || d.diverged != "" {
 		return
 	}
@@ -485,7 +489,7 @@ func (d *codeDriver) finish(id int, outcome CodeOutcome) {
 }
 
 // called is the script making a call: one it made before, or a new one.
-func (d *codeDriver) called(ctx context.Context, c CodeCall) {
+func (d *codeDriver) called(ctx context.Context, c executors.CodeCall) {
 	if d.stopped || d.diverged != "" {
 		return
 	}
@@ -507,7 +511,7 @@ func (d *codeDriver) called(ctx context.Context, c CodeCall) {
 		if before.RetrySafe {
 			d.make(ctx, c, before.StartedAt)
 		} else {
-			d.finish(c.ID, CodeOutcome{Message: fmt.Sprintf("The call of %s was cut off when the engine stopped. It may or may not have run.", c.Name)})
+			d.finish(c.ID, executors.CodeOutcome{Message: fmt.Sprintf("The call of %s was cut off when the engine stopped. It may or may not have run.", c.Name)})
 		}
 		return
 	}
@@ -525,14 +529,14 @@ func (d *codeDriver) called(ctx context.Context, c CodeCall) {
 	}
 	d.rows[c.ID] = row
 	if c.ID > codeMaxCalls {
-		d.finish(c.ID, CodeOutcome{Message: fmt.Sprintf("A script may make %d calls, and this one has", codeMaxCalls)})
+		d.finish(c.ID, executors.CodeOutcome{Message: fmt.Sprintf("A script may make %d calls, and this one has", codeMaxCalls)})
 		return
 	}
 	d.make(ctx, c, row.StartedAt)
 }
 
 // make makes a call once fewer than codeAtOnce calls of the script are under way.
-func (d *codeDriver) make(ctx context.Context, c CodeCall, startedAt int64) {
+func (d *codeDriver) make(ctx context.Context, c executors.CodeCall, startedAt int64) {
 	go func() {
 		select {
 		case d.sem <- struct{}{}:
@@ -549,20 +553,20 @@ func (d *codeDriver) make(ctx context.Context, c CodeCall, startedAt int64) {
 	}()
 }
 
-func codeOK(v any) CodeOutcome {
+func codeOK(v any) executors.CodeOutcome {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return CodeOutcome{Message: err.Error()}
+		return executors.CodeOutcome{Message: err.Error()}
 	}
-	return CodeOutcome{OK: true, Value: raw}
+	return executors.CodeOutcome{OK: true, Value: raw}
 }
 
-func codeFail(format string, args ...any) CodeOutcome {
-	return CodeOutcome{Message: fmt.Sprintf(format, args...)}
+func codeFail(format string, args ...any) executors.CodeOutcome {
+	return executors.CodeOutcome{Message: fmt.Sprintf(format, args...)}
 }
 
 // answer makes a call, and returns what the script is told of it.
-func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) CodeOutcome {
+func (d *codeDriver) answer(ctx context.Context, c executors.CodeCall, startedAt int64) executors.CodeOutcome {
 	h := d.h
 	host := &actorCodeHost{h: h, actor: d.job.actor, agent: d.job.agent, dep: d.job.dep, bundle: d.job.bundle}
 	if c.Global {
@@ -587,13 +591,13 @@ func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) Co
 			_ = json.Unmarshal(c.Args, &name)
 			t := d.cat.find(name)
 			if t == nil {
-				return CodeOutcome{OK: true, Value: json.RawMessage("null")}
+				return executors.CodeOutcome{OK: true, Value: json.RawMessage("null")}
 			}
 			return codeOK(t.described())
 		case codeListServers:
 			servers := d.cat.Servers
 			if servers == nil {
-				servers = []MCPServerInfo{}
+				servers = []mcp.ServerInfo{}
 			}
 			return codeOK(servers)
 		case codeSleep:
@@ -611,7 +615,7 @@ func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) Co
 				}
 				timer.Stop()
 			}
-			return CodeOutcome{OK: true, Value: json.RawMessage("null")}
+			return executors.CodeOutcome{OK: true, Value: json.RawMessage("null")}
 		case codeResultOf, codeLogsOf:
 			var id string
 			_ = json.Unmarshal(c.Args, &id)
@@ -626,9 +630,9 @@ func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) Co
 				return codeFail("%s", err.Error())
 			}
 			if !ok {
-				return CodeOutcome{OK: true}
+				return executors.CodeOutcome{OK: true}
 			}
-			return CodeOutcome{OK: true, Value: val}
+			return executors.CodeOutcome{OK: true, Value: val}
 		case codeStoreSet:
 			var args []json.RawMessage
 			_ = json.Unmarshal(c.Args, &args)
@@ -642,7 +646,7 @@ func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) Co
 			if err := host.StoreSet(ctx, key, args[1]); err != nil {
 				return codeFail("%s", err.Error())
 			}
-			return CodeOutcome{OK: true}
+			return executors.CodeOutcome{OK: true}
 		case codeStoreDelete:
 			var key string
 			if json.Unmarshal(c.Args, &key) != nil {
@@ -651,7 +655,7 @@ func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) Co
 			if err := host.StoreDelete(ctx, key); err != nil {
 				return codeFail("%s", err.Error())
 			}
-			return CodeOutcome{OK: true}
+			return executors.CodeOutcome{OK: true}
 		case codeStoreList:
 			keys, err := host.StoreList(ctx)
 			if err != nil {
@@ -706,12 +710,12 @@ func (d *codeDriver) answer(ctx context.Context, c CodeCall, startedAt int64) Co
 		}
 		return codeFail("%s failed", tool.JS)
 	}
-	return CodeOutcome{OK: true, Value: valueOfTool(outcome.Value)}
+	return executors.CodeOutcome{OK: true, Value: valueOfTool(outcome.Value)}
 }
 
 // readScript is resultOf / logsOf: what an earlier script of this actor came to, once it has
 // ended, so that what is read is what it is for good.
-func (d *codeDriver) readScript(ctx context.Context, what, id string) CodeOutcome {
+func (d *codeDriver) readScript(ctx context.Context, what, id string) executors.CodeOutcome {
 	if id == "" {
 		return codeFail("%s takes the ID of a script, such as \"s3\"", what)
 	}
@@ -733,9 +737,9 @@ func (d *codeDriver) readScript(ctx context.Context, what, id string) CodeOutcom
 	}
 	if other.Status == protocol.TaskDone && other.Error == "" {
 		if len(other.ResultJSON) == 0 {
-			return CodeOutcome{OK: true, Value: json.RawMessage("null")}
+			return executors.CodeOutcome{OK: true, Value: json.RawMessage("null")}
 		}
-		return CodeOutcome{OK: true, Value: other.ResultJSON}
+		return executors.CodeOutcome{OK: true, Value: other.ResultJSON}
 	}
 	how := "failed"
 	if other.Status != protocol.TaskFailed {
@@ -854,7 +858,7 @@ func valueOfTool(value json.RawMessage) json.RawMessage {
 }
 
 // valueOfMCP is what a server's answer is to the script that called it.
-func valueOfMCP(raw json.RawMessage) CodeOutcome {
+func valueOfMCP(raw json.RawMessage) executors.CodeOutcome {
 	var res struct {
 		Content *[]struct {
 			Type string `json:"type"`
@@ -866,9 +870,9 @@ func valueOfMCP(raw json.RawMessage) CodeOutcome {
 	if json.Unmarshal(raw, &res) != nil || res.Content == nil {
 		// Not a tool result: given as the server sent it.
 		if len(raw) == 0 {
-			return CodeOutcome{OK: true, Value: json.RawMessage("null")}
+			return executors.CodeOutcome{OK: true, Value: json.RawMessage("null")}
 		}
-		return CodeOutcome{OK: true, Value: raw}
+		return executors.CodeOutcome{OK: true, Value: raw}
 	}
 	var texts []string
 	for _, b := range *res.Content {
@@ -881,19 +885,19 @@ func valueOfMCP(raw json.RawMessage) CodeOutcome {
 		if msg == "" {
 			msg = "The tool failed, and did not say why"
 		}
-		return CodeOutcome{Message: msg}
+		return executors.CodeOutcome{Message: msg}
 	}
 	if len(res.StructuredContent) > 0 && string(res.StructuredContent) != "null" {
-		return CodeOutcome{OK: true, Value: res.StructuredContent}
+		return executors.CodeOutcome{OK: true, Value: res.StructuredContent}
 	}
 	if len(texts) == len(*res.Content) {
-		return CodeOutcome{OK: true, Value: valueOfText(strings.Join(texts, "\n"))}
+		return executors.CodeOutcome{OK: true, Value: valueOfText(strings.Join(texts, "\n"))}
 	}
 	var whole struct {
 		Content json.RawMessage `json:"content"`
 	}
 	_ = json.Unmarshal(raw, &whole)
-	return CodeOutcome{OK: true, Value: whole.Content}
+	return executors.CodeOutcome{OK: true, Value: whole.Content}
 }
 
 // --- How a script's ending reads ---
@@ -917,7 +921,7 @@ func (e *codeEnded) failure() []string {
 		return nil
 	}
 	switch e.end.ErrKind {
-	case CodeErrScript:
+	case executors.CodeErrScript:
 		head := e.end.ErrStack
 		if head == "" {
 			name := e.end.ErrName
@@ -927,11 +931,11 @@ func (e *codeEnded) failure() []string {
 			head = name + ": " + e.end.ErrMessage
 		}
 		return []string{head, "[failed]"}
-	case CodeErrSandbox:
+	case executors.CodeErrSandbox:
 		return []string{"The script could not be run: " + e.end.ErrMessage, "[failed]"}
-	case CodeErrTimeout:
+	case executors.CodeErrTimeout:
 		return []string{"[timed out]"}
-	case CodeErrAborted:
+	case executors.CodeErrAborted:
 		return []string{"[stopped]"}
 	}
 	return nil
@@ -939,7 +943,7 @@ func (e *codeEnded) failure() []string {
 
 // printed is what a script gave besides what it returned, and what it logged, in order. Images
 // are named; render places them.
-func (e *codeEnded) printed(image func(CodeOutput) string) (given, logged []string) {
+func (e *codeEnded) printed(image func(executors.CodeOutput) string) (given, logged []string) {
 	for _, o := range e.end.Output {
 		switch {
 		case o.Type == "image":
@@ -971,7 +975,7 @@ func (e *codeEnded) valueText() string {
 
 // render is how the script's ending reads to the model, with id so that one too long to show
 // whole says how a later script reads all of it.
-func (e *codeEnded) render(id string, image func(CodeOutput) string) string {
+func (e *codeEnded) render(id string, image func(executors.CodeOutput) string) string {
 	given, logged := e.printed(image)
 	parts := append([]string{}, given...)
 	returned := e.returned()
@@ -1008,7 +1012,7 @@ func (e *codeEnded) render(id string, image func(CodeOutput) string) string {
 // kept is all of what a script came to, as it is kept for a later script: what it returned, as
 // JSON, and everything else, as text.
 func (e *codeEnded) kept() (value json.RawMessage, logs string) {
-	given, logged := e.printed(func(CodeOutput) string { return "[image]" })
+	given, logged := e.printed(func(executors.CodeOutput) string { return "[image]" })
 	lines := append(append(append(given, logged...), e.failure()...), e.notes...)
 	if e.returned() {
 		value = e.end.Value
@@ -1031,7 +1035,7 @@ func (h *Harness) codeTaskOutcome(actorID, taskID string, e codeEnded) bgTaskOut
 		return bgTaskOutcome{status: protocol.TaskFailed, logs: text, errText: "could not be continued after a restart", text: text, isError: true}
 	}
 	var parts []protocol.ContentPart
-	image := func(o CodeOutput) string {
+	image := func(o executors.CodeOutput) string {
 		raw, err := base64.StdEncoding.DecodeString(o.Data)
 		switch {
 		case err != nil:
@@ -1057,10 +1061,10 @@ func (h *Harness) codeTaskOutcome(actorID, taskID string, e codeEnded) bgTaskOut
 	switch {
 	case e.end.OK:
 		out.status = protocol.TaskDone
-	case e.end.ErrKind == CodeErrTimeout:
+	case e.end.ErrKind == executors.CodeErrTimeout:
 		out.status = protocol.TaskDone
 		out.errText = "timed out"
-	case e.end.ErrKind == CodeErrAborted:
+	case e.end.ErrKind == executors.CodeErrAborted:
 		out.status = protocol.TaskStopped
 		out.errText = "stopped"
 	default:

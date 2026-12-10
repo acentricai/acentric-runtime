@@ -1,4 +1,4 @@
-// Package postgres implements core.Store over pure-Go PostgreSQL (pgx/v5/stdlib, [SRV-031]).
+// Package postgres implements engine.Store over pure-Go PostgreSQL (pgx/v5/stdlib, [SRV-031]).
 package postgres
 
 import (
@@ -15,7 +15,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlstore"
 )
 
@@ -24,13 +24,13 @@ const migrationAdvisoryLockID int64 = 72748573
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Store implements core.Store backed by PostgreSQL.
+// Store implements engine.Store backed by PostgreSQL.
 type Store struct {
 	*sqlstore.Store
 	dsn string
 }
 
-var _ core.Store = (*Store)(nil)
+var _ engine.Store = (*Store)(nil)
 
 // Open connects to PostgreSQL at dsn, runs advisory-locked idempotent migrations, and returns a Store.
 func Open(ctx context.Context, dsn string) (*Store, error) {

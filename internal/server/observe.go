@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -131,7 +131,7 @@ func whose(w http.ResponseWriter, p protocol.Principal) {
 
 // waitOf sets Retry-After from what err says to wait, in whole seconds rounded up.
 func waitOf(w http.ResponseWriter, err error) {
-	var waiter core.Waiter
+	var waiter kit.Waiter
 	if !errors.As(err, &waiter) {
 		return
 	}

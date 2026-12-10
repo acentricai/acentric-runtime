@@ -8,20 +8,21 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets []core.SealedSecretRecord, mcps []core.ActorMCPRecord, env []core.SealedSecretRecord) (core.ActorRecord, error) {
+func (s *Store) CreateActor(ctx context.Context, actor engine.ActorRecord, secrets []kit.SealedSecretRecord, mcps []engine.ActorMCPRecord, env []kit.SealedSecretRecord) (engine.ActorRecord, error) {
 	accountsJSON, err := marshalMap(actor.Accounts)
 	if err != nil {
-		return core.ActorRecord{}, err
+		return engine.ActorRecord{}, err
 	}
 	var configJSON *string
 	if actor.Configuration != nil {
 		b, err := json.Marshal(actor.Configuration)
 		if err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 		str := string(b)
 		configJSON = &str
@@ -30,7 +31,7 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 	if actor.Behind != nil {
 		b, err := json.Marshal(actor.Behind)
 		if err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 		str := string(b)
 		behindJSON = &str
@@ -46,7 +47,7 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return core.ActorRecord{}, err
+		return engine.ActorRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -63,11 +64,11 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 	if err != nil {
 		if isUniqueErr(err) {
 			if strings.Contains(err.Error(), "name") {
-				return core.ActorRecord{}, fmt.Errorf("%w: actor name already taken for this agent", core.ErrNameTaken)
+				return engine.ActorRecord{}, fmt.Errorf("%w: actor name already taken for this agent", kit.ErrNameTaken)
 			}
-			return core.ActorRecord{}, fmt.Errorf("%w: duplicate actor constraint", core.ErrConflict)
+			return engine.ActorRecord{}, fmt.Errorf("%w: duplicate actor constraint", kit.ErrConflict)
 		}
-		return core.ActorRecord{}, err
+		return engine.ActorRecord{}, err
 	}
 
 	for _, sec := range secrets {
@@ -75,7 +76,7 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 			`INSERT INTO actor_secrets (actor_id, name, sealed_value, updated_at) VALUES (?, ?, ?, ?)`,
 			actor.ID, sec.Name, sec.SealedValue, sec.UpdatedAt,
 		); err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 	}
 
@@ -85,7 +86,7 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 			`INSERT INTO actor_mcps (actor_id, name, url, description, header_names_json, sealed_headers, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			actor.ID, m.Name, m.URL, m.Description, string(namesJSON), m.SealedHeaders, m.UpdatedAt,
 		); err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 	}
 
@@ -94,27 +95,27 @@ func (s *Store) CreateActor(ctx context.Context, actor core.ActorRecord, secrets
 			`INSERT INTO actor_env (actor_id, name, sealed_value, updated_at) VALUES (?, ?, ?, ?)`,
 			actor.ID, e.Name, e.SealedValue, e.UpdatedAt,
 		); err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return core.ActorRecord{}, err
+		return engine.ActorRecord{}, err
 	}
 	return actor, nil
 }
 
-func (s *Store) GetActor(ctx context.Context, id string) (*core.ActorRecord, error) {
+func (s *Store) GetActor(ctx context.Context, id string) (*engine.ActorRecord, error) {
 	row := s.db.QueryRowContext(ctx, selectActorCols+` WHERE id = ?`, id)
 	return scanActor(row)
 }
 
-func (s *Store) GetActorByExternalID(ctx context.Context, agentID, externalID string) (*core.ActorRecord, error) {
+func (s *Store) GetActorByExternalID(ctx context.Context, agentID, externalID string) (*engine.ActorRecord, error) {
 	row := s.db.QueryRowContext(ctx, selectActorCols+` WHERE agent_id = ? AND external_id = ?`, agentID, externalID)
 	return scanActor(row)
 }
 
-func (s *Store) ListActors(ctx context.Context, filter core.ActorListFilter, limit int, cursor string) ([]core.ActorRecord, *string, error) {
+func (s *Store) ListActors(ctx context.Context, filter engine.ActorListFilter, limit int, cursor string) ([]engine.ActorRecord, *string, error) {
 	var (
 		clauses []string
 		args    []any
@@ -146,7 +147,7 @@ func (s *Store) ListActors(ctx context.Context, filter core.ActorListFilter, lim
 	if cursor != "" {
 		curTime, curID, err := decodeKeyCursor(cursor)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+			return nil, nil, fmt.Errorf("%w: invalid cursor", kit.ErrInvalidRequest)
 		}
 		clauses = append(clauses, "((created_at < ?) OR (created_at = ? AND id < ?))")
 		args = append(args, curTime, curTime, curID)
@@ -165,7 +166,7 @@ func (s *Store) ListActors(ctx context.Context, filter core.ActorListFilter, lim
 	}
 	defer rows.Close()
 
-	var items []core.ActorRecord
+	var items []engine.ActorRecord
 	for rows.Next() {
 		rec, err := scanActor(rows)
 		if err != nil {
@@ -187,16 +188,16 @@ func (s *Store) ListActors(ctx context.Context, filter core.ActorListFilter, lim
 	return items, nextCursor, nil
 }
 
-func (s *Store) UpdateActor(ctx context.Context, actor core.ActorRecord, expectedEpoch int64) (core.ActorRecord, error) {
+func (s *Store) UpdateActor(ctx context.Context, actor engine.ActorRecord, expectedEpoch int64) (engine.ActorRecord, error) {
 	accountsJSON, err := marshalMap(actor.Accounts)
 	if err != nil {
-		return core.ActorRecord{}, err
+		return engine.ActorRecord{}, err
 	}
 	var configJSON *string
 	if actor.Configuration != nil {
 		b, err := json.Marshal(actor.Configuration)
 		if err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 		str := string(b)
 		configJSON = &str
@@ -205,7 +206,7 @@ func (s *Store) UpdateActor(ctx context.Context, actor core.ActorRecord, expecte
 	if actor.Behind != nil {
 		b, err := json.Marshal(actor.Behind)
 		if err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 		str := string(b)
 		behindJSON = &str
@@ -214,7 +215,7 @@ func (s *Store) UpdateActor(ctx context.Context, actor core.ActorRecord, expecte
 	if actor.LastTurn != nil {
 		b, err := json.Marshal(actor.LastTurn)
 		if err != nil {
-			return core.ActorRecord{}, err
+			return engine.ActorRecord{}, err
 		}
 		str := string(b)
 		lastTurnJSON = &str
@@ -240,18 +241,18 @@ func (s *Store) UpdateActor(ctx context.Context, actor core.ActorRecord, expecte
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return core.ActorRecord{}, fmt.Errorf("%w: actor name already taken for this agent", core.ErrNameTaken)
+			return engine.ActorRecord{}, fmt.Errorf("%w: actor name already taken for this agent", kit.ErrNameTaken)
 		}
-		return core.ActorRecord{}, err
+		return engine.ActorRecord{}, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		// Distinguish not_found from stale epoch conflict
 		var exists int
 		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM actors WHERE id = ?`, actor.ID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-			return core.ActorRecord{}, core.ErrNotFound
+			return engine.ActorRecord{}, kit.ErrNotFound
 		}
-		return core.ActorRecord{}, fmt.Errorf("%w: stale actor epoch %d", core.ErrConflict, expectedEpoch)
+		return engine.ActorRecord{}, fmt.Errorf("%w: stale actor epoch %d", kit.ErrConflict, expectedEpoch)
 	}
 	actor.Epoch = nextEpoch
 	return actor, nil
@@ -264,12 +265,12 @@ func (s *Store) DeleteActor(ctx context.Context, id string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) ListActorSecrets(ctx context.Context, actorID string) ([]core.SealedSecretRecord, error) {
+func (s *Store) ListActorSecrets(ctx context.Context, actorID string) ([]kit.SealedSecretRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT name, sealed_value, updated_at FROM actor_secrets WHERE actor_id = ? ORDER BY name ASC`,
 		actorID,
@@ -278,9 +279,9 @@ func (s *Store) ListActorSecrets(ctx context.Context, actorID string) ([]core.Se
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.SealedSecretRecord
+	var out []kit.SealedSecretRecord
 	for rows.Next() {
-		var r core.SealedSecretRecord
+		var r kit.SealedSecretRecord
 		if err := rows.Scan(&r.Name, &r.SealedValue, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -289,14 +290,14 @@ func (s *Store) ListActorSecrets(ctx context.Context, actorID string) ([]core.Se
 	return out, rows.Err()
 }
 
-func (s *Store) GetActorSecret(ctx context.Context, actorID, name string) (*core.SealedSecretRecord, error) {
-	var r core.SealedSecretRecord
+func (s *Store) GetActorSecret(ctx context.Context, actorID, name string) (*kit.SealedSecretRecord, error) {
+	var r kit.SealedSecretRecord
 	err := s.db.QueryRowContext(ctx,
 		`SELECT name, sealed_value, updated_at FROM actor_secrets WHERE actor_id = ? AND name = ?`,
 		actorID, name,
 	).Scan(&r.Name, &r.SealedValue, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -304,7 +305,7 @@ func (s *Store) GetActorSecret(ctx context.Context, actorID, name string) (*core
 	return &r, nil
 }
 
-func (s *Store) SetActorSecret(ctx context.Context, actorID string, sec core.SealedSecretRecord) error {
+func (s *Store) SetActorSecret(ctx context.Context, actorID string, sec kit.SealedSecretRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO actor_secrets (actor_id, name, sealed_value, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(actor_id, name) DO UPDATE SET sealed_value = excluded.sealed_value, updated_at = excluded.updated_at`,
@@ -320,12 +321,12 @@ func (s *Store) DeleteActorSecret(ctx context.Context, actorID, name string) err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) ListActorMCPs(ctx context.Context, actorID string) ([]core.ActorMCPRecord, error) {
+func (s *Store) ListActorMCPs(ctx context.Context, actorID string) ([]engine.ActorMCPRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT name, url, description, header_names_json, sealed_headers, updated_at FROM actor_mcps WHERE actor_id = ? ORDER BY name ASC`,
 		actorID,
@@ -335,10 +336,10 @@ func (s *Store) ListActorMCPs(ctx context.Context, actorID string) ([]core.Actor
 	}
 	defer rows.Close()
 
-	var out []core.ActorMCPRecord
+	var out []engine.ActorMCPRecord
 	for rows.Next() {
 		var (
-			r         core.ActorMCPRecord
+			r         engine.ActorMCPRecord
 			desc      sql.NullString
 			namesJSON string
 		)
@@ -356,7 +357,7 @@ func (s *Store) ListActorMCPs(ctx context.Context, actorID string) ([]core.Actor
 	return out, rows.Err()
 }
 
-func (s *Store) UpsertActorMCP(ctx context.Context, actorID string, mcp core.ActorMCPRecord) error {
+func (s *Store) UpsertActorMCP(ctx context.Context, actorID string, mcp engine.ActorMCPRecord) error {
 	namesJSON, _ := json.Marshal(nonNilStrings(mcp.HeaderNames))
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO actor_mcps (actor_id, name, url, description, header_names_json, sealed_headers, updated_at)
@@ -376,12 +377,12 @@ func (s *Store) DeleteActorMCP(ctx context.Context, actorID, name string) error 
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) ListActorEnv(ctx context.Context, actorID string) ([]core.SealedSecretRecord, error) {
+func (s *Store) ListActorEnv(ctx context.Context, actorID string) ([]kit.SealedSecretRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT name, sealed_value, updated_at FROM actor_env WHERE actor_id = ? ORDER BY name ASC`,
 		actorID,
@@ -390,9 +391,9 @@ func (s *Store) ListActorEnv(ctx context.Context, actorID string) ([]core.Sealed
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.SealedSecretRecord
+	var out []kit.SealedSecretRecord
 	for rows.Next() {
-		var r core.SealedSecretRecord
+		var r kit.SealedSecretRecord
 		if err := rows.Scan(&r.Name, &r.SealedValue, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -401,7 +402,7 @@ func (s *Store) ListActorEnv(ctx context.Context, actorID string) ([]core.Sealed
 	return out, rows.Err()
 }
 
-func (s *Store) SetActorEnv(ctx context.Context, actorID string, env core.SealedSecretRecord) error {
+func (s *Store) SetActorEnv(ctx context.Context, actorID string, env kit.SealedSecretRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO actor_env (actor_id, name, sealed_value, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(actor_id, name) DO UPDATE SET sealed_value = excluded.sealed_value, updated_at = excluded.updated_at`,
@@ -417,19 +418,19 @@ func (s *Store) DeleteActorEnv(ctx context.Context, actorID, name string) error 
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) CreateActorInput(ctx context.Context, in core.ActorInputRecord) (core.ActorInputRecord, bool, error) {
+func (s *Store) CreateActorInput(ctx context.Context, in engine.ActorInputRecord) (engine.ActorInputRecord, bool, error) {
 	if in.ExternalID != nil && *in.ExternalID != "" {
 		existing, err := s.getActorInputByExternalID(ctx, in.ActorID, *in.ExternalID)
 		if err == nil {
 			return *existing, false, nil
 		}
-		if !errors.Is(err, core.ErrNotFound) {
-			return core.ActorInputRecord{}, false, err
+		if !errors.Is(err, kit.ErrNotFound) {
+			return engine.ActorInputRecord{}, false, err
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -444,21 +445,21 @@ func (s *Store) CreateActorInput(ctx context.Context, in core.ActorInputRecord) 
 				return *existing, false, nil
 			}
 		}
-		return core.ActorInputRecord{}, false, err
+		return engine.ActorInputRecord{}, false, err
 	}
 	return in, true, nil
 }
 
 // FindActorInput is the input an actor was sent with externalID: ErrNotFound when there is none.
-func (s *Store) FindActorInput(ctx context.Context, actorID, externalID string) (core.ActorInputRecord, error) {
+func (s *Store) FindActorInput(ctx context.Context, actorID, externalID string) (engine.ActorInputRecord, error) {
 	rec, err := s.getActorInputByExternalID(ctx, actorID, externalID)
 	if err != nil {
-		return core.ActorInputRecord{}, err
+		return engine.ActorInputRecord{}, err
 	}
 	return *rec, nil
 }
 
-func (s *Store) getActorInputByExternalID(ctx context.Context, actorID, externalID string) (*core.ActorInputRecord, error) {
+func (s *Store) getActorInputByExternalID(ctx context.Context, actorID, externalID string) (*engine.ActorInputRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, actor_id, type, payload_json, content_json, external_id, status, created_at, delivered_at
 		 FROM actor_inputs WHERE actor_id = ? AND external_id = ?`,
@@ -467,7 +468,7 @@ func (s *Store) getActorInputByExternalID(ctx context.Context, actorID, external
 	return scanActorInput(row)
 }
 
-func (s *Store) ListActorInputs(ctx context.Context, actorID string, pendingOnly bool, limit int, cursor string) ([]core.ActorInputRecord, *string, error) {
+func (s *Store) ListActorInputs(ctx context.Context, actorID string, pendingOnly bool, limit int, cursor string) ([]engine.ActorInputRecord, *string, error) {
 	clauses := []string{"actor_id = ?"}
 	args := []any{actorID}
 	if pendingOnly {
@@ -476,7 +477,7 @@ func (s *Store) ListActorInputs(ctx context.Context, actorID string, pendingOnly
 	if cursor != "" {
 		curTime, curID, err := decodeKeyCursor(cursor)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+			return nil, nil, fmt.Errorf("%w: invalid cursor", kit.ErrInvalidRequest)
 		}
 		clauses = append(clauses, "((created_at < ?) OR (created_at = ? AND id < ?))")
 		args = append(args, curTime, curTime, curID)
@@ -492,7 +493,7 @@ func (s *Store) ListActorInputs(ctx context.Context, actorID string, pendingOnly
 	}
 	defer rows.Close()
 
-	var items []core.ActorInputRecord
+	var items []engine.ActorInputRecord
 	for rows.Next() {
 		rec, err := scanActorInput(rows)
 		if err != nil {
@@ -677,9 +678,9 @@ const selectActorCols = `SELECT
 	machine_id, machine_cwd, parent_id, parent_name, parent_call, status, last_turn_json, epoch, created_at, archived_at
 FROM actors`
 
-func scanActor(row rowScanner) (*core.ActorRecord, error) {
+func scanActor(row rowScanner) (*engine.ActorRecord, error) {
 	var (
-		rec          core.ActorRecord
+		rec          engine.ActorRecord
 		name         sql.NullString
 		extID        sql.NullString
 		pinned       int
@@ -702,7 +703,7 @@ func scanActor(row rowScanner) (*core.ActorRecord, error) {
 		&machineID, &machineCwd, &parentID, &parentName, &parentCall, &status, &lastTurnJSON, &rec.Epoch, &rec.CreatedAt, &archivedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -767,9 +768,9 @@ func scanActor(row rowScanner) (*core.ActorRecord, error) {
 	return &rec, nil
 }
 
-func scanActorInput(row rowScanner) (*core.ActorInputRecord, error) {
+func scanActorInput(row rowScanner) (*engine.ActorInputRecord, error) {
 	var (
-		rec         core.ActorInputRecord
+		rec         engine.ActorInputRecord
 		payload     string
 		content     sql.NullString
 		extID       sql.NullString
@@ -779,7 +780,7 @@ func scanActorInput(row rowScanner) (*core.ActorInputRecord, error) {
 		&rec.ID, &rec.ActorID, &rec.Type, &payload, &content, &extID, &rec.Status, &rec.CreatedAt, &deliveredAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err

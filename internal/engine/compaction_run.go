@@ -1,4 +1,4 @@
-package core
+package engine
 
 import (
 	"context"
@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/acentricai/acentric-runtime/internal/agents"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // stepContext is what one model call of an actor is made with ([HAR-023]).
@@ -17,10 +20,10 @@ type stepContext struct {
 	// its calls go on being sent with where its model takes a change of tools in its
 	// conversation (toolsInPlace), and allowed then names the only ones it may call, when not
 	// nil.
-	tools        []ToolSpec
-	sendTools    []ToolSpec
+	tools        []providers.ToolSpec
+	sendTools    []providers.ToolSpec
 	allowed      []string
-	toolsInPlace ToolsChanger
+	toolsInPlace providers.ToolsChanger
 	webSearch    bool
 	// model is what the actor's model is declared to do.
 	model protocol.ProviderModel
@@ -36,7 +39,7 @@ type stepContext struct {
 // conversation when the instructions or tools changed on a model whose reasoning is bound to
 // what came before it, when its account changed on such a model, and when the conversation
 // has been with another provider.
-func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider) (*stepContext, error) {
+func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *agents.DeploymentRecord, prov providers.ModelProvider) (*stepContext, error) {
 	rc, err := h.resolveActorProviderCredential(ctx, actor)
 	if err != nil {
 		return nil, err
@@ -44,7 +47,7 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	desc := prov.Describe()
 	model, ok := desc.Model(actor.Model.ID)
 	if !ok {
-		return nil, &ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s is no longer one of %s's models", actor.Model.ID, desc.Name)}
+		return nil, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s is no longer one of %s's models", actor.Model.ID, desc.Name)}
 	}
 	st := &stepContext{
 		rc:           rc,
@@ -60,9 +63,9 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *Depl
 	// Where the model takes a change of tools in its conversation, its calls go on being sent
 	// with the tools they were sent with, as long as nothing else they are bound to changed.
 	st.sendTools = st.tools
-	if changer, ok := prov.(ToolsChanger); ok && st.model.Reasoning.ToolsInPlace {
+	if changer, ok := prov.(providers.ToolsChanger); ok && st.model.Reasoning.ToolsInPlace {
 		st.toolsInPlace = changer
-		var sent []ToolSpec
+		var sent []providers.ToolSpec
 		if state.Provider == desc.ID && state.Tools != "" && json.Unmarshal([]byte(state.Tools), &sent) == nil &&
 			computePromptFingerprint(st.systemPrompt, sent, st.webSearch) == state.Fingerprint {
 			st.sendTools = sent
@@ -124,7 +127,7 @@ func (st *stepContext) level(actor *ActorRecord) protocol.Reasoning {
 
 // reproject builds the step's conversation again, after its watermark moved or the
 // conversation was compacted.
-func (h *Harness) reproject(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
+func (h *Harness) reproject(ctx context.Context, actor *ActorRecord, prov providers.ModelProvider, st *stepContext) error {
 	view, err := h.projectHistory(ctx, actor.ID, prov, st.rc.AccountID, actor.Model.ID, st.reasoning.ReasoningFrom)
 	if err != nil {
 		return err
@@ -139,10 +142,10 @@ func (h *Harness) reproject(ctx context.Context, actor *ActorRecord, prov ModelP
 // changeToolsInPlace gives the model, in its conversation, the tools it may call now that it
 // was not given: the call's own tools and those its conversation added are what it has. Those
 // of them it may no longer call are left out of what the call allows.
-func (h *Harness) changeToolsInPlace(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
+func (h *Harness) changeToolsInPlace(ctx context.Context, actor *ActorRecord, prov providers.ModelProvider, st *stepContext) error {
 	providerID := prov.Describe().ID
 	given := map[string]string{}
-	give := func(tools []ToolSpec) {
+	give := func(tools []providers.ToolSpec) {
 		for _, t := range tools {
 			def, _ := json.Marshal(t)
 			given[t.Name] = string(def)
@@ -154,14 +157,14 @@ func (h *Harness) changeToolsInPlace(ctx context.Context, actor *ActorRecord, pr
 			continue
 		}
 		var m struct {
-			Provider string     `json:"provider"`
-			Tools    []ToolSpec `json:"tools"`
+			Provider string               `json:"provider"`
+			Tools    []providers.ToolSpec `json:"tools"`
 		}
 		if json.Unmarshal(e.item.Data, &m) == nil && m.Provider == providerID {
 			give(m.Tools)
 		}
 	}
-	var added []ToolSpec
+	var added []providers.ToolSpec
 	for _, t := range st.tools {
 		if def, _ := json.Marshal(t); given[t.Name] != string(def) {
 			added = append(added, t)
@@ -203,7 +206,7 @@ func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningR
 	if err == nil {
 		return *rec, nil
 	}
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, kit.ErrNotFound) {
 		return ReasoningRecord{}, err
 	}
 	state := ReasoningRecord{ActorID: actorID}
@@ -232,7 +235,7 @@ func (h *Harness) loadReasoning(ctx context.Context, actorID string) (ReasoningR
 
 // compactWhenDue compacts the conversation before a call once it has grown past the model's
 // threshold ([HAR-021]). A provider that compacts inside keeps what it sends small itself.
-func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) error {
+func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *agents.DeploymentRecord, prov providers.ModelProvider, st *stepContext) error {
 	if prov.Describe().Compaction.Mode == protocol.CompactionInside {
 		return nil
 	}
@@ -251,7 +254,7 @@ func (h *Harness) compactWhenDue(ctx context.Context, actor *ActorRecord, dep *D
 }
 
 // afterCompaction brings a step up to date with a compaction just stored.
-func (h *Harness) afterCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext) error {
+func (h *Harness) afterCompaction(ctx context.Context, actor *ActorRecord, prov providers.ModelProvider, st *stepContext) error {
 	if state, err := h.store.GetActorReasoning(ctx, actor.ID); err == nil {
 		st.reasoning.ReasoningFrom = max(st.reasoning.ReasoningFrom, state.ReasoningFrom)
 	}
@@ -262,7 +265,7 @@ func (h *Harness) afterCompaction(ctx context.Context, actor *ActorRecord, prov 
 // it has a compaction of its own, by a summary its model writes where it has none or the
 // provider's came back with nothing. Nil when there was nothing to compact. Nothing is stored
 // unless all of it is: a compaction that fails leaves the conversation as it was.
-func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *DeploymentRecord, prov ModelProvider, st *stepContext) (*CompactionRecord, error) {
+func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *agents.DeploymentRecord, prov providers.ModelProvider, st *stepContext) (*CompactionRecord, error) {
 	compaction := prov.Describe().Compaction
 	if compaction.Mode == protocol.CompactionInside {
 		return nil, nil
@@ -301,7 +304,7 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 		return planSummary(view.entries, reserve, view.nextSeq, prov, chars)
 	}
 	var plan *compactionPlan
-	if compactor, ok := prov.(NativeCompactor); ok {
+	if compactor, ok := prov.(providers.NativeCompactor); ok {
 		switch compaction.Mode {
 		case protocol.CompactionOlder:
 			plan = planOlder(view.entries, reserve, view.nextSeq, compactor, compaction.KeptAtTurnChange)
@@ -317,10 +320,10 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 		return nil, nil
 	}
 	for tries := 1; ; tries++ {
-		var req GenerateRequest
+		var req providers.GenerateRequest
 		if plan.byProvider {
 			// The actor's own call, with its instructions and its tools, that asks to compact.
-			req = GenerateRequest{
+			req = providers.GenerateRequest{
 				SessionID:    actor.ID,
 				SystemPrompt: st.systemPrompt,
 				Messages:     plan.messages,
@@ -344,7 +347,7 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 			return nil, err
 		}
 		var none *noSummaryError
-		var pErr *ProviderError
+		var pErr *providers.ProviderError
 		tooLong := errors.As(err, &pErr) && pErr.Kind == protocol.FailureContextLength
 		if !errors.As(err, &none) && !tooLong {
 			return nil, err
@@ -369,16 +372,16 @@ func (h *Harness) compactNow(ctx context.Context, actor *ActorRecord, dep *Deplo
 }
 
 // summaryRequest asks the actor's model for a written summary: its own instructions, and no tools.
-func summaryRequest(prompt string) GenerateRequest {
-	return GenerateRequest{
+func summaryRequest(prompt string) providers.GenerateRequest {
+	return providers.GenerateRequest{
 		SystemPrompt: summaryInstructions,
-		Messages:     []ConversationMessage{{Role: "user", Text: prompt}},
+		Messages:     []providers.ConversationMessage{{Role: "user", Text: prompt}},
 	}
 }
 
 // askCompaction makes one call of the model for a compaction, on the actor's account and model,
 // tried again as any call is, and records it as a call of kind "compaction".
-func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, req GenerateRequest) (GenerateResult, error) {
+func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov providers.ModelProvider, st *stepContext, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	req.Credential = st.rc.Secret
 	req.BaseURL = st.rc.BaseURL
 	req.Model = actor.Model.ID
@@ -393,8 +396,8 @@ func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov Mo
 // has where each was started), and, after a summary the provider did not write on a model
 // whose reasoning is bound to what came before it, moves the watermark past the turns that
 // were there before it: the provider would refuse their reasoning.
-func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov ModelProvider, st *stepContext, kind protocol.CompactionMode, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
-	idHex, err := randomHex(13)
+func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov providers.ModelProvider, st *stepContext, kind protocol.CompactionMode, items []storedItem, keepFromSeq int64) (*CompactionRecord, error) {
+	idHex, err := kit.RandomHex(13)
 	if err != nil {
 		return nil, err
 	}

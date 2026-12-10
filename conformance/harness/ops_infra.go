@@ -9,22 +9,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 )
 
-// NewMultiKeySealer exposes core.NewMultiKeySealer to black-box conformance tests.
+// NewMultiKeySealer exposes kit.NewMultiKeySealer to black-box conformance tests.
 func NewMultiKeySealer(currentKey []byte, oldKeys ...[]byte) (Sealer, error) {
-	return core.NewMultiKeySealer(currentKey, oldKeys...)
+	return kit.NewMultiKeySealer(currentKey, oldKeys...)
 }
 
-// RetentionPolicy mirrors core.RetentionPolicy for conformance tests.
+// RetentionPolicy mirrors ops.RetentionPolicy for conformance tests.
 type RetentionPolicy struct {
 	ArchivedActorTTL time.Duration
 	AuditTTL         time.Duration
 	UsageTTL         time.Duration
 }
 
-// RetentionResult mirrors core.RetentionResult for conformance tests.
+// RetentionResult mirrors ops.RetentionResult for conformance tests.
 type RetentionResult struct {
 	ExpiredSessions int
 	ArchivedActors  int
@@ -35,7 +36,7 @@ type RetentionResult struct {
 // SweepRetention triggers one retention sweep at the runtime's deterministic clock.
 func (r *Runtime) SweepRetention(t *testing.T, policy RetentionPolicy) RetentionResult {
 	t.Helper()
-	res, err := r.opsSvc.SweepRetention(context.Background(), core.RetentionPolicy{
+	res, err := r.opsSvc.SweepRetention(context.Background(), ops.RetentionPolicy{
 		ArchivedActorTTL: policy.ArchivedActorTTL,
 		AuditTTL:         policy.AuditTTL,
 		UsageTTL:         policy.UsageTTL,

@@ -26,7 +26,7 @@ var (
 	specTestRefRe    = regexp.MustCompile(`\bSpec\s*\([^,]+,\s*"([A-Z]{2,8}-\d{3})"`)
 )
 
-// domainForbiddenStdlib lists stdlib packages that pure domain layers (kit, engine, core,
+// domainForbiddenStdlib lists stdlib packages that pure domain layers (kit, engine,
 // and domain root packages of vertical modules) must never import so domain logic stays
 // interface-driven and decoupled from storage, HTTP transport, and subprocess execution.
 var domainForbiddenStdlib = map[string]string{
@@ -37,7 +37,7 @@ var domainForbiddenStdlib = map[string]string{
 
 // independentModules are self-contained vertical modules. Each module (root and subpackages)
 // may import ONLY internal/protocol, internal/kit, and itself — never another module,
-// never engine/core, never store/blob/bus, and never server/runtime.
+// never engine, never store/blob/bus, and never server/runtime.
 var independentModules = map[string]bool{
 	"auth":      true,
 	"mcp":       true,
@@ -53,7 +53,6 @@ var independentModules = map[string]bool{
 // database/sql, net/http, and os/exec (adapter subpackages may perform network/process I/O).
 var domainRootPackages = map[string]bool{
 	"internal/kit":       true,
-	"internal/core":      true,
 	"internal/auth":      true,
 	"internal/agents":    true,
 	"internal/executors": true,
@@ -241,28 +240,19 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "engine" {
 				return ""
 			}
-			if (independentModules[targetLayer] || targetLayer == "ops") && isModuleRoot(internalTarget) {
+			if independentModules[targetLayer] && isModuleRoot(internalTarget) {
 				return ""
 			}
 			return fmt.Sprintf("internal/engine cannot import %q; depend only on internal/protocol, internal/kit, or module root contract packages", internalTarget)
 		}
 
 	case "core":
-		if internalTarget != "" {
-			targetLayer := internalLayer(internalTarget)
-			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "core" {
-				return ""
-			}
-			if independentModules[targetLayer] && isModuleRoot(internalTarget) {
-				return ""
-			}
-			return fmt.Sprintf("internal/core cannot import concrete layer %q; define an interface or depend on a module root contract", internalTarget)
-		}
+		return "internal/core has been retired; use internal/engine, internal/kit, or an independent module"
 
 	case "store":
 		if internalTarget != "" {
 			targetLayer := internalLayer(internalTarget)
-			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "store" || targetLayer == "core" || targetLayer == "engine" {
+			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "store" || targetLayer == "engine" {
 				return ""
 			}
 			if independentModules[targetLayer] && isModuleRoot(internalTarget) {
@@ -283,10 +273,10 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 	case "server":
 		if internalTarget != "" {
 			targetLayer := internalLayer(internalTarget)
-			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "server" || targetLayer == "core" || targetLayer == "engine" {
+			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "server" || targetLayer == "engine" {
 				return ""
 			}
-			if (independentModules[targetLayer] || targetLayer == "ops") && isModuleRoot(internalTarget) {
+			if independentModules[targetLayer] && isModuleRoot(internalTarget) {
 				return ""
 			}
 			return fmt.Sprintf("internal/server cannot import concrete adapter %q directly; depend on module root interfaces and wire in internal/runtime or cmd/", internalTarget)

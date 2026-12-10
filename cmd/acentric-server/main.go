@@ -21,9 +21,10 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/executors/workerd"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/machines/hub"
 	"github.com/acentricai/acentric-runtime/internal/machines/install"
@@ -41,6 +42,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/server"
 	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
+	"github.com/acentricai/acentric-runtime/internal/store/sqlstore"
 )
 
 func main() {
@@ -86,8 +88,8 @@ func runResealSubcommand(logger *slog.Logger, s settings, args []string) {
 		os.Exit(1)
 	}
 	backend := resolveStorageBackend(*storageBackend, *databaseURL)
-	var store core.Store
-	if backend == core.StoragePostgres {
+	var store *sqlstore.Store
+	if backend == kit.StoragePostgres {
 		dbLock, err := postgres.AcquireServerLock(context.Background(), *databaseURL, 0)
 		if err != nil {
 			logger.Error("lock the database for reseal", "error", err)
@@ -100,7 +102,7 @@ func runResealSubcommand(logger *slog.Logger, s settings, args []string) {
 			os.Exit(1)
 		}
 		defer pgStore.Close()
-		store = pgStore
+		store = pgStore.Store
 	} else {
 		dataLock, err := ops.AcquireDataLock(*dataDir)
 		if err != nil {
@@ -115,7 +117,7 @@ func runResealSubcommand(logger *slog.Logger, s settings, args []string) {
 			os.Exit(1)
 		}
 		defer sqStore.Close()
-		store = sqStore
+		store = sqStore.Store
 	}
 
 	count, err := ops.Reseal(context.Background(), store, s.SecretKey.Key, oldKeyBytes(s)...)
@@ -177,7 +179,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		logger.Error("invalid subscription provider configuration", "error", err)
 		os.Exit(1)
 	}
-	if backend != core.StorageSQLite && backend != core.StoragePostgres {
+	if backend != kit.StorageSQLite && backend != kit.StoragePostgres {
 		logger.Error("unsupported storage backend", "backend", backend)
 		os.Exit(1)
 	}
@@ -189,7 +191,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		logger.Error("create data directory", "error", err)
 		os.Exit(1)
 	}
-	if backend == core.StorageSQLite {
+	if backend == kit.StorageSQLite {
 		dataLock, err := ops.AcquireDataLock(*dataDir)
 		if err != nil {
 			logger.Error("lock data directory", "error", err)
@@ -200,7 +202,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	// One server for a database, as for a data directory ([SRV-034]); taken before anything is
 	// written, so that a second server makes no key of its own.
 	var dbLock *postgres.ServerLock
-	if backend == core.StoragePostgres {
+	if backend == kit.StoragePostgres {
 		var err error
 		dbLock, err = postgres.AcquireServerLock(context.Background(), *databaseURL, *databaseWait)
 		if err != nil {
@@ -232,7 +234,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		Keys:    keysOf(s),
 		Log:     logger,
 	}
-	if backend == core.StorageSQLite {
+	if backend == kit.StorageSQLite {
 		upgrading, err := backups.Upgrading(*dataDir)
 		if err != nil {
 			logger.Error("The server was not started: its database could not be read: " + err.Error())
@@ -255,17 +257,17 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}
 
 	var (
-		store       core.Store
+		store       *sqlstore.Store
 		backupStore backups.SettingsStore
 	)
-	if backend == core.StoragePostgres {
+	if backend == kit.StoragePostgres {
 		pgStore, err := postgres.Open(context.Background(), *databaseURL)
 		if err != nil {
 			logger.Error("open postgres store", "error", err)
 			os.Exit(1)
 		}
 		defer pgStore.Close()
-		store = pgStore
+		store = pgStore.Store
 	} else {
 		sqStore, err := sqlite.Open(filepath.Join(*dataDir, "acentric.db"))
 		if err != nil {
@@ -273,8 +275,8 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 			os.Exit(1)
 		}
 		defer sqStore.Close()
-		store = sqStore
-		backupStore = sqStore
+		store = sqStore.Store
+		backupStore = sqStore.Store
 	}
 
 	authSvc, setupToken, err := auth.NewService(store, "", nil)
@@ -348,12 +350,12 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}()
 
 	agentSvc := agents.NewService(store, blobStore, sealer, execSvc, nil)
-	actorSvc := core.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
+	actorSvc := engine.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
 	settingsSvc := ops.NewSettingsService(store, sealer, os.Getenv, nil)
-	harnessSvc := core.NewHarness(
+	harnessSvc := engine.NewHarness(
 		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
 		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: !s.NetworkAny, Allow: s.NetworkAllow}), search.NewClient(nil),
-		nil, core.HarnessOptions{MaxConcurrentTurns: *maxTurns},
+		nil, engine.HarnessOptions{MaxConcurrentTurns: *maxTurns},
 	)
 	machineHub := hub.NewHub()
 	sandboxReg := machines.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
@@ -366,7 +368,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	harnessSvc.SetMachines(machineSvc)
 	machineHub.Bind(machineSvc, harnessSvc)
 
-	var binProv core.MachineBinaryProvider
+	var binProv kit.MachineBinaryProvider
 	if *downloadsDir != "" {
 		binProv = &ops.DirBinaryProvider{Dir: *downloadsDir}
 	}
@@ -392,7 +394,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	// The server's own backups, of its SQLite database and its blobs: a server whose database is
 	// in Postgres takes none, as Postgres's own tools back that up.
 	var backupControl *backups.Control
-	if backend == core.StorageSQLite {
+	if backend == kit.StorageSQLite {
 		base := backupBase
 		base.Audit = func(ctx context.Context, by protocol.Principal, action, name string, detail map[string]any) {
 			opsSvc.RecordAudit(ctx, by, action, "backup", name, "", detail)
@@ -424,7 +426,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	harnessSvc.SetOps(opsSvc, opsSvc)
 	machineSvc.SetOps(opsSvc, binProv)
 
-	if _, err := store.GetOwner(context.Background()); errors.Is(err, core.ErrNotFound) {
+	if _, err := store.GetOwner(context.Background()); errors.Is(err, kit.ErrNotFound) {
 		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
 	}
 	// Nothing could call a server with no key and no admin key: its first key is written to a
@@ -451,7 +453,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		if draining.Load() {
 			problems = append(problems, "it is stopping")
 		}
-		if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, core.ErrNotFound) {
+		if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, kit.ErrNotFound) {
 			problems = append(problems, "its database does not answer: "+err.Error())
 		}
 		if execSvc.Live() == 0 && execSvc.Start(ctx) != nil {
@@ -645,19 +647,19 @@ const firstKeyFile = "first-admin-key"
 
 // sealerOf is what values are sealed with: the server's key and the keys before it, or nothing
 // for a server started without one ([SRV-037]).
-func sealerOf(s settings, dataDir string) (core.Sealer, error) {
+func sealerOf(s settings, dataDir string) (kit.Sealer, error) {
 	if s.SecretKey == nil {
 		// A key beside the database is in every copy of it: it is given to the server instead.
 		if _, err := os.Stat(filepath.Join(dataDir, "master.key")); err == nil {
 			return nil, fmt.Errorf("%s has master.key, which this version no longer reads beside the database: give it as ACENTRIC_SECRET_KEY_FILE=%s, or move it out of the data and give it from there", dataDir, filepath.Join(dataDir, "master.key"))
 		}
-		return core.NoKeySealer{}, nil
+		return kit.NoKeySealer{}, nil
 	}
-	return core.NewMultiKeySealer(s.SecretKey.Key, oldKeyBytes(s)...)
+	return kit.NewMultiKeySealer(s.SecretKey.Key, oldKeyBytes(s)...)
 }
 
 // releaseFeed is where the server reads its releases: a feed given, GitHub's releases, or none.
-func releaseFeed(feedURL string, check bool) core.ReleaseFeed {
+func releaseFeed(feedURL string, check bool) ops.ReleaseFeed {
 	switch {
 	case strings.TrimSpace(feedURL) != "":
 		return &ops.HTTPReleaseFeed{URL: feedURL}
@@ -668,15 +670,15 @@ func releaseFeed(feedURL string, check bool) core.ReleaseFeed {
 	}
 }
 
-func resolveStorageBackend(explicit, databaseURL string) core.StorageBackend {
+func resolveStorageBackend(explicit, databaseURL string) kit.StorageBackend {
 	if strings.TrimSpace(explicit) != "" {
-		return core.StorageBackend(strings.ToLower(strings.TrimSpace(explicit)))
+		return kit.StorageBackend(strings.ToLower(strings.TrimSpace(explicit)))
 	}
 	u := strings.ToLower(strings.TrimSpace(databaseURL))
 	if strings.HasPrefix(u, "postgres://") || strings.HasPrefix(u, "postgresql://") {
-		return core.StoragePostgres
+		return kit.StoragePostgres
 	}
-	return core.StorageSQLite
+	return kit.StorageSQLite
 }
 
 // backupsDep is the server's backups, for the API: nil, and no typed nil, when it takes none.

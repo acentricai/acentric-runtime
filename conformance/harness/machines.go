@@ -16,8 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/executors"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
+	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/machines/daemon"
 	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -238,7 +239,9 @@ func (r *Runtime) FailFakeSandbox(op string, fail bool) {
 }
 
 // RefuseFakeSandboxKey has the fake-cloud provider's calls of op refuse the account's key.
-func (r *Runtime) RefuseFakeSandboxKey(op string) { r.fakeSandbox.Fail(op, core.ErrSandboxCredential) }
+func (r *Runtime) RefuseFakeSandboxKey(op string) {
+	r.fakeSandbox.Fail(op, machines.ErrSandboxCredential)
+}
 
 // HoldFakeSandbox has the fake-cloud provider's calls of op, "create" or "build", wait until
 // release is called. It is released when the test ends.
@@ -307,7 +310,7 @@ func (r *Runtime) enableAutoSandboxDaemons(t *testing.T, atCreate bool) {
 	}
 
 	r.fakeSandbox.SetHooks(
-		func(params core.SandboxCreateParams) {
+		func(params machines.SandboxCreateParams) {
 			provID := "psb_" + params.MachineID
 			dir, err := os.MkdirTemp("", "acentric-sb-*")
 			if err != nil {
@@ -374,7 +377,7 @@ func (r *Runtime) RegisterMachineBundle(
 	hash := hex.EncodeToString(sum[:])
 	bundle := fakeexec.Bundle{
 		Definition: def,
-		Handle: func(ctx context.Context, op protocol.BundleOp, bctx protocol.BundleContext, host core.BundleHost) (protocol.CallOutcome, error) {
+		Handle: func(ctx context.Context, op protocol.BundleOp, bctx protocol.BundleContext, host executors.BundleHost) (protocol.CallOutcome, error) {
 			switch op.Op {
 			case protocol.BundleOpConfigValidate:
 				return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{}`)}, nil
@@ -417,13 +420,13 @@ type SandboxTimes struct {
 
 // DefaultSandboxTimes are the engine's own.
 func DefaultSandboxTimes() SandboxTimes {
-	d := core.DefaultSandboxTimes
+	d := machines.DefaultSandboxTimes
 	return SandboxTimes{d.Wake, d.Margin, d.MinInterval, d.MaxInterval, d.Debounce, d.Retry, d.Stopping, d.TemplateOutput}
 }
 
 // SetSandboxTimes changes how long the engine waits on sandboxes.
 func (r *Runtime) SetSandboxTimes(t SandboxTimes) {
-	r.machineSvc.SetSandboxTimes(core.SandboxTimes{
+	r.machineSvc.SetSandboxTimes(machines.SandboxTimes{
 		Wake: t.Wake, Margin: t.Margin, MinInterval: t.MinInterval, MaxInterval: t.MaxInterval,
 		Debounce: t.Debounce, Retry: t.Retry, Stopping: t.Stopping, TemplateOutput: t.TemplateOutput,
 	})

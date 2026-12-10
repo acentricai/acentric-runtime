@@ -70,6 +70,7 @@ func TestModularDAGRules(t *testing.T) {
 		{"store allows engine", "internal/store/sqlstore", false, modulePrefix + "internal/engine", true},
 		{"store forbids providers subadapter", "internal/store/sqlstore", false, modulePrefix + "internal/providers/anthropic", false},
 		{"store forbids server", "internal/store/sqlstore", false, modulePrefix + "internal/server", false},
+		{"store forbids retired core", "internal/store/sqlstore", false, modulePrefix + "internal/core", false},
 
 		// server: depends on module root contracts and engine, never concrete sub-adapters or store
 		{"server allows kit", "internal/server", false, modulePrefix + "internal/kit", true},
@@ -77,6 +78,7 @@ func TestModularDAGRules(t *testing.T) {
 		{"server allows engine", "internal/server", false, modulePrefix + "internal/engine", true},
 		{"server forbids store", "internal/server", false, modulePrefix + "internal/store/sqlite", false},
 		{"server forbids providers subadapter", "internal/server", false, modulePrefix + "internal/providers/openai", false},
+		{"server forbids retired core", "internal/server", false, modulePrefix + "internal/core", false},
 
 		// runtime: composition root allowed to wire everything
 		{"runtime allows store", "internal/runtime", false, modulePrefix + "internal/store/sqlite", true},
@@ -95,13 +97,9 @@ func TestModularDAGRules(t *testing.T) {
 		{"backups forbids core", "internal/backups", false, modulePrefix + "internal/core", false},
 		{"backups forbids engine", "internal/backups", false, modulePrefix + "internal/engine", false},
 
-		// transitional core (retired in Phase 8)
-		{"core allows protocol", "internal/core", false, modulePrefix + "internal/protocol", true},
-		{"core allows kit", "internal/core", false, modulePrefix + "internal/kit", true},
-		{"core allows extracted module root", "internal/core", false, modulePrefix + "internal/auth", true},
-		{"core allows ops root", "internal/core", false, modulePrefix + "internal/ops", true},
-		{"core forbids extracted module subadapter", "internal/core", false, modulePrefix + "internal/providers/anthropic", false},
-		{"core forbids store", "internal/core", false, modulePrefix + "internal/store", false},
+		// retired internal/core layer cannot be resurrected
+		{"retired core forbids protocol", "internal/core", false, modulePrefix + "internal/protocol", false},
+		{"retired core forbids kit", "internal/core", false, modulePrefix + "internal/kit", false},
 	}
 
 	for _, c := range cases {

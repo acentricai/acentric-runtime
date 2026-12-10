@@ -1,4 +1,4 @@
-package core
+package engine
 
 // Projecting an actor's stored conversation into what its provider and account can be sent
 // ([HAR-014], [HAR-023]). Stored messages are never changed.
@@ -17,7 +17,9 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // messagePage is how many stored messages are read at once.
@@ -145,7 +147,7 @@ func compactionOrigin(c CompactionRecord, items []storedItem) string {
 //     block can be read;
 //   - an "all" one from another is opaque, and is passed over for an earlier one, or for the
 //     whole conversation when there is none.
-func selectCompaction(comps []CompactionRecord, provider, account string, summaryOf func(protocol.AssistantMessage) (string, bool)) (items []storedItem, keepFromSeq int64, adapted bool) {
+func selectCompaction(comps []CompactionRecord, provider, account string, summaryFn func(protocol.AssistantMessage) (string, bool)) (items []storedItem, keepFromSeq int64, adapted bool) {
 	skipped := false
 	for _, c := range comps {
 		items, legacy := decodeReplacement(c.Replacement)
@@ -169,7 +171,7 @@ func selectCompaction(comps []CompactionRecord, provider, account string, summar
 				if json.Unmarshal(item.Data, &am) != nil {
 					continue
 				}
-				if text, ok := summaryOf(am); ok {
+				if text, ok := summaryFn(am); ok {
 					return []storedItem{summaryItem(text)}, c.KeepFromSeq, true
 				}
 			}
@@ -181,10 +183,10 @@ func selectCompaction(comps []CompactionRecord, provider, account string, summar
 
 // projectHistory is the actor's conversation as target, on account and model, is sent it.
 // Its own answers stored before reasoningFrom are sent without their reasoning.
-func (h *Harness) projectHistory(ctx context.Context, actorID string, target ModelProvider, account, model string, reasoningFrom int64) (historyView, error) {
+func (h *Harness) projectHistory(ctx context.Context, actorID string, target providers.ModelProvider, account, model string, reasoningFrom int64) (historyView, error) {
 	var view historyView
 	comps, err := h.store.ListCompactions(ctx, actorID)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return view, err
 	}
 	if len(comps) > 0 {
@@ -221,7 +223,7 @@ func (h *Harness) projectHistory(ctx context.Context, actorID string, target Mod
 type projector struct {
 	h             *Harness
 	ctx           context.Context
-	target        ModelProvider
+	target        providers.ModelProvider
 	model         string
 	reasoningFrom int64
 
@@ -232,7 +234,7 @@ type projector struct {
 	keptCalls    map[string]bool
 }
 
-func (p *projector) push(seq int64, item storedItem, msg ConversationMessage) {
+func (p *projector) push(seq int64, item storedItem, msg providers.ConversationMessage) {
 	p.entries = append(p.entries, sentEntry{seq: seq, item: item, msg: msg})
 }
 
@@ -259,13 +261,13 @@ func (p *projector) add(seq int64, item storedItem) {
 			Parts []protocol.ContentPart `json:"parts,omitempty"`
 		}
 		_ = json.Unmarshal(item.Data, &m)
-		p.push(seq, item, ConversationMessage{Role: "user", Text: m.Text, Parts: p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target, p.model)})
+		p.push(seq, item, providers.ConversationMessage{Role: "user", Text: m.Text, Parts: p.h.hydratePartsForProvider(p.ctx, m.Parts, p.target, p.model)})
 	case itemSummary:
 		var m struct {
 			Text string `json:"text"`
 		}
 		_ = json.Unmarshal(item.Data, &m)
-		p.push(seq, item, ConversationMessage{Role: "user", Text: m.Text})
+		p.push(seq, item, providers.ConversationMessage{Role: "user", Text: m.Text})
 	case itemNative:
 		// Only the provider that wrote it is sent it: for another it says nothing.
 		var m struct {
@@ -275,7 +277,7 @@ func (p *projector) add(seq int64, item storedItem) {
 		if json.Unmarshal(item.Data, &m) != nil || m.Provider != p.target.Describe().ID || m.Message == nil {
 			return
 		}
-		p.push(seq, item, ConversationMessage{Role: "native", Native: m.Message})
+		p.push(seq, item, providers.ConversationMessage{Role: "native", Native: m.Message})
 	case itemTool:
 		var m struct {
 			ToolCallID string                 `json:"toolCallId"`
@@ -296,7 +298,7 @@ func (p *projector) add(seq int64, item storedItem) {
 				return
 			}
 		}
-		p.push(seq, item, ConversationMessage{
+		p.push(seq, item, providers.ConversationMessage{
 			Role:       "tool",
 			ToolCallID: id,
 			ToolName:   m.ToolName,
@@ -317,7 +319,7 @@ func (p *projector) add(seq int64, item storedItem) {
 			for _, c := range p.target.Read(am).ToolCalls {
 				p.keptCalls[c.ID] = true
 			}
-			p.push(seq, item, ConversationMessage{Role: "assistant", Assistant: &am})
+			p.push(seq, item, providers.ConversationMessage{Role: "assistant", Assistant: &am})
 			return
 		}
 		p.foreign = true
@@ -328,7 +330,7 @@ func (p *projector) add(seq int64, item storedItem) {
 				Text string `json:"text"`
 			}
 			_ = json.Unmarshal(summary.Data, &m)
-			p.push(seq, summary, ConversationMessage{Role: "user", Text: m.Text})
+			p.push(seq, summary, providers.ConversationMessage{Role: "user", Text: m.Text})
 			return
 		}
 		source, ok := p.h.registry.Get(am.Provider)
@@ -348,6 +350,6 @@ func (p *projector) add(seq int64, item storedItem) {
 		for _, c := range view.ToolCalls {
 			p.keptCalls[c.ID] = true
 		}
-		p.push(seq, item, ConversationMessage{Role: "assistant", Assistant: &encoded})
+		p.push(seq, item, providers.ConversationMessage{Role: "assistant", Assistant: &encoded})
 	}
 }
