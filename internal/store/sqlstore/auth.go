@@ -12,7 +12,6 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/kit"
-	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 func (s *Store) GetOwner(ctx context.Context) (*auth.OwnerRecord, error) {
@@ -292,5 +291,3 @@ func decodeKeyCursor(cursor string) (int64, string, error) {
 	}
 	return ts, parts[1], nil
 }
-
-var _ protocol.KeyScope

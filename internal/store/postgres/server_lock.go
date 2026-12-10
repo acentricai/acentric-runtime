@@ -38,12 +38,13 @@ type ServerLock struct {
 	db   *sql.DB
 	conn *sql.Conn
 
-	mu       sync.Mutex
-	lost     chan struct{}
-	lostOnce sync.Once
-	stop     chan struct{}
-	done     chan struct{}
-	released bool
+	mu          sync.Mutex
+	lost        chan struct{}
+	lostOnce    sync.Once
+	watchCtx    context.Context
+	cancelWatch context.CancelFunc
+	done        chan struct{}
+	released    bool
 }
 
 // AcquireServerLock takes the database for this server. While another server holds it, it is
@@ -67,7 +68,15 @@ func AcquireServerLock(ctx context.Context, dsn string, wait time.Duration) (*Se
 			return nil, err
 		}
 		if held {
-			l := &ServerLock{db: db, conn: conn, lost: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
+			watchCtx, cancelWatch := context.WithCancel(context.Background())
+			l := &ServerLock{
+				db:          db,
+				conn:        conn,
+				lost:        make(chan struct{}),
+				watchCtx:    watchCtx,
+				cancelWatch: cancelWatch,
+				done:        make(chan struct{}),
+			}
 			go l.watch()
 			return l, nil
 		}
@@ -114,29 +123,46 @@ func (l *ServerLock) watch() {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-l.stop:
+		case <-l.watchCtx.Done():
 			return
 		case <-ticker.C:
 		}
 		l.mu.Lock()
 		conn := l.conn
 		l.mu.Unlock()
-		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if conn == nil {
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(l.watchCtx, 5*time.Second)
 		err := conn.PingContext(checkCtx)
 		cancel()
 		if err == nil {
 			continue
 		}
+		if l.watchCtx.Err() != nil {
+			return
+		}
 		// The connection, and the lock with it, is gone: the lock is taken again, if no other
 		// server took it meanwhile. The broken connection is not given back to the pool.
+		l.mu.Lock()
+		if l.conn == conn {
+			l.conn = nil
+		}
+		l.mu.Unlock()
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		_ = conn.Close()
 		select {
-		case <-l.stop:
+		case <-l.watchCtx.Done():
 			return
 		case <-time.After(lockRetakeAfter):
 		}
-		again, held, err := tryLock(context.Background(), l.db)
+		again, held, err := tryLock(l.watchCtx, l.db)
+		if l.watchCtx.Err() != nil {
+			if again != nil {
+				_ = again.Close()
+			}
+			return
+		}
 		if err == nil && held {
 			l.mu.Lock()
 			l.conn = again
@@ -160,11 +186,17 @@ func (l *ServerLock) Release() error {
 	}
 	l.released = true
 	l.mu.Unlock()
-	close(l.stop)
+	l.cancelWatch()
 	<-l.done
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, _ = l.conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, serverLockID)
-	_ = l.conn.Close()
+	l.mu.Lock()
+	conn := l.conn
+	l.conn = nil
+	l.mu.Unlock()
+	if conn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, serverLockID)
+		_ = conn.Close()
+	}
 	return l.db.Close()
 }

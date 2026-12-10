@@ -249,8 +249,12 @@ func (s *Store) UpdateActor(ctx context.Context, actor engine.ActorRecord, expec
 	if n == 0 {
 		// Distinguish not_found from stale epoch conflict
 		var exists int
-		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM actors WHERE id = ?`, actor.ID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM actors WHERE id = ?`, actor.ID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
 			return engine.ActorRecord{}, kit.ErrNotFound
+		}
+		if err != nil {
+			return engine.ActorRecord{}, err
 		}
 		return engine.ActorRecord{}, fmt.Errorf("%w: stale actor epoch %d", kit.ErrConflict, expectedEpoch)
 	}
@@ -527,6 +531,17 @@ func (s *Store) AppendMessage(ctx context.Context, actorID, role string, data []
 		return protocol.ConversationEntry{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if s.dialect == DialectPostgres {
+		// Serialize concurrent per-actor appends under Postgres READ COMMITTED.
+		var locked int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM actors WHERE id = ? FOR UPDATE`, actorID).Scan(&locked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return protocol.ConversationEntry{}, kit.ErrNotFound
+			}
+			return protocol.ConversationEntry{}, err
+		}
+	}
 
 	var maxSeq int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM actor_messages WHERE actor_id = ?`, actorID).Scan(&maxSeq); err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/kit"
@@ -44,16 +45,20 @@ func (s *Store) DrainPendingInputs(ctx context.Context, actorID string, delivere
 	}
 
 	if len(items) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(items)), ", ")
+		args := make([]any, 0, 1+len(items))
+		args = append(args, deliveredAt)
 		for i := range items {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE actor_inputs SET status = 'delivered', delivered_at = ? WHERE id = ?`,
-				deliveredAt, items[i].ID,
-			); err != nil {
-				return nil, err
-			}
+			args = append(args, items[i].ID)
 			items[i].Status = "delivered"
 			d := deliveredAt
 			items[i].DeliveredAt = &d
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE actor_inputs SET status = 'delivered', delivered_at = ? WHERE id IN (`+placeholders+`)`,
+			args...,
+		); err != nil {
+			return nil, err
 		}
 	}
 
@@ -192,24 +197,14 @@ func (s *Store) ClearPendingToolCalls(ctx context.Context, actorID string) error
 // --- Tasks & Schedules ---
 
 func (s *Store) NextTaskID(ctx context.Context, actorID, prefix string) (string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO actor_task_counters (actor_id, prefix, seq) VALUES (?, ?, 1)
-		 ON CONFLICT(actor_id, prefix) DO UPDATE SET seq = actor_task_counters.seq + 1`,
-		actorID, prefix,
-	); err != nil {
-		return "", err
-	}
 	var seq int
-	if err := tx.QueryRowContext(ctx, `SELECT seq FROM actor_task_counters WHERE actor_id = ? AND prefix = ?`, actorID, prefix).Scan(&seq); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
+	err := s.db.QueryRowContext(ctx,
+		`INSERT INTO actor_task_counters (actor_id, prefix, seq) VALUES (?, ?, 1)
+		 ON CONFLICT(actor_id, prefix) DO UPDATE SET seq = actor_task_counters.seq + 1
+		 RETURNING seq`,
+		actorID, prefix,
+	).Scan(&seq)
+	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s%d", prefix, seq), nil

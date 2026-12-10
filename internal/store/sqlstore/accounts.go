@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -222,8 +223,18 @@ func (s *Store) CountAccountActors(ctx context.Context, accountID string) (int, 
 		if err := rows.Scan(&raw); err != nil {
 			return 0, err
 		}
-		if strings.Contains(raw, `"`+accountID+`"`) {
-			count++
+		if !strings.Contains(raw, accountID) {
+			continue
+		}
+		var accounts map[string]string
+		if err := json.Unmarshal([]byte(raw), &accounts); err != nil {
+			continue
+		}
+		for _, id := range accounts {
+			if id == accountID {
+				count++
+				break
+			}
 		}
 	}
 	return count, rows.Err()

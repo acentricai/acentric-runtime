@@ -2,7 +2,11 @@ package sqlstore
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
 // --- Session logs ---
@@ -36,6 +40,15 @@ func (s *Store) AppendSessionLog(ctx context.Context, actorID, stream string, en
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if s.dialect == DialectPostgres {
+		var locked int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM actors WHERE id = ? FOR UPDATE`, actorID).Scan(&locked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return kit.ErrNotFound
+			}
+			return err
+		}
+	}
 	var last int64
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(seq), 0) FROM actor_session_logs WHERE actor_id = ? AND stream = ?`,
