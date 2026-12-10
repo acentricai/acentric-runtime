@@ -268,7 +268,10 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
+	if s.deps.PublicURL == "" {
+		w.Header().Set("Vary", "Host, X-Forwarded-Proto")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write([]byte(text))
 }
@@ -279,11 +282,14 @@ func (s *Server) serverOf(r *http.Request) string {
 	if s.deps.PublicURL != "" {
 		return strings.TrimRight(s.deps.PublicURL, "/")
 	}
+	if r.Host == "" {
+		return ""
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); proto == "http" || proto == "https" {
+	if proto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); proto == "http" || proto == "https" {
 		scheme = proto
 	}
 	return scheme + "://" + r.Host
@@ -300,6 +306,8 @@ func (s *Server) handleDownloadMachineBinary(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("X-Content-SHA256", shaHex)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -316,6 +324,7 @@ func (s *Server) handleDownloadMachineBinarySHA256(w http.ResponseWriter, r *htt
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(shaHex + "  acentric-machine\n"))
 }

@@ -12,7 +12,10 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON framing)
+const (
+	maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON framing)
+	maxAuthBodyBytes = 64 << 10 // 64 KiB for unauthenticated auth/enrolment JSON endpoints
+)
 
 // Deps supplies narrow service interfaces to the HTTP server without coupling server to concrete implementations.
 type Deps struct {
@@ -223,15 +226,34 @@ func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	return decodeJSONLimit(w, r, dst, maxJSONBodyBytes)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, "request body exceeds size limit", nil)
+			return false
+		}
 		if errors.Is(err, io.EOF) {
 			writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "request body is required", nil)
 			return false
 		}
 		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "invalid JSON body: "+err.Error(), nil)
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, "request body exceeds size limit", nil)
+			return false
+		}
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "invalid JSON body: trailing data", nil)
 		return false
 	}
 	return true

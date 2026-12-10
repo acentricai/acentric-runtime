@@ -421,15 +421,21 @@ func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p pro
 		afterSeq = n
 	}
 
-	replay, liveCh, unsub, err := s.deps.Actors.SubscribeEvents(r.Context(), p, r.PathValue("actor"), afterSeq)
+	subCtx, cancelSub := context.WithCancel(r.Context())
+	defer cancelSub()
+	stopWatch := context.AfterFunc(s.streams, cancelSub)
+	defer stopWatch()
+
+	replay, liveCh, unsub, err := s.deps.Actors.SubscribeEvents(subCtx, p, r.PathValue("actor"), afterSeq)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	defer unsub()
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	// Check actual underlying flusher (not *answer's unconditional wrapper) before writing headers.
+	rc := http.NewResponseController(w)
+	if !supportsFlush(w) {
 		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "streaming unsupported", nil)
 		return
 	}
@@ -438,34 +444,50 @@ func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p pro
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	_ = rc.Flush()
+
+	const sseWriteTimeout = 10 * time.Second
+	writeSSE := func(fn func() error) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		err := fn()
+		if err == nil {
+			err = rc.Flush()
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+		return err == nil
+	}
 
 	var lastSeq = afterSeq
-	writeEvent := func(ev protocol.ActorEvent) bool {
-		if ev.Type == "message" && ev.Entry != nil {
-			if ev.Entry.Seq <= lastSeq {
+	writeRaw := func(evType string, seq int64, raw []byte) bool {
+		if evType == "message" && seq > 0 {
+			if seq <= lastSeq {
 				return true
 			}
-			lastSeq = ev.Entry.Seq
+			lastSeq = seq
+			return writeSSE(func() error {
+				_, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", seq, raw)
+				return err
+			})
 		}
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			return false
-		}
-		if ev.Type == "message" && ev.Entry != nil {
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", ev.Entry.Seq, raw); err != nil {
-				return false
-			}
-		} else {
-			if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", raw); err != nil {
-				return false
-			}
-		}
-		flusher.Flush()
-		return true
+		return writeSSE(func() error {
+			_, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", raw)
+			return err
+		})
 	}
 
 	for _, ev := range replay {
-		if !writeEvent(ev) {
+		if s.streams.Err() != nil || r.Context().Err() != nil {
+			return
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		var seq int64
+		if ev.Type == "message" && ev.Entry != nil {
+			seq = ev.Entry.Seq
+		}
+		if !writeRaw(ev.Type, seq, raw) {
 			return
 		}
 	}
@@ -485,23 +507,42 @@ func (s *Server) handleActorEvents(w http.ResponseWriter, r *http.Request, p pro
 		case <-s.streams.Done():
 			return
 		case <-beat.C:
-			if _, err := io.WriteString(w, ": alive\n\n"); err != nil {
+			if !writeSSE(func() error {
+				_, err := io.WriteString(w, ": alive\n\n")
+				return err
+			}) {
 				return
 			}
-			flusher.Flush()
 		case raw, open := <-liveCh:
 			if !open {
 				return
 			}
-			var ev protocol.ActorEvent
-			if err := json.Unmarshal(raw, &ev); err != nil {
+			var meta struct {
+				Type  string `json:"type"`
+				Entry *struct {
+					Seq int64 `json:"seq"`
+				} `json:"entry"`
+			}
+			if err := json.Unmarshal(raw, &meta); err != nil {
 				continue
 			}
-			if !writeEvent(ev) {
+			var seq int64
+			if meta.Type == "message" && meta.Entry != nil {
+				seq = meta.Entry.Seq
+			}
+			if !writeRaw(meta.Type, seq, raw) {
 				return
 			}
 		}
 	}
+}
+
+func supportsFlush(w http.ResponseWriter) bool {
+	if a := answerOf(w); a != nil {
+		w = a.ResponseWriter
+	}
+	_, ok := w.(http.Flusher)
+	return ok
 }
 
 func (s *Server) handleListActorStore(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
@@ -528,7 +569,14 @@ func (s *Server) handleGetActorBlob(w http.ResponseWriter, r *http.Request, p pr
 		writeDomainError(w, err)
 		return
 	}
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
 	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

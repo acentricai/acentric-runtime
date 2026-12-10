@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"net/http"
@@ -37,10 +38,11 @@ type Answered struct {
 // answer is the ResponseWriter each request is answered through: it keeps what is told of it.
 type answer struct {
 	http.ResponseWriter
-	status    int
-	requestID string
-	by        string
-	failed    error
+	status      int
+	wroteHeader bool
+	requestID   string
+	by          string
+	failed      error
 }
 
 func newRequestID() string {
@@ -64,8 +66,23 @@ func answerOf(w http.ResponseWriter) *answer {
 }
 
 func (a *answer) WriteHeader(code int) {
+	if a.wroteHeader {
+		return
+	}
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		a.ResponseWriter.WriteHeader(code)
+		return
+	}
 	a.status = code
+	a.wroteHeader = true
 	a.ResponseWriter.WriteHeader(code)
+}
+
+func (a *answer) Write(p []byte) (int, error) {
+	if !a.wroteHeader {
+		a.wroteHeader = true
+	}
+	return a.ResponseWriter.Write(p)
 }
 
 func (a *answer) Flush() {
@@ -79,7 +96,12 @@ func (a *answer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, errors.New("hijacking not supported")
 	}
-	return h.Hijack()
+	conn, rw, err := h.Hijack()
+	if err == nil && !a.wroteHeader {
+		a.status = http.StatusSwitchingProtocols
+		a.wroteHeader = true
+	}
+	return conn, rw, err
 }
 
 func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
@@ -89,28 +111,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	a := &answer{ResponseWriter: w, status: http.StatusOK, requestID: newRequestID()}
 	w.Header().Set("X-Request-Id", a.requestID)
+	defer func() {
+		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			a.failed = fmt.Errorf("panic: %v", rec)
+			if !a.wroteHeader {
+				writeError(a, http.StatusInternalServerError, protocol.ErrInternal, "internal server error", nil)
+			}
+		}
+		if a.failed != nil && s.deps.Report != nil {
+			s.deps.Report(a.failed, a.requestID)
+		}
+		if s.deps.Answered == nil {
+			return
+		}
+		route := r.Pattern
+		switch route {
+		case "GET /health", "GET /health/live", "GET /v1/health":
+			route = "health"
+		case "", "/":
+			route = "other"
+		}
+		s.deps.Answered(Answered{
+			Method:    r.Method,
+			Route:     route,
+			Status:    a.status,
+			Duration:  time.Since(start),
+			RequestID: a.requestID,
+			By:        a.by,
+		})
+	}()
 	s.mux.ServeHTTP(a, r)
-	if a.failed != nil && s.deps.Report != nil {
-		s.deps.Report(a.failed, a.requestID)
-	}
-	if s.deps.Answered == nil {
-		return
-	}
-	route := r.Pattern
-	switch route {
-	case "GET /health", "GET /health/live", "GET /v1/health":
-		route = "health"
-	case "", "/":
-		route = "other"
-	}
-	s.deps.Answered(Answered{
-		Method:    r.Method,
-		Route:     route,
-		Status:    a.status,
-		Duration:  time.Since(start),
-		RequestID: a.requestID,
-		By:        a.by,
-	})
 }
 
 // whose notes whose a request was, for what is told of it.

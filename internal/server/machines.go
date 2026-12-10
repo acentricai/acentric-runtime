@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -269,8 +270,12 @@ func (s *Server) handleIssueMachineToken(w http.ResponseWriter, r *http.Request,
 
 // handleEnrolMachine is intentionally unauthenticated; security is enforced via the one-time enrollment token.
 func (s *Server) handleEnrolMachine(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Machines == nil {
+		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "machines service unavailable", nil)
+		return
+	}
 	var req protocol.EnrolMachineRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSONLimit(w, r, &req, maxAuthBodyBytes) {
 		return
 	}
 	res, err := s.deps.Machines.Enrol(r.Context(), r.PathValue("machine"), req)
@@ -368,8 +373,14 @@ func (s *Server) handleStopMachineCommand(w http.ResponseWriter, r *http.Request
 func (s *Server) handleReadMachineFile(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	q := r.URL.Query()
 	path := q.Get("path")
-	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
-	maxBytes, _ := strconv.ParseInt(q.Get("max"), 10, 64)
+	from, ok := parseNonNegativeInt64(w, q.Get("from"), "from")
+	if !ok {
+		return
+	}
+	maxBytes, ok := parseNonNegativeInt64(w, q.Get("max"), "max")
+	if !ok {
+		return
+	}
 
 	data, totalSize, err := s.deps.Machines.ReadMachineFile(r.Context(), p, r.PathValue("machine"), path, from, maxBytes)
 	if err != nil {
@@ -377,6 +388,8 @@ func (s *Server) handleReadMachineFile(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("x-file-size", strconv.FormatInt(totalSize, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -385,16 +398,24 @@ func (s *Server) handleReadMachineFile(w http.ResponseWriter, r *http.Request, p
 func (s *Server) handleWriteMachineFile(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	q := r.URL.Query()
 	path := q.Get("path")
-	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
-
-	limited := io.LimitReader(r.Body, protocol.BundleFilePartBytes+1)
-	data, err := io.ReadAll(limited)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "failed reading body: "+err.Error(), nil)
+	from, ok := parseNonNegativeInt64(w, q.Get("from"), "from")
+	if !ok {
 		return
 	}
-	if len(data) > protocol.BundleFilePartBytes {
+	if r.ContentLength > protocol.BundleFilePartBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, "file chunk exceeds 8 MiB limit", nil)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, protocol.BundleFilePartBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, protocol.ErrTooLarge, "file chunk exceeds 8 MiB limit", nil)
+			return
+		}
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, "failed reading body: "+err.Error(), nil)
 		return
 	}
 
@@ -404,6 +425,18 @@ func (s *Server) handleWriteMachineFile(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func parseNonNegativeInt64(w http.ResponseWriter, raw, name string) (int64, bool) {
+	if raw == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		writeError(w, http.StatusBadRequest, protocol.ErrInvalidRequest, name+" must be a non-negative integer", nil)
+		return 0, false
+	}
+	return n, true
 }
 
 // idList is a list given as one value, separated by commas: none when it is empty.

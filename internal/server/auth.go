@@ -61,6 +61,10 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, protocol.ErrUnauthorized, "authentication required", nil)
 			return
 		}
+		if !s.allowCookieOrigin(r) {
+			writeError(w, http.StatusForbidden, protocol.ErrForbidden, "cross-origin cookie mutation rejected", nil)
+			return
+		}
 		p, err := s.deps.Auth.AuthenticateSession(r.Context(), cookie.Value)
 		if err != nil {
 			writeDomainError(w, err)
@@ -72,8 +76,12 @@ func (s *Server) requireAuth(next authedHandler) http.HandlerFunc {
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Auth == nil {
+		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "auth service unavailable", nil)
+		return
+	}
 	var req protocol.SetupRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSONLimit(w, r, &req, maxAuthBodyBytes) {
 		return
 	}
 	res, rawToken, err := s.deps.Auth.Setup(r.Context(), req)
@@ -81,13 +89,17 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	setSessionCookie(w, r, rawToken)
+	s.setSessionCookie(w, r, rawToken)
 	writeJSON(w, http.StatusCreated, res)
 }
 
 func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Auth == nil {
+		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "auth service unavailable", nil)
+		return
+	}
 	var req protocol.SignInRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSONLimit(w, r, &req, maxAuthBodyBytes) {
 		return
 	}
 	res, rawToken, err := s.deps.Auth.SignIn(r.Context(), req)
@@ -95,7 +107,7 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	setSessionCookie(w, r, rawToken)
+	s.setSessionCookie(w, r, rawToken)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -104,7 +116,7 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request, p protoco
 		writeDomainError(w, err)
 		return
 	}
-	clearSessionCookie(w, r)
+	s.clearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -193,30 +205,55 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request, p proto
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPS(r),
+		Secure:   s.isHTTPS(r),
 		MaxAge:   sessionCookieAge,
 	})
 }
 
-func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPS(r),
+		Secure:   s.isHTTPS(r),
 		MaxAge:   -1,
 	})
 }
 
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+func (s *Server) isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.deps.PublicURL)), "https://") {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
+}
+
+// allowCookieOrigin rejects cross-origin browser mutations (e.g. sibling subdomains or localhost
+// ports where SameSite=Lax still attaches cookies) when an Origin header is present.
+func (s *Server) allowCookieOrigin(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	if origin == "" {
+		return true
+	}
+	expected := s.serverOf(r)
+	if expected == "" {
+		return false
+	}
+	return strings.EqualFold(origin, expected)
 }
