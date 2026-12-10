@@ -19,7 +19,10 @@ import (
 	"time"
 )
 
-var prModeLineRe = regexp.MustCompile(`(?im)^\s*(?:-\s*)?mode\s*:\s*` + "`?" + `(refactor|fix|spec|chore)` + "`?" + `\s*$`)
+var (
+	prModeLineRe     = regexp.MustCompile(`(?im)^\s*(?:-\s*)?mode\s*:\s*` + "`?" + `(refactor|fix|spec|chore)` + "`?" + `\s*$`)
+	releaseVersionRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+)
 
 type targetPlatform struct {
 	goos   string
@@ -134,9 +137,9 @@ func cmdPRGate(args []string) error {
 
 	files, diffErr := gitChangedFiles(*base)
 
-	writeReport := func(passed bool, lintSummary string, gateErr error) {
+	writeReport := func(passed bool, lintSummary string, gateErr error) error {
 		if *reportOut == "" {
-			return
+			return nil
 		}
 		msg := ""
 		if gateErr != nil {
@@ -151,37 +154,52 @@ func cmdPRGate(args []string) error {
 			LintSummary: lintSummary,
 			Duration:    time.Since(start).Round(time.Millisecond).String(),
 		})
-		_ = os.WriteFile(*reportOut, []byte(md), 0o644)
+		if dir := filepath.Dir(*reportOut); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create report dir: %w", err)
+			}
+		}
+		if err := os.WriteFile(*reportOut, []byte(md), 0o644); err != nil {
+			return fmt.Errorf("write report %s: %w", *reportOut, err)
+		}
+		return nil
 	}
 
 	switch resolvedMode {
 	case "refactor", "fix", "spec", "chore":
 	default:
 		err := fmt.Errorf("missing or invalid PR Change Mode %q: include 'Mode: refactor | fix | spec | chore' in the PR body or pass --mode", resolvedMode)
-		writeReport(false, "", err)
+		if werr := writeReport(false, "", err); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", werr)
+		}
 		return err
 	}
 
 	if diffErr != nil {
 		err := fmt.Errorf("git diff against %s: %w", *base, diffErr)
-		writeReport(false, "", err)
+		if werr := writeReport(false, "", err); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", werr)
+		}
 		return err
 	}
 
 	fmt.Printf("==> PR gate: mode=%s changed_files=%d base=%s\n", resolvedMode, len(files), *base)
 	if err := enforcePRMode(resolvedMode, files); err != nil {
-		writeReport(false, "", err)
+		if werr := writeReport(false, "", err); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", werr)
+		}
 		return err
 	}
 	fmt.Println("==> PR scope policy: OK")
 
 	lintSummary, err := cmdCheck()
 	if err != nil {
-		writeReport(false, lintSummary, err)
+		if werr := writeReport(false, lintSummary, err); werr != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", werr)
+		}
 		return err
 	}
-	writeReport(true, lintSummary, nil)
-	return nil
+	return writeReport(true, lintSummary, nil)
 }
 
 func enforcePRMode(mode string, files []string) error {
@@ -283,8 +301,8 @@ func cmdRelease(args []string) error {
 		return err
 	}
 
-	if *channel != "nightly" && *channel != "prod" {
-		return fmt.Errorf("invalid channel %q (expected nightly or prod)", *channel)
+	if err := validateReleaseArgs(*channel, *version, *outDir); err != nil {
+		return err
 	}
 
 	if err := os.RemoveAll(*outDir); err != nil {
@@ -328,6 +346,24 @@ func cmdRelease(args []string) error {
 	return nil
 }
 
+func validateReleaseArgs(channel, version, outDir string) error {
+	if channel != "nightly" && channel != "prod" {
+		return fmt.Errorf("invalid channel %q (expected nightly or prod)", channel)
+	}
+	if !releaseVersionRe.MatchString(version) {
+		return fmt.Errorf("invalid version %q (must match %s)", version, releaseVersionRe.String())
+	}
+	trimmedOut := strings.TrimSpace(outDir)
+	if trimmedOut == "" {
+		return fmt.Errorf("invalid out dir %q: must be non-empty", outDir)
+	}
+	cleanOut := filepath.Clean(trimmedOut)
+	if cleanOut == "." || cleanOut == ".." || cleanOut == string(os.PathSeparator) || cleanOut == filepath.VolumeName(cleanOut)+string(os.PathSeparator) {
+		return fmt.Errorf("refusing to wipe unsafe output directory %q", outDir)
+	}
+	return nil
+}
+
 func checkGofmt() error {
 	var out bytes.Buffer
 	cmd := exec.Command("gofmt", "-l", ".")
@@ -344,8 +380,13 @@ func checkGofmt() error {
 }
 
 func gitChangedFiles(base string) ([]string, error) {
+	if strings.TrimSpace(base) == "" || strings.HasPrefix(base, "-") {
+		return nil, fmt.Errorf("invalid git base ref %q", base)
+	}
 	var out bytes.Buffer
-	cmd := exec.Command("git", "diff", "--name-only", base+"...HEAD")
+	// Disable rename detection so moved/deleted specs or conformance files always
+	// surface under their original paths for PR scope enforcement and spec diffing.
+	cmd := exec.Command("git", "diff", "--name-only", "--no-renames", base+"...HEAD")
 	cmd.Stdout = &out
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

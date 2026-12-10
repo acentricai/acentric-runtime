@@ -118,12 +118,13 @@ func renderPRReport(in prReportInput) string {
 func diffSpecClauses(base string, changedFiles []string) (added, modified, removed []specClause) {
 	baseClauses := map[string]specClause{}
 	headClauses := map[string]specClause{}
+	baseRef := gitMergeBase(base)
 
 	for _, f := range changedFiles {
 		if !strings.HasPrefix(f, "specs/") || !strings.HasSuffix(f, ".md") || f == "specs/README.md" {
 			continue
 		}
-		if raw, err := gitShowFile(base, f); err == nil {
+		if raw, err := gitShowFile(baseRef, f); err == nil {
 			for _, c := range parseClauses(f, raw) {
 				baseClauses[c.ID] = c
 			}
@@ -182,6 +183,22 @@ func parseClauses(file, content string) []specClause {
 	return out
 }
 
+func gitMergeBase(base string) string {
+	if strings.TrimSpace(base) == "" || strings.HasPrefix(base, "-") {
+		return base
+	}
+	var out bytes.Buffer
+	cmd := exec.Command("git", "merge-base", base, "HEAD")
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return base
+	}
+	if sha := strings.TrimSpace(out.String()); sha != "" {
+		return sha
+	}
+	return base
+}
+
 func gitShowFile(ref, path string) (string, error) {
 	var out bytes.Buffer
 	cmd := exec.Command("git", "show", ref+":"+filepath.ToSlash(path))
@@ -217,12 +234,18 @@ func classifyLayer(f string) string {
 	}
 	switch parts[0] {
 	case "internal":
-		if len(parts) >= 3 && parts[1] == "store" {
+		if len(parts) >= 4 && parts[1] == "store" {
 			return "internal/store/" + parts[2]
 		}
-		return "internal/" + parts[1]
+		if len(parts) >= 3 {
+			return "internal/" + parts[1]
+		}
+		return "internal"
 	case "cmd", "tools", "sdk":
-		return parts[0] + "/" + parts[1]
+		if len(parts) >= 3 {
+			return parts[0] + "/" + parts[1]
+		}
+		return parts[0]
 	default:
 		return parts[0]
 	}

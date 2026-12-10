@@ -1,6 +1,13 @@
 package main
 
-import "testing"
+import (
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestModularDAGRules(t *testing.T) {
 	cases := []struct {
@@ -17,6 +24,7 @@ func TestModularDAGRules(t *testing.T) {
 
 		// kit: shared kernel (protocol + pure stdlib only)
 		{"kit allows protocol", "internal/kit", false, modulePrefix + "internal/protocol", true},
+		{"kit forbids third-party", "internal/kit", false, "golang.org/x/crypto/argon2", false},
 		{"kit forbids core", "internal/kit", false, modulePrefix + "internal/core", false},
 		{"kit forbids engine", "internal/kit", false, modulePrefix + "internal/engine", false},
 		{"kit forbids providers", "internal/kit", false, modulePrefix + "internal/providers", false},
@@ -100,6 +108,17 @@ func TestModularDAGRules(t *testing.T) {
 		// retired internal/core layer cannot be resurrected
 		{"retired core forbids protocol", "internal/core", false, modulePrefix + "internal/protocol", false},
 		{"retired core forbids kit", "internal/core", false, modulePrefix + "internal/kit", false},
+
+		// unregistered internal layer fails closed
+		{"unregistered layer fails closed", "internal/rogue", false, "strings", false},
+		{"unregistered layer forbids protocol", "internal/rogue", false, modulePrefix + "internal/protocol", false},
+
+		// conformance black-box boundary
+		{"conformance root allows protocol", "conformance", true, modulePrefix + "internal/protocol", true},
+		{"conformance root allows harness", "conformance", true, modulePrefix + "conformance/harness", true},
+		{"conformance root forbids engine", "conformance", true, modulePrefix + "internal/engine", false},
+		{"conformance subpkg forbids kit", "conformance/machines", true, modulePrefix + "internal/kit", false},
+		{"conformance harness allows engine", "conformance/harness", false, modulePrefix + "internal/engine", true},
 	}
 
 	for _, c := range cases {
@@ -109,5 +128,88 @@ func TestModularDAGRules(t *testing.T) {
 				t.Errorf("%s importing %s: allowed=%v, want %v (reason=%q)", c.pkg, c.imp, reason == "", c.ok, reason)
 			}
 		})
+	}
+}
+
+func TestCheckFileHygiene(t *testing.T) {
+	src := `package sample
+
+import (
+	"fmt"
+	stdlog "log"
+	goos "os"
+)
+
+func bad() {
+	goos.Exit(1)
+	fmt.Println("hi")
+	stdlog.Fatalln("boom")
+	stdlog.Panicf("oops %d", 1)
+	_ = fmt.Sprintf("allowed")
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "internal/sample/bad.go", src, 0)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := checkFileHygiene(fset, "internal/sample/bad.go", file)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 hygiene violations, got %d: %v", len(got), got)
+	}
+
+	// Local variable named log without importing stdlib "log" must not false-positive.
+	cleanSrc := `package sample
+
+type logger struct{}
+func (logger) Print(string) {}
+func ok() {
+	var log logger
+	log.Print("local logger method is fine")
+}
+`
+	cleanFile, err := parser.ParseFile(fset, "internal/sample/ok.go", cleanSrc, 0)
+	if err != nil {
+		t.Fatalf("parse clean: %v", err)
+	}
+	if got := checkFileHygiene(fset, "internal/sample/ok.go", cleanFile); len(got) != 0 {
+		t.Fatalf("expected 0 violations for local var, got %v", got)
+	}
+}
+
+func TestCheckSpecTraceability(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "specs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "conformance"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	specMD := "# Area\n- [AREA-001] First clause\n  - [AREA-002] Indented clause\n```md\n- [AREA-001] Duplicate inside fence must be ignored\n```\n- [AREA-001] Real duplicate\n"
+	if err := os.WriteFile(filepath.Join(root, "specs", "area.md"), []byte(specMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testGo := "package conf\nfunc f() {\n\tharness.Spec(t, \"AREA-001\")\n\tharness.Spec(t, \"AREA-002\")\n\tharness.Spec(t, \"AREA-999\")\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "conformance", "area_test.go"), []byte(testGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	violations, summary, err := checkSpecTraceability(root)
+	if err != nil {
+		t.Fatalf("checkSpecTraceability: %v", err)
+	}
+	if summary != "specs: 2/2 clauses covered by conformance" {
+		t.Fatalf("unexpected summary %q", summary)
+	}
+	if len(violations) != 2 {
+		t.Fatalf("expected 2 violations (duplicate + unknown), got %v", violations)
+	}
+	joined := strings.Join(violations, "\n")
+	if !strings.Contains(joined, "duplicate spec clause ID AREA-001") {
+		t.Errorf("missing duplicate violation in %q", joined)
+	}
+	if !strings.Contains(joined, `unknown spec clause "AREA-999"`) {
+		t.Errorf("missing unknown clause violation in %q", joined)
 	}
 }

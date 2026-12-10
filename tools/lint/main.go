@@ -128,12 +128,17 @@ func checkGoRules(root string) ([]string, error) {
 		rel = filepath.ToSlash(rel)
 		isTest := strings.HasSuffix(rel, "_test.go")
 
-		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		pkgDir := filepath.ToSlash(filepath.Dir(rel))
+		checkHygiene := strings.HasPrefix(pkgDir, "internal/") && !isTest
+		parseMode := parser.ImportsOnly
+		if checkHygiene {
+			parseMode = 0
+		}
+
+		file, err := parser.ParseFile(fset, path, nil, parseMode)
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", rel, err)
 		}
-
-		pkgDir := filepath.ToSlash(filepath.Dir(rel))
 
 		// 1. Package dependency DAG rules.
 		for _, imp := range file.Imports {
@@ -148,31 +153,8 @@ func checkGoRules(root string) ([]string, error) {
 		}
 
 		// 2. AST hygiene rules for production internal/ code.
-		if strings.HasPrefix(pkgDir, "internal/") && !isTest {
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				ident, ok := sel.X.(*ast.Ident)
-				if !ok {
-					return true
-				}
-				pos := fset.Position(call.Pos())
-				switch {
-				case ident.Name == "os" && sel.Sel.Name == "Exit":
-					violations = append(violations, fmt.Sprintf("%s:%d: os.Exit is forbidden in internal/ packages; return an error instead", rel, pos.Line))
-				case ident.Name == "fmt" && (sel.Sel.Name == "Print" || sel.Sel.Name == "Println" || sel.Sel.Name == "Printf"):
-					violations = append(violations, fmt.Sprintf("%s:%d: fmt.%s is forbidden in internal/ packages; use log/slog", rel, pos.Line, sel.Sel.Name))
-				case ident.Name == "log" && (sel.Sel.Name == "Print" || sel.Sel.Name == "Println" || sel.Sel.Name == "Printf" || sel.Sel.Name == "Fatal" || sel.Sel.Name == "Fatalf"):
-					violations = append(violations, fmt.Sprintf("%s:%d: log.%s is forbidden in internal/ packages; use log/slog", rel, pos.Line, sel.Sel.Name))
-				}
-				return true
-			})
+		if checkHygiene {
+			violations = append(violations, checkFileHygiene(fset, rel, file)...)
 		}
 
 		return nil
@@ -188,7 +170,7 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 	}
 
 	// Rule A: conformance suites (outside conformance/harness) must stay strictly black-box.
-	if strings.HasPrefix(pkgDir, "conformance") && pkgDir != "conformance/harness" && !strings.HasPrefix(pkgDir, "conformance/harness/") {
+	if (pkgDir == "conformance" || strings.HasPrefix(pkgDir, "conformance/")) && pkgDir != "conformance/harness" && !strings.HasPrefix(pkgDir, "conformance/harness/") {
 		if internalTarget != "" {
 			if internalTarget != "internal/protocol" &&
 				!strings.HasPrefix(internalTarget, "internal/protocol/") &&
@@ -232,6 +214,10 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 			if targetLayer != "protocol" && targetLayer != "kit" {
 				return fmt.Sprintf("internal/kit is the shared kernel and cannot import %q; only internal/protocol is allowed", targetLayer)
 			}
+			return ""
+		}
+		if isThirdPartyImport(impPath) {
+			return "internal/kit is the shared kernel and may import Go stdlib and internal/protocol only"
 		}
 
 	case "engine":
@@ -287,20 +273,90 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 		return ""
 
 	default:
-		if independentModules[layer] && internalTarget != "" {
-			targetLayer := internalLayer(internalTarget)
-			if targetLayer != "protocol" && targetLayer != "kit" && targetLayer != layer {
-				return fmt.Sprintf("independent module internal/%s cannot import %q; only internal/protocol, internal/kit, and internal/%s are allowed", layer, internalTarget, layer)
+		switch {
+		case independentModules[layer]:
+			if internalTarget != "" {
+				targetLayer := internalLayer(internalTarget)
+				if targetLayer != "protocol" && targetLayer != "kit" && targetLayer != layer {
+					return fmt.Sprintf("independent module internal/%s cannot import %q; only internal/protocol, internal/kit, and internal/%s are allowed", layer, internalTarget, layer)
+				}
 			}
-		} else if substrateAdapters[layer] && internalTarget != "" {
-			targetLayer := internalLayer(internalTarget)
-			if targetLayer != "protocol" && targetLayer != "kit" && targetLayer != layer {
-				return fmt.Sprintf("substrate adapter internal/%s cannot import %q; only internal/protocol, internal/kit, and internal/%s are allowed", layer, internalTarget, layer)
+		case substrateAdapters[layer]:
+			if internalTarget != "" {
+				targetLayer := internalLayer(internalTarget)
+				if targetLayer != "protocol" && targetLayer != "kit" && targetLayer != layer {
+					return fmt.Sprintf("substrate adapter internal/%s cannot import %q; only internal/protocol, internal/kit, and internal/%s are allowed", layer, internalTarget, layer)
+				}
 			}
+		default:
+			return fmt.Sprintf("unregistered internal layer %q; register its architectural boundary in tools/lint/main.go", layer)
 		}
 	}
 
 	return ""
+}
+
+func checkFileHygiene(fset *token.FileSet, rel string, file *ast.File) []string {
+	// Resolve local identifier names (including aliases) for watched stdlib packages.
+	watched := map[string]string{} // localIdent -> stdlib import path
+	for _, imp := range file.Imports {
+		impPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		if impPath != "os" && impPath != "fmt" && impPath != "log" {
+			continue
+		}
+		localName := impPath
+		if imp.Name != nil {
+			if imp.Name.Name == "_" || imp.Name.Name == "." {
+				continue
+			}
+			localName = imp.Name.Name
+		}
+		watched[localName] = impPath
+	}
+	if len(watched) == 0 {
+		return nil
+	}
+
+	var violations []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		impPath, ok := watched[ident.Name]
+		if !ok {
+			return true
+		}
+		pos := fset.Position(call.Pos())
+		switch impPath {
+		case "os":
+			if sel.Sel.Name == "Exit" {
+				violations = append(violations, fmt.Sprintf("%s:%d: os.Exit is forbidden in internal/ packages; return an error instead", rel, pos.Line))
+			}
+		case "fmt":
+			if sel.Sel.Name == "Print" || sel.Sel.Name == "Println" || sel.Sel.Name == "Printf" {
+				violations = append(violations, fmt.Sprintf("%s:%d: fmt.%s is forbidden in internal/ packages; use log/slog", rel, pos.Line, sel.Sel.Name))
+			}
+		case "log":
+			switch sel.Sel.Name {
+			case "Print", "Println", "Printf", "Fatal", "Fatalf", "Fatalln", "Panic", "Panicf", "Panicln":
+				violations = append(violations, fmt.Sprintf("%s:%d: log.%s is forbidden in internal/ packages; use log/slog", rel, pos.Line, sel.Sel.Name))
+			}
+		}
+		return true
+	})
+	return violations
 }
 
 func internalLayer(relPkg string) string {
@@ -347,14 +403,15 @@ func checkSpecTraceability(root string) ([]string, string, error) {
 			rel = filepath.ToSlash(rel)
 			inFence := false
 			for _, line := range strings.Split(string(data), "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "```") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "```") {
 					inFence = !inFence
 					continue
 				}
 				if inFence {
 					continue
 				}
-				for _, m := range specClauseDeclRe.FindAllStringSubmatch(line, -1) {
+				for _, m := range specClauseDeclRe.FindAllStringSubmatch(trimmed, -1) {
 					id := m[1]
 					if prev, dup := defined[id]; dup {
 						violations = append(violations, fmt.Sprintf("%s: duplicate spec clause ID %s (already defined in %s)", rel, id, prev))
