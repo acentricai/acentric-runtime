@@ -21,19 +21,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/agents"
-	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
 	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/executors"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
-	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/machines/hub"
-	"github.com/acentricai/acentric-runtime/internal/machines/install"
 	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
@@ -45,7 +41,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/providers/fake"
 	"github.com/acentricai/acentric-runtime/internal/providers/fireworks"
 	"github.com/acentricai/acentric-runtime/internal/providers/openai"
-	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/runtime"
 	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlstore"
@@ -379,34 +375,9 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		}
 		modelProviders = append(modelProviders, cp)
 	}
-	rt.registry = providers.NewRegistry(modelProviders...)
+	rt.log = &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(rt.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	authSvc, setupToken, err := auth.NewService(store, "", rt.Now)
-	if err != nil {
-		t.Fatalf("init auth service: %v", err)
-	}
-	accountSvc := providers.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
-	agentSvc := agents.NewService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
-	actorSvc := engine.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
-	settingsSvc := ops.NewSettingsService(store, sealer, func(k string) string {
-		rt.envMu.Lock()
-		defer rt.envMu.Unlock()
-		return rt.envMap[k]
-	}, rt.Now)
-	mcpClient := mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: opts.BlockPrivateMCP})
-	harnessSvc := engine.NewHarness(
-		store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, actorSvc, settingsSvc,
-		quickjs.New(), mcpClient, rt.searchClient,
-		rt.Now, engine.HarnessOptions{
-			MaxRetries:         3,
-			InitialBackoff:     5 * time.Millisecond,
-			MaxBackoff:         20 * time.Millisecond,
-			MaxConcurrentTurns: opts.MaxConcurrentTurns,
-			DefaultTaskWait:    opts.DefaultTaskWait,
-			TaskFloor:          opts.TaskFloor,
-		},
-	)
-	machineHub := hub.NewHub()
 	fakeSandbox := sandbox.NewFakeProvider()
 	boatOpts := sandbox.BoatOptions{
 		BaseURL:      opts.BoatURL,
@@ -414,88 +385,89 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		StartTimeout: 5 * time.Second,
 		SaveTimeout:  5 * time.Second,
 	}
-	sandboxReg := machines.NewSandboxProviderRegistry(sandbox.NewBoatProvider(boatOpts), fakeSandbox)
-	machineSvc := machines.NewMachineService(store, sealer, machineHub, sandboxReg, "", rt.Now)
-	harnessSvc.SetMachines(machineSvc)
-	machineHub.Bind(machineSvc, harnessSvc)
-
 	releaseFeed := ops.NewStaticReleaseFeed(
 		protocol.ReleaseInfo{Version: "0.2.0-nightly", Channel: protocol.Channel, Notes: "Bug fixes & faster daemon upgrades", PublishedAt: rt.Now().UnixMilli()},
 		protocol.ReleaseInfo{Version: "0.3.0-nightly", Channel: protocol.Channel, Notes: "Next release", PublishedAt: rt.Now().UnixMilli()},
 	)
 	binaryProv := ops.NewMemoryBinaryProvider()
-	opsSvc := ops.NewOpsService(store, sealer, machineHub, releaseFeed, binaryProv, rt.Now)
-	opsSvc.SetActorDeleter(func(ctx context.Context, actorID string) error {
-		return actorSvc.DeleteActor(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, actorID, true)
-	})
+	var updater ops.UpdaterBridge
 	if opts.UpdaterDir != "" {
-		opsSvc.SetUpdater(ops.NewUpdaterFolder(opts.UpdaterDir, rt.Now))
+		updater = ops.NewUpdaterFolder(opts.UpdaterDir, rt.Now)
 	}
-	metricsReg := ops.NewMetrics(func(ctx context.Context) (protocol.EngineStats, error) {
-		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
-	})
-	rt.log = &lockedBuffer{}
-	logger := slog.New(slog.NewTextHandler(rt.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	told := ops.NewObserving(logger, metricsReg)
-	opsSvc.SetModelUsageHook(told.ModelCalled)
-	actorSvc.SetObserver(told.Observer())
-	authSvc.SetAudit(opsSvc)
-	accountSvc.SetAudit(opsSvc)
-	agentSvc.SetAudit(opsSvc)
-	actorSvc.SetAudit(opsSvc)
-	settingsSvc.SetAudit(opsSvc)
-	harnessSvc.SetOps(opsSvc, opsSvc)
-	machineSvc.SetOps(opsSvc, binaryProv)
-
-	rt.actorSvc = actorSvc
-	rt.harnessSvc = harnessSvc
-	rt.settingsSvc = settingsSvc
-	rt.machineSvc = machineSvc
-	rt.machineHub = machineHub
-	rt.fakeSandbox = fakeSandbox
-	rt.opsSvc = opsSvc
+	var bcfg *runtime.BackupsConfig
 	if opts.Backups != nil {
-		rt.backups = startBackups(t, rt, opts, backupStore, sealer, masterKey, opsSvc, metricsReg, logger)
+		bcfg = backupsConfig(t, rt, opts, backupStore, masterKey, logger)
 	}
+
+	coreRT, err := runtime.New(context.Background(), runtime.Config{
+		Store:     store,
+		Blobs:     rt.blobs,
+		Bus:       rt.bus,
+		Sealer:    sealer,
+		Executor:  rt.fakeExec,
+		MCP:       mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: opts.BlockPrivateMCP}),
+		Search:    rt.searchClient,
+		Providers: modelProviders,
+		SandboxProviders: []machines.SandboxProvider{
+			sandbox.NewBoatProvider(boatOpts),
+			fakeSandbox,
+		},
+		AccountRefs:    rt.actorRefs,
+		ReleaseFeed:    releaseFeed,
+		BinaryProvider: binaryProv,
+		Updater:        updater,
+		Backups:        bcfg,
+		Getenv: func(k string) string {
+			rt.envMu.Lock()
+			defer rt.envMu.Unlock()
+			return rt.envMap[k]
+		},
+		Now:    rt.Now,
+		Logger: logger,
+		HarnessOptions: engine.HarnessOptions{
+			MaxRetries:         3,
+			InitialBackoff:     5 * time.Millisecond,
+			MaxBackoff:         20 * time.Millisecond,
+			MaxConcurrentTurns: opts.MaxConcurrentTurns,
+			DefaultTaskWait:    opts.DefaultTaskWait,
+			TaskFloor:          opts.TaskFloor,
+		},
+	})
+	if err != nil {
+		t.Fatalf("init runtime: %v", err)
+	}
+	if coreRT.Backups != nil {
+		coreRT.Backups.Start(context.Background())
+		t.Cleanup(coreRT.Backups.Close)
+	}
+
+	rt.registry = coreRT.Registry
+	rt.actorSvc = coreRT.Actors
+	rt.harnessSvc = coreRT.Harness
+	rt.settingsSvc = coreRT.Settings
+	rt.machineSvc = coreRT.Machines
+	rt.machineHub = coreRT.MachineHub
+	rt.fakeSandbox = fakeSandbox
+	rt.opsSvc = coreRT.Ops
+	rt.backups = coreRT.Backups
 	rt.releaseFeed = releaseFeed
 	rt.binaryProv = binaryProv
 
-	ts := httptest.NewServer(server.New(server.Deps{
-		InstallScript: install.Script,
-		Auth:          authSvc,
-		Accounts:      accountSvc,
-		Agents:        agentSvc,
-		Actors:        actorSvc,
-		Harness:       harnessSvc,
-		Settings:      settingsSvc,
-		Machines:      machineSvc,
-		MachineWS:     machineHub,
-		Ops:           opsSvc,
-		Backups:       rt.backupsDep(),
-		Answered: func(a server.Answered) {
-			told.Answered(a.Method, a.Route, a.Status, a.Duration, a.RequestID, a.By)
-		},
-		Report:    told.Failed,
+	ts := httptest.NewServer(coreRT.NewServer(runtime.ServerOptions{
 		KeepAlive: opts.KeepAlive,
-		Ready: func(ctx context.Context) []string {
-			if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, kit.ErrNotFound) {
-				return []string{"its database does not answer: " + err.Error()}
-			}
-			return nil
-		},
 	}))
 	t.Cleanup(ts.Close)
 	// The providers' own processes are stopped once the server is.
 	t.Cleanup(rt.registry.Close)
 
-	metricsTS := httptest.NewServer(metricsReg.Handler())
+	metricsTS := httptest.NewServer(coreRT.MetricsHandler())
 	t.Cleanup(metricsTS.Close)
 	// Builds under way are stopped before the servers they use go.
-	t.Cleanup(machineSvc.Close)
+	t.Cleanup(rt.machineSvc.Close)
 
 	rt.BaseURL = ts.URL
 	rt.MetricsURL = metricsTS.URL
-	rt.SetupToken = setupToken
+	rt.SetupToken = coreRT.SetupToken
 	rt.ts = ts
 	rt.metricsTS = metricsTS
 	rt.Client = rt.NewClient(t)

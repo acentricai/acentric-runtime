@@ -19,16 +19,14 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/backups"
-	"github.com/acentricai/acentric-runtime/internal/kit"
-	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/runtime"
 	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
 
-// startBackups is a runtime's own backups, as a server's are, of the folder its database is in.
-func startBackups(t *testing.T, rt *Runtime, opts RuntimeOptions, store backups.SettingsStore, sealer kit.Sealer, key []byte, opsSvc *ops.OpsService, metrics *ops.Metrics, logger *slog.Logger) *backups.Control {
+// backupsConfig builds the runtime.BackupsConfig for a conformance Runtime's SQLite data directory.
+func backupsConfig(t *testing.T, rt *Runtime, opts RuntimeOptions, store backups.SettingsStore, key []byte, logger *slog.Logger) *runtime.BackupsConfig {
 	t.Helper()
 	if opts.DBPath == "" || opts.PostgresDSN != "" {
 		t.Fatal("a runtime's own backups are of a database in a folder: give DBPath")
@@ -56,40 +54,18 @@ func startBackups(t *testing.T, rt *Runtime, opts RuntimeOptions, store backups.
 			keys = append(keys, backups.KeyOf(old))
 		}
 	}
-	c := backups.NewControl(backups.ControlOptions{
-		Store:  store,
-		Sealer: sealer,
-		Env:    env,
+	return &runtime.BackupsConfig{
+		Store: store,
+		Env:   env,
 		Base: backups.Options{
 			Data:    data,
 			Dir:     dir,
 			Version: protocol.Version,
 			Keys:    keys,
-			Audit: func(ctx context.Context, by protocol.Principal, action, name string, detail map[string]any) {
-				opsSvc.RecordAudit(ctx, by, action, "backup", name, "", detail)
-			},
-			Failed: metrics.BackupFailed,
-			Now:    rt.Now,
-			Log:    logger,
+			Now:     rt.Now,
+			Log:     logger,
 		},
-		Configured: func(ctx context.Context, by protocol.Principal, detail map[string]any) {
-			opsSvc.RecordAudit(ctx, by, "backup.configured", "backup_settings", "default", "", detail)
-		},
-	})
-	if err := c.Load(context.Background()); err != nil {
-		t.Fatalf("load backups: %v", err)
 	}
-	c.Start(context.Background())
-	t.Cleanup(c.Close)
-	return c
-}
-
-// backupsDep is the runtime's backups, for its API: nil when it takes none.
-func (r *Runtime) backupsDep() server.Backups {
-	if r.backups == nil {
-		return nil
-	}
-	return r.backups
 }
 
 // TickBackups takes the runtime's scheduled backup when it is due, at its clock.

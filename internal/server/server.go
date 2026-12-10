@@ -8,26 +8,23 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/kit"
-	"github.com/acentricai/acentric-runtime/internal/machines"
-	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 const maxJSONBodyBytes = 25 << 20 // 25 MiB (covers 20 MiB agent bundles + JSON framing)
 
-// Deps supplies core services to the HTTP server without coupling server to concrete adapters.
+// Deps supplies narrow service interfaces to the HTTP server without coupling server to concrete implementations.
 type Deps struct {
 	Auth      AuthService
 	Accounts  AccountService
 	Agents    AgentService
-	Actors    *engine.ActorService
-	Harness   *engine.Harness
-	Settings  *ops.SettingsService
-	Machines  *machines.MachineService
+	Actors    ActorService
+	Harness   HarnessService
+	Settings  SettingsService
+	Machines  MachineService
 	MachineWS MachineConnector
-	Ops       *ops.OpsService
+	Ops       OpsService
 	// Backups is the server's own backups: nil for one that keeps its database in Postgres.
 	Backups Backups
 	// Answered is told of each request once it is answered: for the log and the metrics.

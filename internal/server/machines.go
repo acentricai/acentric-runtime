@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -10,8 +11,43 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
+// MachineService is the narrow machine & sandbox management contract consumed by the HTTP server.
+type MachineService interface {
+	ListSandboxProviders() []protocol.SandboxProvider
+	GetSandboxProvider(id string) (protocol.SandboxProvider, error)
+	ListSandboxAccounts(ctx context.Context, p protocol.Principal, providerFilter string) (protocol.SandboxAccountListResponse, error)
+	CreateSandboxAccount(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxAccountRequest) (protocol.SandboxAccount, error)
+	GetSandboxAccount(ctx context.Context, p protocol.Principal, idOrName string) (protocol.SandboxAccount, error)
+	ListAccountSandboxes(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineListResponse, error)
+	UpdateSandboxAccount(ctx context.Context, p protocol.Principal, idOrName string, req protocol.UpdateSandboxAccountRequest) (protocol.SandboxAccount, error)
+	DeleteSandboxAccount(ctx context.Context, p protocol.Principal, idOrName string) error
+	ListSandboxTemplates(ctx context.Context, p protocol.Principal, accountIDOrName string) (protocol.SandboxTemplateListResponse, error)
+	CreateSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName string, req protocol.CreateSandboxTemplateRequest) (protocol.SandboxTemplate, error)
+	GetSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, idOrName string) (protocol.SandboxTemplate, error)
+	DeleteSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, idOrName string) error
+	RebuildSandboxTemplate(ctx context.Context, p protocol.Principal, accountIDOrName, idOrName string) (protocol.SandboxTemplate, error)
+	CreateSandbox(ctx context.Context, p protocol.Principal, req protocol.CreateSandboxRequest, serverURL string) (protocol.Machine, error)
+	CreateMachine(ctx context.Context, p protocol.Principal, req protocol.CreateMachineRequest) (protocol.MachineTokenResponse, error)
+	ListMachines(ctx context.Context, p protocol.Principal, filter machines.MachineFilter) (protocol.MachineListResponse, error)
+	GetMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error)
+	UpdateMachine(ctx context.Context, p protocol.Principal, idOrName string, req protocol.UpdateMachineRequest) (protocol.Machine, error)
+	DeleteMachine(ctx context.Context, p protocol.Principal, idOrName string, force bool) error
+	IssueToken(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineTokenResponse, error)
+	Enrol(ctx context.Context, idOrName string, req protocol.EnrolMachineRequest) (protocol.EnrolMachineResponse, error)
+	StartSandbox(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error)
+	StopSandbox(ctx context.Context, p protocol.Principal, idOrName string) (protocol.Machine, error)
+	RunDirectCommand(ctx context.Context, p protocol.Principal, idOrName string, req protocol.RunMachineCommandRequest) (protocol.MachineCommand, error)
+	ListDirectCommands(ctx context.Context, p protocol.Principal, idOrName string, limit int) (protocol.MachineCommandListResponse, error)
+	GetDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string, waitSec int) (protocol.MachineCommand, error)
+	StopDirectCommand(ctx context.Context, p protocol.Principal, idOrName, cmdID string) (protocol.MachineCommand, error)
+	ReadMachineFile(ctx context.Context, p protocol.Principal, idOrName, path string, from, maxBytes int64) ([]byte, int64, error)
+	WriteMachineFile(ctx context.Context, p protocol.Principal, idOrName, path string, from int64, data []byte) (protocol.MachineFileWriteResponse, error)
+	UpgradeMachine(ctx context.Context, p protocol.Principal, idOrName string) (protocol.MachineUpdate, error)
+	BulkUpgradeMachines(ctx context.Context, p protocol.Principal) (protocol.BulkMachineUpgradeResponse, error)
+}
+
 // MachineConnector upgrades and serves outbound acentric-machine WebSocket connections.
-// Defined as an interface in internal/server so server never imports internal/machine directly.
+// Defined as an interface in internal/server so server never imports internal/machines/hub directly.
 type MachineConnector interface {
 	HandleConnect(w http.ResponseWriter, r *http.Request, machineID string)
 }

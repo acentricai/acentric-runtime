@@ -11,6 +11,19 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
+// OpsService is the narrow usage, stats, audit, self-update, and binary download contract consumed by the HTTP server.
+type OpsService interface {
+	QueryUsage(ctx context.Context, p protocol.Principal, f kit.UsageFilter, by, split, tz string) (protocol.UsageReport, error)
+	ListUsageCalls(ctx context.Context, p protocol.Principal, f kit.UsageFilter, limit int, cursor string) (protocol.UsageCallListResponse, error)
+	GetActorUsage(ctx context.Context, p protocol.Principal, actorID string) (protocol.UsageReport, error)
+	GetStats(ctx context.Context, p protocol.Principal) (protocol.EngineStats, error)
+	ListAuditEvents(ctx context.Context, p protocol.Principal, action, resource string, limit int, cursor string) (protocol.AuditEventListResponse, error)
+	GetUpdates(ctx context.Context, p protocol.Principal, refresh bool) (protocol.UpdatesResponse, error)
+	RequestUpdate(ctx context.Context, p protocol.Principal, req protocol.RequestUpdateBody) (protocol.UpdatesResponse, error)
+	CancelUpdate(ctx context.Context, p protocol.Principal) (protocol.UpdatesResponse, error)
+	GetMachineBinary(goos, goarch string) ([]byte, string, error)
+}
+
 // --- Usage & Live Stats ---
 
 func parseUsageFilter(w http.ResponseWriter, r *http.Request) (kit.UsageFilter, bool) {

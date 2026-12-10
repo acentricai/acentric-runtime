@@ -28,6 +28,32 @@ type AgentService interface {
 	DeleteSecret(ctx context.Context, p protocol.Principal, idOrName, name string) error
 }
 
+// ActorService is the narrow actor lifecycle & interaction contract consumed by the HTTP server.
+type ActorService interface {
+	CreateActor(ctx context.Context, p protocol.Principal, agentIDOrName string, req protocol.CreateActorRequest) (protocol.CreateActorResponse, error)
+	ListActors(ctx context.Context, p protocol.Principal, filter engine.ActorListFilter, limit int, cursor string) (protocol.ActorListResponse, error)
+	GetActor(ctx context.Context, p protocol.Principal, id string) (protocol.Actor, error)
+	UpdateActor(ctx context.Context, p protocol.Principal, id string, req protocol.UpdateActorRequest) (protocol.Actor, error)
+	DeleteActor(ctx context.Context, p protocol.Principal, id string, force bool) error
+	ArchiveActor(ctx context.Context, p protocol.Principal, id string) (protocol.Actor, error)
+	UnarchiveActor(ctx context.Context, p protocol.Principal, id string) (protocol.Actor, error)
+	ListActorSecrets(ctx context.Context, p protocol.Principal, id string) (protocol.SecretListResponse, error)
+	SetActorSecret(ctx context.Context, p protocol.Principal, id, name, value string) error
+	DeleteActorSecret(ctx context.Context, p protocol.Principal, id, name string) error
+	ListActorMCPs(ctx context.Context, p protocol.Principal, id string) (protocol.ActorMCPListResponse, error)
+	UpsertActorMCP(ctx context.Context, p protocol.Principal, id, name string, req protocol.UpsertMCPRequest) (protocol.ActorMCP, error)
+	DeleteActorMCP(ctx context.Context, p protocol.Principal, id, name string) error
+	SetActorEnv(ctx context.Context, p protocol.Principal, id, name, value string) error
+	DeleteActorEnv(ctx context.Context, p protocol.Principal, id, name string) error
+	SendInput(ctx context.Context, p protocol.Principal, id string, req protocol.SendInputRequest) (protocol.SendInputResponse, error)
+	ListInputs(ctx context.Context, p protocol.Principal, id string, pendingOnly bool, limit int, cursor string) (protocol.InputListResponse, error)
+	ListMessages(ctx context.Context, p protocol.Principal, id string, afterSeq, beforeSeq int64, asc bool, limit int) (protocol.MessageListResponse, error)
+	SubscribeEvents(ctx context.Context, p protocol.Principal, id string, afterSeq int64) ([]protocol.ActorEvent, <-chan []byte, func(), error)
+	ListStore(ctx context.Context, p protocol.Principal, id, keyFilter string) (protocol.StoreListResponse, error)
+	ListSubagents(ctx context.Context, p protocol.Principal, id string) (protocol.ActorListResponse, error)
+	GetActorBlob(ctx context.Context, p protocol.Principal, id, digest string) ([]byte, string, error)
+}
+
 // --- Deployments, Agents & Agent Secrets ---
 
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, p protocol.Principal) {

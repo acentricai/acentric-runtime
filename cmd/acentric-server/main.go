@@ -16,18 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/agents"
-	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/backups"
 	"github.com/acentricai/acentric-runtime/internal/blob"
-	"github.com/acentricai/acentric-runtime/internal/bus"
 	"github.com/acentricai/acentric-runtime/internal/engine"
-	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
 	"github.com/acentricai/acentric-runtime/internal/executors/workerd"
 	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
-	"github.com/acentricai/acentric-runtime/internal/machines/hub"
-	"github.com/acentricai/acentric-runtime/internal/machines/install"
 	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
@@ -38,8 +32,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
 	"github.com/acentricai/acentric-runtime/internal/providers/fireworks"
 	"github.com/acentricai/acentric-runtime/internal/providers/openai"
-	"github.com/acentricai/acentric-runtime/internal/search"
-	"github.com/acentricai/acentric-runtime/internal/server"
+	"github.com/acentricai/acentric-runtime/internal/runtime"
 	"github.com/acentricai/acentric-runtime/internal/store/postgres"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlstore"
@@ -279,13 +272,6 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		backupStore = sqStore.Store
 	}
 
-	authSvc, setupToken, err := auth.NewService(store, "", nil)
-	if err != nil {
-		logger.Error("initialize auth service", "error", err)
-		os.Exit(1)
-	}
-	authSvc.SetAdminKey(s.AdminKey)
-
 	modelProviders := []providers.ModelProvider{
 		anthropic.New(nil).WithBaseURL(s.AnthropicURL),
 		openai.New(nil),
@@ -314,15 +300,12 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		modelProviders = append(modelProviders, claudeProv)
 		logger.Info("subscription provider enabled", "provider", "claude", "sdk_version", claude.SDKVersion)
 	}
-	registry := providers.NewRegistry(modelProviders...)
-	accountSvc := providers.NewAccountService(store, sealer, registry, store, nil)
 
 	blobStore, err := blob.OpenFS(filepath.Join(*dataDir, "blobs"))
 	if err != nil {
 		logger.Error("open blob store", "error", err)
 		os.Exit(1)
 	}
-	eventBus := bus.NewMemory()
 	// Agents' code runs in workerd: a server without it could deploy and run nothing.
 	workerdPath, err := resolveWorkerd(*workerdBin)
 	if err != nil {
@@ -349,89 +332,55 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 	}()
 
-	agentSvc := agents.NewService(store, blobStore, sealer, execSvc, nil)
-	actorSvc := engine.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
-	settingsSvc := ops.NewSettingsService(store, sealer, os.Getenv, nil)
-	harnessSvc := engine.NewHarness(
-		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
-		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: !s.NetworkAny, Allow: s.NetworkAllow}), search.NewClient(nil),
-		nil, engine.HarnessOptions{MaxConcurrentTurns: *maxTurns},
-	)
-	machineHub := hub.NewHub()
-	sandboxReg := machines.NewSandboxProviderRegistry(sandbox.NewBoatProvider(sandbox.BoatOptions{
-		BaseURL: s.BoatURL,
-	}))
-	// The public address when it was given: without it, a sandbox's daemon and the install script
-	// are given the address each request came to.
-	givenPublicURL := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
-	machineSvc := machines.NewMachineService(store, sealer, machineHub, sandboxReg, givenPublicURL, nil)
-	harnessSvc.SetMachines(machineSvc)
-	machineHub.Bind(machineSvc, harnessSvc)
-
 	var binProv kit.MachineBinaryProvider
 	if *downloadsDir != "" {
 		binProv = &ops.DirBinaryProvider{Dir: *downloadsDir}
 	}
-	opsSvc := ops.NewOpsService(
-		store, sealer, machineHub,
-		releaseFeed(*releaseFeedURL, s.UpdateCheck),
-		binProv,
-		nil,
-	)
-	opsSvc.SetActorDeleter(func(ctx context.Context, actorID string) error {
-		return actorSvc.DeleteActor(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, actorID, true)
-	})
+	var updater ops.UpdaterBridge
 	if strings.TrimSpace(*updaterDir) != "" {
-		opsSvc.SetUpdater(ops.NewUpdaterFolder(*updaterDir, nil))
+		updater = ops.NewUpdaterFolder(*updaterDir, nil)
 		logger.Info("updater sidecar folder attached", "dir", *updaterDir)
 	}
-
-	metricsReg := ops.NewMetrics(func(ctx context.Context) (protocol.EngineStats, error) {
-		return opsSvc.GetStats(ctx, protocol.Principal{Kind: protocol.PrincipalOwner})
-	})
-	told := ops.NewObserving(logger, metricsReg)
-
 	// The server's own backups, of its SQLite database and its blobs: a server whose database is
 	// in Postgres takes none, as Postgres's own tools back that up.
-	var backupControl *backups.Control
+	var backupsCfg *runtime.BackupsConfig
 	if backend == kit.StorageSQLite {
-		base := backupBase
-		base.Audit = func(ctx context.Context, by protocol.Principal, action, name string, detail map[string]any) {
-			opsSvc.RecordAudit(ctx, by, action, "backup", name, "", detail)
-		}
-		base.Failed = metricsReg.BackupFailed
-		backupControl = backups.NewControl(backups.ControlOptions{
-			Store:  backupStore,
-			Sealer: sealer,
-			Env:    s.Backups,
-			Base:   base,
-			Configured: func(ctx context.Context, by protocol.Principal, detail map[string]any) {
-				opsSvc.RecordAudit(ctx, by, "backup.configured", "backup_settings", "default", "", detail)
-			},
-		})
-		if err := backupControl.Load(context.Background()); err != nil {
-			holding.Close()
-			logger.Error("The server was not started: its backup settings could not be read: " + err.Error())
-			os.Exit(1)
+		backupsCfg = &runtime.BackupsConfig{
+			Store: backupStore,
+			Env:   s.Backups,
+			Base:  backupBase,
 		}
 	}
-	opsSvc.SetModelUsageHook(told.ModelCalled)
-	actorSvc.SetObserver(told.Observer())
 
-	authSvc.SetAudit(opsSvc)
-	accountSvc.SetAudit(opsSvc)
-	agentSvc.SetAudit(opsSvc)
-	actorSvc.SetAudit(opsSvc)
-	settingsSvc.SetAudit(opsSvc)
-	harnessSvc.SetOps(opsSvc, opsSvc)
-	machineSvc.SetOps(opsSvc, binProv)
+	rt, err := runtime.New(context.Background(), runtime.Config{
+		Store:            store,
+		Blobs:            blobStore,
+		Sealer:           sealer,
+		Executor:         execSvc,
+		MCP:              mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: !s.NetworkAny, Allow: s.NetworkAllow}),
+		Providers:        modelProviders,
+		SandboxProviders: []machines.SandboxProvider{sandbox.NewBoatProvider(sandbox.BoatOptions{BaseURL: s.BoatURL})},
+		ReleaseFeed:      releaseFeed(*releaseFeedURL, s.UpdateCheck),
+		BinaryProvider:   binProv,
+		Updater:          updater,
+		Backups:          backupsCfg,
+		AdminKey:         s.AdminKey,
+		PublicURL:        *publicURL,
+		Logger:           logger,
+		HarnessOptions:   engine.HarnessOptions{MaxConcurrentTurns: *maxTurns},
+	})
+	if err != nil {
+		holding.Close()
+		logger.Error("The server was not started: " + err.Error())
+		os.Exit(1)
+	}
 
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, kit.ErrNotFound) {
-		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", setupToken)
+		logger.Info("first-time setup required: call POST /v1/setup with this one-time token", "setup_token", rt.SetupToken)
 	}
 	// Nothing could call a server with no key and no admin key: its first key is written to a
 	// file of the data's, for its user alone, and never to the log.
-	if first, err := authSvc.FirstKey(context.Background()); err != nil {
+	if first, err := rt.Auth.FirstKey(context.Background()); err != nil {
 		logger.Error("make the first key", "error", err)
 		os.Exit(1)
 	} else if first != "" {
@@ -448,37 +397,17 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	// A server told to stop goes on answering for drainFor once /health says it is stopping:
 	// for what is in front to see that, and send requests elsewhere ([SRV-038]).
 	var draining atomic.Bool
-	ready := func(ctx context.Context) []string {
-		var problems []string
-		if draining.Load() {
-			problems = append(problems, "it is stopping")
-		}
-		if _, err := store.GetOwner(ctx); err != nil && !errors.Is(err, kit.ErrNotFound) {
-			problems = append(problems, "its database does not answer: "+err.Error())
-		}
-		if execSvc.Live() == 0 && execSvc.Start(ctx) != nil {
-			problems = append(problems, "no process runs agents' code")
-		}
-		return problems
-	}
-	api := server.New(server.Deps{
-		PublicURL:     givenPublicURL,
-		InstallScript: install.Script,
-		Auth:          authSvc,
-		Accounts:      accountSvc,
-		Agents:        agentSvc,
-		Actors:        actorSvc,
-		Harness:       harnessSvc,
-		Settings:      settingsSvc,
-		Machines:      machineSvc,
-		MachineWS:     machineHub,
-		Ops:           opsSvc,
-		Backups:       backupsDep(backupControl),
-		Answered: func(a server.Answered) {
-			told.Answered(a.Method, a.Route, a.Status, a.Duration, a.RequestID, a.By)
+	api := rt.NewServer(runtime.ServerOptions{
+		ExtraReady: func(ctx context.Context) []string {
+			var problems []string
+			if draining.Load() {
+				problems = append(problems, "it is stopping")
+			}
+			if execSvc.Live() == 0 && execSvc.Start(ctx) != nil {
+				problems = append(problems, "no process runs agents' code")
+			}
+			return problems
 		},
-		Report: told.Failed,
-		Ready:  ready,
 	})
 	srv := &http.Server{
 		Addr:              *addr,
@@ -494,7 +423,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	if strings.TrimSpace(*metricsAddr) != "" {
 		metricsSrv = &http.Server{
 			Addr:              *metricsAddr,
-			Handler:           metricsReg.Handler(),
+			Handler:           rt.MetricsHandler(),
 			ReadHeaderTimeout: 5 * time.Second,
 		}
 		go func() {
@@ -521,58 +450,15 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}()
 	}
 
-	// Commands that went on on machines while the engine was away are waited for again, before
-	// any daemon connects to say how they ended.
-	if err := machineSvc.ResumeCommands(ctx); err != nil {
-		logger.Error("machine command recovery failed", "error", err)
-	}
-	if recovered, err := harnessSvc.RecoverAll(ctx); err != nil {
-		logger.Error("boot recovery failed", "error", err)
-	} else if recovered > 0 {
-		logger.Info("recovered unfinished actors on startup", "count", recovered)
-	}
+	_, _ = rt.Recover(ctx)
 
-	// Template builds the last run left unfinished have failed: what they left at a provider goes.
-	if err := machineSvc.RecoverSandboxes(ctx); err != nil {
-		logger.Error("sandbox recovery failed", "error", err)
-	}
-
-	retentionPolicy := ops.RetentionPolicy{
-		ArchivedActorTTL: s.RetainArchived,
-		AuditTTL:         s.RetainAudit,
-		UsageTTL:         s.RetainUsage,
-	}
-
-	go func() {
-		secTicker := time.NewTicker(time.Second)
-		backupTicker := time.NewTicker(10 * time.Second)
-		retentionTicker := time.NewTicker(time.Hour)
-		defer secTicker.Stop()
-		defer backupTicker.Stop()
-		defer retentionTicker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-secTicker.C:
-				_ = harnessSvc.TickSchedules(ctx)
-				_ = machineSvc.SweepIdleSandboxes(ctx)
-			case <-backupTicker.C:
-				if backupControl != nil {
-					backupControl.Tick(ctx)
-				}
-			case <-retentionTicker.C:
-				res, err := opsSvc.SweepRetention(ctx, retentionPolicy)
-				if err != nil {
-					if ctx.Err() == nil {
-						logger.Error("removing old data failed", "error", err)
-					}
-					continue
-				}
-				told.Removed(res)
-			}
-		}
-	}()
+	rt.StartLoops(ctx, runtime.LoopOptions{
+		RetentionPolicy: ops.RetentionPolicy{
+			ArchivedActorTTL: s.RetainArchived,
+			AuditTTL:         s.RetainAudit,
+			UsageTTL:         s.RetainUsage,
+		},
+	})
 
 	go func() {
 		<-ctx.Done()
@@ -589,17 +475,9 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		if metricsSrv != nil {
 			_ = metricsSrv.Shutdown(shutdownCtx)
 		}
-		_ = harnessSvc.Close(shutdownCtx)
-		if backupControl != nil {
-			backupControl.Close()
-		}
-		machineSvc.Close()
-		registry.Close()
+		_ = rt.Close(shutdownCtx)
 	}()
 
-	if backupControl != nil {
-		backupControl.Start(ctx)
-	}
 	// The port is the server's own from here: the one held while it upgraded is handed over.
 	var serve func() error = srv.ListenAndServe
 	if holding != nil {
@@ -679,12 +557,4 @@ func resolveStorageBackend(explicit, databaseURL string) kit.StorageBackend {
 		return kit.StoragePostgres
 	}
 	return kit.StorageSQLite
-}
-
-// backupsDep is the server's backups, for the API: nil, and no typed nil, when it takes none.
-func backupsDep(c *backups.Control) server.Backups {
-	if c == nil {
-		return nil
-	}
-	return c
 }
