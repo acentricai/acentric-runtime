@@ -149,6 +149,7 @@ func NewHarness(
 	if actors != nil {
 		actors.SetWakeHook(h.Wake)
 		actors.SetInputHandler(h.handleInput)
+		actors.SetBeforeDeleteHook(h.stopForDelete)
 		if settings != nil {
 			actors.SetSettings(settings)
 		}
@@ -520,6 +521,22 @@ func (h *Harness) TickSchedules(ctx context.Context) error {
 }
 
 // --- Turn State Machine ---
+
+func (h *Harness) stopForDelete(ctx context.Context, actorID string) {
+	h.cancelActive(actorID)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	_ = h.WaitIdle(waitCtx, actorID)
+	cancel()
+
+	actor, _ := h.store.GetActor(ctx, actorID)
+	tasks, _ := h.store.ListTasks(ctx, actorID, true)
+	for _, t := range tasks {
+		h.stopDetachedTask(actorID, t.ID)
+		if t.Kind == protocol.TaskBash && h.machines != nil && actor != nil && actor.MachineID != nil && *actor.MachineID != "" {
+			h.machines.StopCommandInternal(ctx, *actor.MachineID, actorID, t.ID)
+		}
+	}
+}
 
 func (h *Harness) cancelActive(actorID string) bool {
 	h.mu.Lock()

@@ -23,7 +23,7 @@ func (s *Store) DrainPendingInputs(ctx context.Context, actorID string, delivere
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, actor_id, type, payload_json, content_json, external_id, status, created_at, delivered_at
 		 FROM actor_inputs
-		 WHERE actor_id = ? AND status = 'pending'
+		 WHERE actor_id = ? AND (status = 'pending' OR (status = 'quiet' AND type = 'notice'))
 		 ORDER BY created_at ASC, id ASC`,
 		actorID,
 	)

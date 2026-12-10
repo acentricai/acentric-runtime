@@ -237,6 +237,13 @@ func (s *memEngineStore) CreateActor(_ context.Context, actor ActorRecord, secre
 			s.actorMCPs[actor.ID][m.Name] = m
 		}
 	}
+	if actor.ExternalID != nil {
+		for _, prev := range s.actors {
+			if prev.AgentID == actor.AgentID && prev.ExternalID != nil && *prev.ExternalID == *actor.ExternalID {
+				return ActorRecord{}, kit.ErrConflict
+			}
+		}
+	}
 	if len(env) > 0 {
 		s.actorEnv[actor.ID] = make(map[string]kit.SealedSecretRecord, len(env))
 		for _, e := range env {
@@ -244,6 +251,56 @@ func (s *memEngineStore) CreateActor(_ context.Context, actor ActorRecord, secre
 		}
 	}
 	return actor, nil
+}
+
+func (s *memEngineStore) DeleteActor(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.actors[id]; !ok {
+		return kit.ErrNotFound
+	}
+	delete(s.actors, id)
+	return nil
+}
+
+func (s *memEngineStore) UpsertActorMCP(_ context.Context, actorID string, mcp ActorMCPRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.actorMCPs[actorID] == nil {
+		s.actorMCPs[actorID] = make(map[string]ActorMCPRecord)
+	}
+	s.actorMCPs[actorID][mcp.Name] = mcp
+	return nil
+}
+
+func (s *memEngineStore) DeleteActorMCP(_ context.Context, actorID, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.actorMCPs[actorID][name]; !ok {
+		return kit.ErrNotFound
+	}
+	delete(s.actorMCPs[actorID], name)
+	return nil
+}
+
+func (s *memEngineStore) SetActorEnv(_ context.Context, actorID string, env kit.SealedSecretRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.actorEnv[actorID] == nil {
+		s.actorEnv[actorID] = make(map[string]kit.SealedSecretRecord)
+	}
+	s.actorEnv[actorID][env.Name] = env
+	return nil
+}
+
+func (s *memEngineStore) DeleteActorEnv(_ context.Context, actorID, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.actorEnv[actorID][name]; !ok {
+		return kit.ErrNotFound
+	}
+	delete(s.actorEnv[actorID], name)
+	return nil
 }
 
 func (s *memEngineStore) GetActor(_ context.Context, id string) (*ActorRecord, error) {
@@ -372,7 +429,7 @@ func (s *memEngineStore) DrainPendingInputs(_ context.Context, actorID string, d
 	var drained []ActorInputRecord
 	list := s.inputs[actorID]
 	for i := range list {
-		if list[i].Status == "pending" {
+		if list[i].Status == "pending" || (list[i].Status == "quiet" && list[i].Type == "notice") {
 			list[i].Status = "delivered"
 			t := deliveredAt
 			list[i].DeliveredAt = &t
@@ -427,10 +484,13 @@ func (s *memEngineStore) ListMessages(_ context.Context, actorID string, afterSe
 			out[i], out[j] = out[j], out[i]
 		}
 	}
+	var next *string
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
+		c := "more"
+		next = &c
 	}
-	return out, nil, nil
+	return out, next, nil
 }
 
 func (s *memEngineStore) SavePendingToolCalls(_ context.Context, actorID string, calls []PendingToolCallRecord) error {

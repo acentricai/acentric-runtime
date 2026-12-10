@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -14,15 +15,19 @@ import (
 
 // SendInput queues a typed external input in the actor's mailbox (deduped by externalId).
 func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, actorID string, req protocol.SendInputRequest) (protocol.SendInputResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, agent, err := s.resolveActor(ctx, p, protocol.PermActorsSend, actorID)
 	if err != nil {
 		return protocol.SendInputResponse{}, err
 	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsSend, agent.ID, agent.Name, actor.ID) {
-		return protocol.SendInputResponse{}, fmt.Errorf("%w: requires actors:send permission", kit.ErrForbidden)
-	}
 	if actor.Status == protocol.ActorArchived {
 		return protocol.SendInputResponse{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
+	}
+	if req.ExternalID != nil {
+		ext := strings.TrimSpace(*req.ExternalID)
+		if ext == "" || len(ext) > 256 {
+			return protocol.SendInputResponse{}, fmt.Errorf("%w: externalId must be 1..256 chars", kit.ErrInvalidRequest)
+		}
+		req.ExternalID = &ext
 	}
 	dep, err := s.store.GetDeployment(ctx, agent.ID, actor.DeploymentID)
 	if err != nil {
@@ -44,9 +49,9 @@ func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, acto
 		payload = json.RawMessage("null")
 	}
 	// Sent again, it is the input it was: nothing of the agent's is run for it.
-	if req.ExternalID != nil && *req.ExternalID != "" {
-		if known, err := s.store.FindActorInput(ctx, actor.ID, *req.ExternalID); err == nil {
-			return protocol.SendInputResponse{Input: toInputDTO(known), Status: "duplicate"}, nil
+	if req.ExternalID != nil {
+		if existing, err := s.store.FindActorInput(ctx, actor.ID, *req.ExternalID); err == nil {
+			return protocol.SendInputResponse{Input: toInputDTO(existing), Status: "duplicate"}, nil
 		} else if !errors.Is(err, kit.ErrNotFound) {
 			return protocol.SendInputResponse{}, err
 		}
@@ -57,6 +62,15 @@ func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, acto
 		if content, err = s.handleInput(ctx, actor, agent, dep, req.Type, payload); err != nil {
 			return protocol.SendInputResponse{}, err
 		}
+		// Re-check actor status after external handler returns (actor could have been archived or changed status).
+		fresh, fErr := s.store.GetActor(ctx, actor.ID)
+		if fErr != nil {
+			return protocol.SendInputResponse{}, fErr
+		}
+		if fresh.Status == protocol.ActorArchived {
+			return protocol.SendInputResponse{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
+		}
+		actor = fresh
 	}
 	idHex, err := kit.RandomHex(13)
 	if err != nil {
@@ -90,12 +104,9 @@ func (s *ActorService) SendInput(ctx context.Context, p protocol.Principal, acto
 }
 
 func (s *ActorService) ListInputs(ctx context.Context, p protocol.Principal, actorID string, pendingOnly bool, limit int, cursor string) (protocol.InputListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, _, err := s.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.InputListResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.InputListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	limit = kit.ClampLimit(limit)
 	recs, next, err := s.store.ListActorInputs(ctx, actor.ID, pendingOnly, limit, cursor)
@@ -110,12 +121,9 @@ func (s *ActorService) ListInputs(ctx context.Context, p protocol.Principal, act
 }
 
 func (s *ActorService) ListMessages(ctx context.Context, p protocol.Principal, actorID string, afterSeq, beforeSeq int64, asc bool, limit int) (protocol.MessageListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, _, err := s.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.MessageListResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.MessageListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	limit = kit.ClampLimit(limit)
 	items, next, err := s.store.ListMessages(ctx, actor.ID, afterSeq, beforeSeq, asc, limit)
@@ -144,6 +152,9 @@ func (s *ActorService) TransitionStatus(ctx context.Context, actorID string, exp
 	if err != nil {
 		return ActorRecord{}, err
 	}
+	if actor.Status == protocol.ActorArchived && nextStatus != protocol.ActorArchived {
+		return ActorRecord{}, fmt.Errorf("%w: actor is archived", kit.ErrActorArchived)
+	}
 	updated := *actor
 	updated.Status = nextStatus
 	if lastTurn != nil {
@@ -166,12 +177,12 @@ func (s *ActorService) TransitionStatus(ctx context.Context, actorID string, exp
 // SubscribeEvents authorizes the caller, replays entries with seq > afterSeq + current status,
 // and returns a live event channel + unsubscribe function.
 func (s *ActorService) SubscribeEvents(ctx context.Context, p protocol.Principal, actorID string, afterSeq int64) ([]protocol.ActorEvent, <-chan []byte, func(), error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, _, err := s.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return nil, nil, nil, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
+	if s.bus == nil {
+		return nil, nil, nil, fmt.Errorf("%w: event bus unavailable", kit.ErrUnavailable)
 	}
 
 	// Subscribe BEFORE reading backlog so no live events are missed between replay and live stream.
@@ -180,34 +191,49 @@ func (s *ActorService) SubscribeEvents(ctx context.Context, p protocol.Principal
 		return nil, nil, nil, err
 	}
 
-	msgs, _, err := s.store.ListMessages(ctx, actor.ID, afterSeq, 0, true, 500)
+	// Paginate through all entries with seq > afterSeq so large histories are never truncated ([ACT-012]).
+	var replay []protocol.ActorEvent
+	curAfter := afterSeq
+	for {
+		msgs, next, err := s.store.ListMessages(ctx, actor.ID, curAfter, 0, true, 500)
+		if err != nil {
+			unsub()
+			return nil, nil, nil, err
+		}
+		for i := range msgs {
+			e := msgs[i]
+			replay = append(replay, protocol.ActorEvent{Type: "message", Entry: &e})
+		}
+		if next == nil || len(msgs) == 0 {
+			break
+		}
+		curAfter = msgs[len(msgs)-1].Seq
+	}
+
+	// Re-read actor state AFTER subscribing so the replayed status matches or follows live events.
+	freshActor, err := s.store.GetActor(ctx, actor.ID)
 	if err != nil {
 		unsub()
 		return nil, nil, nil, err
 	}
-	pending, _ := s.store.CountPendingInputs(ctx, actor.ID)
-
-	replay := make([]protocol.ActorEvent, 0, len(msgs)+1)
-	for i := range msgs {
-		e := msgs[i]
-		replay = append(replay, protocol.ActorEvent{Type: "message", Entry: &e})
+	pending, err := s.store.CountPendingInputs(ctx, actor.ID)
+	if err != nil {
+		unsub()
+		return nil, nil, nil, err
 	}
 	replay = append(replay, protocol.ActorEvent{
 		Type:          "status",
-		Status:        actor.Status,
-		LastTurn:      actor.LastTurn,
+		Status:        freshActor.Status,
+		LastTurn:      freshActor.LastTurn,
 		PendingInputs: pending,
 	})
 	return replay, ch, unsub, nil
 }
 
 func (s *ActorService) ListStore(ctx context.Context, p protocol.Principal, actorID, keyFilter string) (protocol.StoreListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, _, err := s.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.StoreListResponse{}, err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.StoreListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	items, err := s.store.ListActorStoreKV(ctx, actor.ID, keyFilter)
 	if err != nil {
@@ -238,12 +264,9 @@ func (s *ActorService) PutActorBlob(ctx context.Context, actorID, mediaType stri
 
 // GetActorBlob serves raw blob bytes only if linked to actorID.
 func (s *ActorService) GetActorBlob(ctx context.Context, p protocol.Principal, actorID, digest string) ([]byte, string, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, _, err := s.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return nil, "", err
-	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return nil, "", fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
 	}
 	mediaType, linked, err := s.store.HasActorBlob(ctx, actor.ID, digest)
 	if err != nil {
@@ -260,24 +283,28 @@ func (s *ActorService) GetActorBlob(ctx context.Context, p protocol.Principal, a
 }
 
 func (s *ActorService) ListSubagents(ctx context.Context, p protocol.Principal, actorID string) (protocol.ActorListResponse, error) {
-	actor, agent, err := s.loadActorAndAgent(ctx, actorID)
+	actor, _, err := s.resolveActor(ctx, p, protocol.PermActorsRead, actorID)
 	if err != nil {
 		return protocol.ActorListResponse{}, err
 	}
-	if !kit.CanActorByAgent(p, protocol.PermActorsRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.ActorListResponse{}, fmt.Errorf("%w: requires actors:read permission", kit.ErrForbidden)
-	}
-	recs, _, err := s.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, "")
-	if err != nil {
-		return protocol.ActorListResponse{}, err
-	}
-	items := make([]protocol.Actor, 0, len(recs))
-	for _, r := range recs {
-		dto, err := s.toActorDTO(ctx, r)
+	items := []protocol.Actor{}
+	cursor := ""
+	for {
+		recs, next, err := s.store.ListActors(ctx, ActorListFilter{ParentID: actor.ID}, 200, cursor)
 		if err != nil {
 			return protocol.ActorListResponse{}, err
 		}
-		items = append(items, dto)
+		for _, r := range recs {
+			dto, err := s.toActorDTO(ctx, r)
+			if err != nil {
+				return protocol.ActorListResponse{}, err
+			}
+			items = append(items, dto)
+		}
+		if next == nil || *next == "" {
+			break
+		}
+		cursor = *next
 	}
 	return protocol.ActorListResponse{Items: items}, nil
 }
