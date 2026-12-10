@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ func (h *lineHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 }
 
 func (h *lineHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
 	next := *h
 	next.groups = append(append([]string{}, h.groups...), name)
 	return &next
@@ -122,7 +126,11 @@ func jsonOf(v slog.Value) any {
 	case slog.KindUint64:
 		return v.Uint64()
 	case slog.KindFloat64:
-		return v.Float64()
+		f := v.Float64()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Sprint(f)
+		}
+		return f
 	case slog.KindBool:
 		return v.Bool()
 	case slog.KindDuration:
@@ -174,7 +182,8 @@ func (h *lineHandler) Handle(_ context.Context, r slog.Record) error {
 		if r.Level >= slog.LevelWarn {
 			b.WriteString(levelName(r.Level) + ": ")
 		}
-		b.WriteString(r.Message)
+		msg := strings.NewReplacer("\r\n", `\n`, "\n", `\n`, "\r", `\r`).Replace(r.Message)
+		b.WriteString(msg)
 		for _, a := range attrs {
 			a.Value = a.Value.Resolve()
 			if a.Key == "" {

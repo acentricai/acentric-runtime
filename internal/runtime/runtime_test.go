@@ -85,12 +85,50 @@ func TestRuntimeCompositionHealthRecoverAndShutdown(t *testing.T) {
 		t.Fatalf("GET /metrics status = %d, want 200", mrec.Code)
 	}
 
-	// Start background loops, then cancel and close cleanly.
-	loopCtx, cancel := context.WithCancel(ctx)
-	rt.StartLoops(loopCtx, runtime.LoopOptions{})
-	cancel()
+	// Start background loops (twice to verify idempotency), then Close without cancelling loopCtx first
+	// to prove Close itself cancels and waits for all background loop goroutines cleanly.
+	rt.StartLoops(ctx, runtime.LoopOptions{})
+	rt.StartLoops(ctx, runtime.LoopOptions{})
 
 	if err := rt.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestRuntimeValidationAndExtraReady(t *testing.T) {
+	ctx := context.Background()
+	sqStore, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer sqStore.Close()
+
+	// Backups configured without Store returns clean error instead of panicking.
+	if _, err := runtime.New(ctx, runtime.Config{
+		Store:    sqStore.Store,
+		Blobs:    blob.NewMemory(),
+		Executor: fakeexec.New(),
+		Backups:  &runtime.BackupsConfig{},
+	}); err == nil {
+		t.Fatal("expected error when Backups.Store is nil")
+	}
+
+	rt, err := runtime.New(ctx, runtime.Config{
+		Store:    sqStore.Store,
+		Blobs:    blob.NewMemory(),
+		Executor: fakeexec.New(),
+	})
+	if err != nil {
+		t.Fatalf("runtime.New: %v", err)
+	}
+	defer func() { _ = rt.Close(ctx) }()
+
+	api := rt.NewServer(runtime.ServerOptions{
+		ExtraReady: func(context.Context) []string { return []string{"it is stopping"} },
+	})
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /health with ExtraReady problem = %d, want 503", rec.Code)
 	}
 }

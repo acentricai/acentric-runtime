@@ -60,7 +60,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -69,6 +71,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/backups"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -148,16 +151,32 @@ func (s settings) addr() string {
 }
 
 func netJoin(host string, port int) string {
-	if strings.Contains(host, ":") {
-		return "[" + host + "]:" + strconv.Itoa(port)
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func isValidHTTPURL(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return false
 	}
-	return host + ":" + strconv.Itoa(port)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 var (
-	plainURL  = regexp.MustCompile(`^https?://[^/]+`)
-	keptFor   = regexp.MustCompile(`^(\d+)(h|d)$`)
-	shortTime = regexp.MustCompile(`^(\d+)(s|m|h)$`)
+	keptFor   = regexp.MustCompile(`^(\d{1,6})(h|d)$`)
+	shortTime = regexp.MustCompile(`^(\d{1,6})(s|m|h)$`)
 	hexKey    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	// backupEvery is how often the server backs itself up: 30m, 24h or 7d.
 	backupEvery = regexp.MustCompile(`^(\d{1,9})(m|h|d)$`)
@@ -234,7 +253,7 @@ func readSettings(getenv func(string) string) (settings, error) {
 	}
 
 	s.PublicURL = strings.TrimRight(given("ACENTRIC_PUBLIC_URL"), "/")
-	if s.PublicURL != "" && !plainURL.MatchString(s.PublicURL) {
+	if s.PublicURL != "" && !isValidHTTPURL(s.PublicURL) {
 		return s, invalid("ACENTRIC_PUBLIC_URL is where the server is reached, such as https://engine.example.com, and is %s", s.PublicURL)
 	}
 
@@ -305,11 +324,11 @@ func readSettings(getenv func(string) string) (settings, error) {
 		}
 	}
 	s.BoatURL = given("ACENTRIC_BOAT_API_URL")
-	if s.BoatURL != "" && !plainURL.MatchString(s.BoatURL) {
+	if s.BoatURL != "" && !isValidHTTPURL(s.BoatURL) {
 		return s, invalid("ACENTRIC_BOAT_API_URL is where Boat's API is, such as https://boat.dev/api/v1, and is %s", s.BoatURL)
 	}
 	s.AnthropicURL = strings.TrimRight(given("ACENTRIC_ANTHROPIC_API_URL"), "/")
-	if s.AnthropicURL != "" && !plainURL.MatchString(s.AnthropicURL) {
+	if s.AnthropicURL != "" && !isValidHTTPURL(s.AnthropicURL) {
 		return s, invalid("ACENTRIC_ANTHROPIC_API_URL is where Anthropic's API is, such as https://api.anthropic.com, and is %s", s.AnthropicURL)
 	}
 
@@ -413,15 +432,20 @@ func readSettings(getenv func(string) string) (settings, error) {
 		}
 		m := keptFor.FindStringSubmatch(value)
 		var d time.Duration
+		ok := false
 		if m != nil {
-			n, _ := strconv.Atoi(m[1])
-			unit := time.Hour
-			if m[2] == "d" {
-				unit = 24 * time.Hour
+			n, pErr := strconv.Atoi(m[1])
+			if pErr == nil && n > 0 {
+				if m[2] == "d" && n <= 36500 {
+					d = time.Duration(n) * 24 * time.Hour
+					ok = true
+				} else if m[2] == "h" && n <= 36500*24 {
+					d = time.Duration(n) * time.Hour
+					ok = true
+				}
 			}
-			d = time.Duration(n) * unit
 		}
-		if m == nil || d < time.Hour || d > 36500*24*time.Hour {
+		if !ok || d < time.Hour || d > 36500*24*time.Hour {
 			return s, invalid("%s is how long it is kept, such as 90d or 12h, from 1h to 36500d, and is %s", each.name, value)
 		}
 		*each.to = d
@@ -442,11 +466,30 @@ func readSettings(getenv func(string) string) (settings, error) {
 		if idle := given("ACENTRIC_CLAUDE_IDLE"); idle != "" {
 			m := shortTime.FindStringSubmatch(idle)
 			var d time.Duration
+			ok := false
 			if m != nil {
-				n, _ := strconv.Atoi(m[1])
-				d = time.Duration(n) * map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour}[m[2]]
+				n, pErr := strconv.Atoi(m[1])
+				if pErr == nil && n > 0 {
+					switch m[2] {
+					case "s":
+						if n <= 86400 {
+							d = time.Duration(n) * time.Second
+							ok = true
+						}
+					case "m":
+						if n <= 1440 {
+							d = time.Duration(n) * time.Minute
+							ok = true
+						}
+					case "h":
+						if n <= 24 {
+							d = time.Duration(n) * time.Hour
+							ok = true
+						}
+					}
+				}
 			}
-			if m == nil || d < 10*time.Second || d > 24*time.Hour {
+			if !ok || d < 10*time.Second || d > 24*time.Hour {
 				return s, invalid("ACENTRIC_CLAUDE_IDLE is a time such as 90s, 2m or 1h, from 10s to a day, and is %s", idle)
 			}
 			c.Idle = d
@@ -472,6 +515,9 @@ func readSettings(getenv func(string) string) (settings, error) {
 	}
 
 	s.StorageBackend = strings.ToLower(given("ACENTRIC_STORAGE_BACKEND"))
+	if s.StorageBackend != "" && s.StorageBackend != string(kit.StorageSQLite) && s.StorageBackend != string(kit.StoragePostgres) {
+		return s, invalid("ACENTRIC_STORAGE_BACKEND is sqlite or postgres, and is %s", s.StorageBackend)
+	}
 	s.DatabaseURL = given("ACENTRIC_DATABASE_URL")
 	s.DatabaseWait = 30 * time.Second
 	if wait := given("ACENTRIC_DATABASE_WAIT"); wait != "" {

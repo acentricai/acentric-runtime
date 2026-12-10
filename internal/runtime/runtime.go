@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/agents"
@@ -121,9 +122,14 @@ type Runtime struct {
 	MachineHub *hub.Hub
 	Machines   *machines.MachineService
 	Ops        *ops.OpsService
-	Backups    *backups.Control
-	Metrics    *ops.Metrics
-	Observing  *ops.Observing
+	Backups   *backups.Control
+	Metrics   *ops.Metrics
+	Observing *ops.Observing
+
+	loopMu       sync.Mutex
+	loopsStarted bool
+	loopCancel   context.CancelFunc
+	loopWG       sync.WaitGroup
 }
 
 // New constructs and wires every module, cross-module hook, and observability sink.
@@ -212,6 +218,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 
 	var backupControl *backups.Control
 	if cfg.Backups != nil {
+		if cfg.Backups.Store == nil {
+			return nil, errors.New("runtime: Backups.Store is required when Backups is configured")
+		}
 		base := cfg.Backups.Base
 		if base.Log == nil {
 			base.Log = logger
@@ -335,57 +344,88 @@ func (r *Runtime) Recover(ctx context.Context) (recoveredActors int, err error) 
 	} else if n > 0 {
 		r.Logger.Info("recovered unfinished actors on startup", "count", n)
 	}
-	if sbErr := r.Machines.RecoverSandboxes(ctx); sbErr != nil {
+	sbCtx, sbCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer sbCancel()
+	if sbErr := r.Machines.RecoverSandboxes(sbCtx); sbErr != nil {
 		r.Logger.Error("sandbox recovery failed", "error", sbErr)
 		err = errors.Join(err, sbErr)
 	}
 	return n, err
 }
 
-// StartLoops launches background maintenance goroutines (schedules, idle sandbox sweep,
-// scheduled backups, and retention sweep) and stops them cleanly when ctx is cancelled.
+// StartLoops launches independent background maintenance goroutines (schedules, idle sandbox sweep,
+// scheduled backups, and retention sweep) so slow backup/retention work never stalls 1s ticks.
+// Loops stop cleanly when ctx is cancelled or when Close is called.
 func (r *Runtime) StartLoops(ctx context.Context, opts LoopOptions) {
-	if r.Backups != nil {
-		r.Backups.Start(ctx)
+	r.loopMu.Lock()
+	if r.loopsStarted {
+		r.loopMu.Unlock()
+		return
 	}
-	go func() {
-		secTicker := time.NewTicker(time.Second)
-		backupTicker := time.NewTicker(10 * time.Second)
-		retentionTicker := time.NewTicker(time.Hour)
-		defer secTicker.Stop()
-		defer backupTicker.Stop()
-		defer retentionTicker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-secTicker.C:
-				_ = r.Harness.TickSchedules(ctx)
-				_ = r.Machines.SweepIdleSandboxes(ctx)
-			case <-backupTicker.C:
-				if r.Backups != nil {
-					r.Backups.Tick(ctx)
+	loopCtx, cancel := context.WithCancel(ctx)
+	r.loopsStarted = true
+	r.loopCancel = cancel
+	r.loopMu.Unlock()
+
+	if r.Backups != nil {
+		r.Backups.Start(loopCtx)
+	}
+
+	spawn := func(interval time.Duration, fn func(context.Context)) {
+		r.loopWG.Add(1)
+		go func() {
+			defer r.loopWG.Done()
+			tk := time.NewTicker(interval)
+			defer tk.Stop()
+			for {
+				select {
+				case <-loopCtx.Done():
+					return
+				case <-tk.C:
+					fn(loopCtx)
 				}
-			case <-retentionTicker.C:
-				res, err := r.Ops.SweepRetention(ctx, opts.RetentionPolicy)
-				if err != nil {
-					if ctx.Err() == nil {
-						if opts.OnError != nil {
-							opts.OnError("removing old data failed", err)
-						} else {
-							r.Logger.Error("removing old data failed", "error", err)
-						}
-					}
-					continue
-				}
-				r.Observing.Removed(res)
 			}
+		}()
+	}
+
+	spawn(time.Second, func(c context.Context) {
+		_ = r.Harness.TickSchedules(c)
+	})
+	spawn(time.Second, func(c context.Context) {
+		_ = r.Machines.SweepIdleSandboxes(c)
+	})
+	if r.Backups != nil {
+		spawn(10*time.Second, func(c context.Context) {
+			r.Backups.Tick(c)
+		})
+	}
+	spawn(time.Hour, func(c context.Context) {
+		res, err := r.Ops.SweepRetention(c, opts.RetentionPolicy)
+		if err != nil {
+			if c.Err() == nil {
+				if opts.OnError != nil {
+					opts.OnError("removing old data failed", err)
+				} else {
+					r.Logger.Error("removing old data failed", "error", err)
+				}
+			}
+			return
 		}
-	}()
+		r.Observing.Removed(res)
+	})
 }
 
-// Close gracefully drains active turns and stops background workers and provider subprocesses.
+// Close stops background loops, waits for in-flight ticks to finish, drains active turns,
+// and stops background workers and provider subprocesses.
 func (r *Runtime) Close(ctx context.Context) error {
+	r.loopMu.Lock()
+	cancel := r.loopCancel
+	r.loopMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	r.loopWG.Wait()
+
 	err := r.Harness.Close(ctx)
 	if r.Backups != nil {
 		r.Backups.Close()

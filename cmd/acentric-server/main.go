@@ -60,11 +60,10 @@ func main() {
 			runResealSubcommand(logger, s, os.Args[2:])
 			return
 		case "serve":
-			runServe(logger, s, os.Args[2:])
-			return
+			os.Exit(runServe(logger, s, os.Args[2:]))
 		}
 	}
-	runServe(logger, s, os.Args[1:])
+	os.Exit(runServe(logger, s, os.Args[1:]))
 }
 
 // runResealSubcommand seals every sealed value again with ACENTRIC_SECRET_KEY, with no server
@@ -129,7 +128,7 @@ func oldKeyBytes(s settings) [][]byte {
 	return out
 }
 
-func runServe(logger *slog.Logger, s settings, args []string) {
+func runServe(logger *slog.Logger, s settings, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", s.addr(), "HTTP listen address (ACENTRIC_HOST and ACENTRIC_PORT)")
 	defaultMetrics := s.MetricsAddr
@@ -324,10 +323,12 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		os.Exit(1)
 	}
 	defer execSvc.Close()
+	execStartCtx, execStartCancel := context.WithCancel(context.Background())
+	defer execStartCancel()
 	// The processes start beside the rest: one that does not is said, and /health says it
 	// until one runs.
 	go func() {
-		if err := execSvc.Start(context.Background()); err != nil {
+		if err := execSvc.Start(execStartCtx); err != nil && execStartCtx.Err() == nil {
 			logger.Error("workerd did not start", "error", err)
 		}
 	}()
@@ -372,7 +373,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	if err != nil {
 		holding.Close()
 		logger.Error("The server was not started: " + err.Error())
-		os.Exit(1)
+		return 1
 	}
 
 	if _, err := store.GetOwner(context.Background()); errors.Is(err, kit.ErrNotFound) {
@@ -382,14 +383,17 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	// file of the data's, for its user alone, and never to the log.
 	if first, err := rt.Auth.FirstKey(context.Background()); err != nil {
 		logger.Error("make the first key", "error", err)
-		os.Exit(1)
+		return 1
 	} else if first != "" {
 		file := filepath.Join(*dataDir, firstKeyFile)
 		if err := os.WriteFile(file, []byte(first+"\n"), 0o600); err != nil {
 			logger.Error("write the first key", "error", err)
-			os.Exit(1)
+			return 1
 		}
-		_ = os.Chmod(file, 0o600)
+		if err := os.Chmod(file, 0o600); err != nil {
+			logger.Error("chmod first key file", "error", err)
+			return 1
+		}
 		logger.Info("key: the first key, which may do everything, is in " + file)
 		logger.Info("Copy it somewhere safe, and remove the file: it is not written again.")
 	}
@@ -402,6 +406,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 			var problems []string
 			if draining.Load() {
 				problems = append(problems, "it is stopping")
+				return problems
 			}
 			if execSvc.Live() == 0 && execSvc.Start(ctx) != nil {
 				problems = append(problems, "no process runs agents' code")
@@ -425,6 +430,9 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 			Addr:              *metricsAddr,
 			Handler:           rt.MetricsHandler(),
 			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       5 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       30 * time.Second,
 		}
 		go func() {
 			logger.Info("prometheus metrics server listening", "addr", *metricsAddr)
@@ -460,22 +468,29 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		},
 	})
 
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		logger.Info("stopping")
 		draining.Store(true)
+		execStartCancel()
 		select {
 		case <-lockLost:
 			// Another server may have the database already: this one stops at once.
 		case <-time.After(drainFor):
 		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = srv.Shutdown(httpCtx)
 		if metricsSrv != nil {
-			_ = metricsSrv.Shutdown(shutdownCtx)
+			_ = metricsSrv.Shutdown(httpCtx)
 		}
-		_ = rt.Close(shutdownCtx)
+		httpCancel()
+
+		// Dedicated runtime drain budget so slow HTTP shutdown does not starve active turns.
+		rtCtx, rtCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = rt.Close(rtCtx)
+		rtCancel()
 	}()
 
 	// The port is the server's own from here: the one held while it upgraded is handed over.
@@ -485,14 +500,21 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		serve = func() error { return srv.Serve(ln) }
 	}
 	logger.Info(fmt.Sprintf("acentric-server %s listening on http://%s", protocol.Version, *addr), "channel", protocol.Channel, "data", *dataDir)
-	if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Error("server exited with error", "error", err)
-		os.Exit(1)
+	serveErr := serve()
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		logger.Error("server exited with error", "error", serveErr)
+		stop()
+	}
+	// Wait for full graceful shutdown (HTTP drain + rt.Close) BEFORE deferred store/executor/lock closes run.
+	<-shutdownDone
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return 1
 	}
 	select {
 	case <-lockLost:
-		os.Exit(1)
+		return 1
 	default:
+		return 0
 	}
 }
 

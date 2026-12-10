@@ -30,10 +30,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -55,31 +57,33 @@ func main() {
 
 	args := os.Args[1:]
 	command := ""
+	bare := true
 	if len(args) > 0 && (len(args[0]) == 0 || args[0][0] != '-') {
 		command, args = args[0], args[1:]
+		bare = false
 	}
-	switch command {
-	case "version":
+	switch {
+	case !bare && command == "version":
 		printVersion()
-	case "show":
+	case !bare && command == "show":
 		exit(daemon.RunShowCLI(args))
-	case "tools":
+	case !bare && command == "tools":
 		exit(daemon.RunToolsCLI(args, os.Stdout))
-	case "provision":
+	case !bare && command == "provision":
 		exit(provision(args))
-	case "enrol":
+	case !bare && command == "enrol":
 		exit(enrolCmd(args))
-	case "disconnect":
+	case !bare && command == "disconnect":
 		exit(disconnect(args))
 	// What the user's shell runs, so that the daemon can read its environment.
-	case "print-environment":
+	case !bare && command == "print-environment":
 		fmt.Print(daemon.PrintEnvironment())
 	// Run with no command, the daemon itself, as before there were commands.
-	case "connect", "":
+	case bare || command == "connect":
 		if programErr != nil {
 			exit(programErr)
 		}
-		exit(connect(program, command == "", args))
+		exit(connect(program, bare, args))
 	default:
 		fmt.Fprintf(os.Stderr, "acentric-machine: unknown command %q: it takes enrol, connect, disconnect, provision or --version\n", command)
 		os.Exit(2)
@@ -87,7 +91,7 @@ func main() {
 }
 
 func exit(err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, flag.ErrHelp) {
 		os.Exit(0)
 	}
 	fmt.Fprintf(os.Stderr, "acentric-machine: %v\n", err)
@@ -100,21 +104,21 @@ func printVersion() {
 
 // folder is the daemon's folder: --state-dir, ACENTRIC_MACHINE_DIR, or ~/.acentric-machine.
 func folder(stateDir string) string {
-	if stateDir != "" {
-		return stateDir
+	if s := strings.TrimSpace(stateDir); s != "" {
+		return s
 	}
-	if dir := os.Getenv("ACENTRIC_MACHINE_DIR"); dir != "" {
+	if dir := strings.TrimSpace(os.Getenv("ACENTRIC_MACHINE_DIR")); dir != "" {
 		return dir
 	}
 	return daemon.DefaultStateDir()
 }
 
-func home() string {
+func home() (string, error) {
 	h, err := os.UserHomeDir()
-	if err != nil {
-		return "/"
+	if err != nil || strings.TrimSpace(h) == "" {
+		return "", errors.New("cannot determine user home directory: set HOME")
 	}
-	return h
+	return h, nil
 }
 
 func provision(args []string) error {
@@ -149,6 +153,9 @@ func enrolCmd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("enrol takes no positional arguments, not %q", fs.Arg(0))
+	}
 	if *server == "" || *id == "" || *token == "" {
 		return errors.New("enrol takes --server, --id and --token")
 	}
@@ -166,7 +173,14 @@ func disconnect(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	fmt.Println(daemon.DisconnectService(home()))
+	if fs.NArg() > 0 {
+		return fmt.Errorf("disconnect takes no arguments, not %q", fs.Arg(0))
+	}
+	h, err := home()
+	if err != nil {
+		return err
+	}
+	fmt.Println(daemon.DisconnectService(h))
 	return nil
 }
 
@@ -193,6 +207,12 @@ func connect(program string, bare bool, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("connect takes no arguments, not %q", fs.Arg(0))
 	}
+	if *background && *foreground {
+		return errors.New("connect cannot take both --background and --foreground")
+	}
+	if bare && *background {
+		return errors.New("use `acentric-machine connect --background` to install the background service")
+	}
 	dir, err := filepath.Abs(folder(*stateDir))
 	if err != nil {
 		return err
@@ -202,7 +222,11 @@ func connect(program string, bare bool, args []string) error {
 		if !daemon.Enrolled(dir) {
 			return errors.New("this machine has not enrolled: run `acentric-machine enrol` with the command the engine gave for it, first")
 		}
-		said, err := daemon.ConnectService(program, dir, home())
+		h, err := home()
+		if err != nil {
+			return err
+		}
+		said, err := daemon.ConnectService(program, dir, h)
 		if err == nil {
 			fmt.Println(said + "\n`acentric-machine disconnect` disconnects it.")
 			return nil
@@ -264,13 +288,14 @@ func runHere(program, dir, provisionFile string) error {
 }
 
 func durationFromEnv(name string) (time.Duration, error) {
-	raw := os.Getenv(name)
+	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
 		return 0, nil
 	}
-	ms, err := strconv.Atoi(raw)
-	if err != nil || ms <= 0 {
-		return 0, fmt.Errorf("%s is not a number of milliseconds", name)
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	const maxMs = math.MaxInt64 / int64(time.Millisecond)
+	if err != nil || ms <= 0 || ms > maxMs {
+		return 0, fmt.Errorf("%s is not a valid number of milliseconds", name)
 	}
 	return time.Duration(ms) * time.Millisecond, nil
 }

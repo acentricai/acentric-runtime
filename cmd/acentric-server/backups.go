@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/backups"
@@ -60,18 +62,14 @@ func runBackupCommand(s settings, command string, args []string) int {
 	if withPostgres(s) {
 		return 1
 	}
-	file := ""
-	withoutKeys := false
-	for _, arg := range args {
-		switch {
-		case arg == "--without-keys":
-			withoutKeys = true
-		case !strings.HasPrefix(arg, "--") && file == "":
-			file = arg
-		}
+	file, withoutKeys, err := parseBackupArgs(command, args)
+	if err != nil {
+		said("%s", err.Error())
+		return 2
 	}
 	named := file != "" && file != "-"
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	run := func() (int, error) {
 		if command == "backup" {
 			opts := backups.MakeOptions{Data: s.Data, Version: protocol.Version, Kind: protocol.BackupManual, Keys: keysOf(s)}
@@ -135,10 +133,10 @@ func runBackupCommand(s settings, command string, args []string) int {
 			}
 			return 0, nil
 		}
-		// The backups' own folder stays where it is, when it is in the data.
+		// The backups' own folder stays where it is, when it is inside the data folder (direct or nested).
 		var keep []string
-		if filepath.Dir(s.BackupDir) == s.Data {
-			keep = append(keep, filepath.Base(s.BackupDir))
+		if keepEntry := backupKeepEntry(s.Data, s.BackupDir); keepEntry != "" {
+			keep = append(keep, keepEntry)
 		}
 		done, err := backups.Restore(ctx, backups.RestoreOptions{Data: s.Data, Input: input, Keys: keyIDs(s), WithoutKeys: withoutKeys, Keep: keep})
 		if err != nil {
@@ -216,4 +214,38 @@ func spaceOf(path string) int64 {
 		}
 	}
 	return n
+}
+
+func parseBackupArgs(command string, args []string) (file string, withoutKeys bool, err error) {
+	for _, arg := range args {
+		if arg == "--without-keys" {
+			if command != "restore" {
+				return "", false, fmt.Errorf("%s does not take --without-keys", command)
+			}
+			withoutKeys = true
+			continue
+		}
+		if arg != "-" && strings.HasPrefix(arg, "-") {
+			return "", false, fmt.Errorf("%s: unknown flag %q", command, arg)
+		}
+		if file != "" {
+			return "", false, fmt.Errorf("%s: unexpected argument %q", command, arg)
+		}
+		file = arg
+	}
+	return file, withoutKeys, nil
+}
+
+// backupKeepEntry returns the top-level entry name inside dataDir that holds backupDir
+// (even if backupDir is nested multiple levels under dataDir), or "" if outside dataDir.
+func backupKeepEntry(dataDir, backupDir string) string {
+	if dataDir == "" || backupDir == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(dataDir), filepath.Clean(backupDir))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	first, _, _ := strings.Cut(rel, string(filepath.Separator))
+	return first
 }
