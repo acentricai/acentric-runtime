@@ -2,7 +2,7 @@ package claude
 
 import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 )
 
 // Description is a Claude plan, called through Claude Code (specs/providers/claude.md). Its

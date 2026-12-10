@@ -19,12 +19,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
-	"github.com/acentricai/acentric-runtime/internal/provider/openai"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
-	"github.com/acentricai/acentric-runtime/internal/provider/responses"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/openai"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers/responses"
 )
 
 const (
@@ -78,7 +78,7 @@ type Options struct {
 	Now        func() time.Time
 }
 
-// Provider implements core.ModelProvider, core.SignInReauthProvider, and core.CredentialRenewer for ChatGPT plans.
+// Provider implements providers.ModelProvider, providers.SignInReauthProvider, and providers.CredentialRenewer for ChatGPT plans.
 type Provider struct {
 	// httpClient signs in and out; callClient makes the calls of the model, whose limits are
 	// httpcall's.
@@ -94,9 +94,9 @@ type Provider struct {
 }
 
 var (
-	_ core.ModelProvider        = (*Provider)(nil)
-	_ core.SignInReauthProvider = (*Provider)(nil)
-	_ core.CredentialRenewer    = (*Provider)(nil)
+	_ providers.ModelProvider        = (*Provider)(nil)
+	_ providers.SignInReauthProvider = (*Provider)(nil)
+	_ providers.CredentialRenewer    = (*Provider)(nil)
 )
 
 // New constructs a ChatGPT plan provider.
@@ -142,22 +142,22 @@ func (p *Provider) Compacted(msg protocol.AssistantMessage) (protocol.AssistantM
 }
 
 func (p *Provider) VerifyAPIKey(_ context.Context, _ protocol.Secret, _ string) error {
-	return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "chatgpt uses sign_in auth"}
+	return &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "chatgpt uses sign_in auth"}
 }
 
-func (p *Provider) StartSignIn(ctx context.Context) (core.PendingSignInData, error) {
+func (p *Provider) StartSignIn(ctx context.Context) (providers.PendingSignInData, error) {
 	return p.startSignIn(ctx, nil)
 }
 
-func (p *Provider) StartSignInAgain(ctx context.Context, existingCredential []byte) (core.PendingSignInData, error) {
+func (p *Provider) StartSignInAgain(ctx context.Context, existingCredential []byte) (providers.PendingSignInData, error) {
 	sess, err := parseSession(existingCredential)
 	if err != nil {
-		return core.PendingSignInData{}, err
+		return providers.PendingSignInData{}, err
 	}
 	return p.startSignIn(ctx, sess)
 }
 
-func (p *Provider) startSignIn(_ context.Context, before *chatGPTSession) (core.PendingSignInData, error) {
+func (p *Provider) startSignIn(_ context.Context, before *chatGPTSession) (providers.PendingSignInData, error) {
 	verifier := randomToken(32)
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
@@ -199,7 +199,7 @@ func (p *Provider) startSignIn(_ context.Context, before *chatGPTSession) (core.
 	p.pending[state] = pa
 	p.mu.Unlock()
 
-	return core.PendingSignInData{
+	return providers.PendingSignInData{
 		Flow:      protocol.SignInFlowCallbackURL,
 		URL:       p.issuer + "/api/accounts/authorize?" + q.Encode(),
 		ExpiresAt: p.now().Add(signInWait).UnixMilli(),
@@ -207,12 +207,12 @@ func (p *Provider) startSignIn(_ context.Context, before *chatGPTSession) (core.
 	}, nil
 }
 
-func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req protocol.CompleteSignInRequest) (core.SignInCredential, error) {
+func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
 	p.mu.Lock()
 	pa, ok := p.pending[stateID]
 	p.mu.Unlock()
 	if !ok {
-		return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "sign-in state not found or expired"}
+		return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "sign-in state not found or expired"}
 	}
 
 	rawReturn := strings.TrimSpace(req.URL)
@@ -222,7 +222,7 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 	answer := parseReturnedQuery(rawReturn)
 
 	if answer.Get("state") != pa.State {
-		return core.SignInCredential{}, &core.ProviderError{
+		return providers.SignInCredential{}, &providers.ProviderError{
 			Kind:        protocol.FailureInvalidRequest,
 			Message:     "That is not the address of this sign-in: paste the callback URL from the sign-in you just completed",
 			Recoverable: true,
@@ -235,11 +235,11 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 		} else if desc := answer.Get("error_description"); desc != "" {
 			msg = "ChatGPT did not sign in: " + desc
 		}
-		return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureAuth, Message: msg}
+		return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureAuth, Message: msg}
 	}
 	code := answer.Get("code")
 	if code == "" {
-		return core.SignInCredential{}, &core.ProviderError{
+		return providers.SignInCredential{}, &providers.ProviderError{
 			Kind:        protocol.FailureInvalidRequest,
 			Message:     "That address has no sign-in code in it",
 			Recoverable: true,
@@ -250,7 +250,7 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 	var clientID string
 	if pa.ClientID == "" {
 		if namedClient == "" || namedClient == registeringClient {
-			return core.SignInCredential{}, &core.ProviderError{
+			return providers.SignInCredential{}, &providers.ProviderError{
 				Kind:        protocol.FailureInvalidRequest,
 				Message:     "ChatGPT did not finish registering Acentric for this account: sign in again",
 				Recoverable: true,
@@ -259,7 +259,7 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 		clientID = namedClient
 	} else {
 		if namedClient != "" && namedClient != pa.ClientID {
-			return core.SignInCredential{}, &core.ProviderError{
+			return providers.SignInCredential{}, &providers.ProviderError{
 				Kind:    protocol.FailureAuth,
 				Message: "ChatGPT answered for another registration of Acentric than this account's",
 			}
@@ -276,20 +276,20 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 		"resource":      {oauthResource},
 	}, false)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 
 	idToken, _ := tokens["id_token"].(string)
 	if idToken == "" {
-		return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT sign-in returned no ID token"}
+		return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT sign-in returned no ID token"}
 	}
 	claims, err := p.verifyIDToken(ctx, idToken, clientID, pa.Nonce)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 	sub, _ := claims["sub"].(string)
 	if pa.Subject != "" && sub != pa.Subject {
-		return core.SignInCredential{}, &core.ProviderError{
+		return providers.SignInCredential{}, &providers.ProviderError{
 			Kind:    protocol.FailureAuth,
 			Message: "That is another ChatGPT account than this one: sign in with the account it was made with",
 		}
@@ -303,14 +303,14 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 		}
 	}
 	if !hasPlanScope {
-		return core.SignInCredential{}, &core.ProviderError{
+		return providers.SignInCredential{}, &providers.ProviderError{
 			Kind:    protocol.FailureAuth,
 			Message: "Acentric was not allowed to use the ChatGPT plan: sign in again and allow it",
 		}
 	}
 	refreshToken, _ := tokens["refresh_token"].(string)
 	if refreshToken == "" {
-		return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT sign-in returned no refresh token"}
+		return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT sign-in returned no refresh token"}
 	}
 
 	var email *string
@@ -327,7 +327,7 @@ func (p *Provider) CompleteSignIn(ctx context.Context, stateID string, req proto
 	}
 	cred, err := p.buildCredential(tokens, sess)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 
 	p.mu.Lock()
@@ -343,10 +343,10 @@ func (p *Provider) AbandonSignIn(_ context.Context, stateID string) error {
 	return nil
 }
 
-func (p *Provider) RenewAccount(ctx context.Context, credBytes []byte) (core.SignInCredential, error) {
+func (p *Provider) RenewAccount(ctx context.Context, credBytes []byte) (providers.SignInCredential, error) {
 	before, err := parseSession(credBytes)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 	tokens, err := p.tokenCall(ctx, url.Values{
 		"grant_type":    {"refresh_token"},
@@ -355,7 +355,7 @@ func (p *Provider) RenewAccount(ctx context.Context, credBytes []byte) (core.Sig
 		"resource":      {oauthResource},
 	}, true)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 
 	updated := *before
@@ -391,12 +391,12 @@ func (p *Provider) EndAccount(ctx context.Context, credBytes []byte) error {
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
+		return &providers.ProviderError{Kind: protocol.FailureNetwork, Message: err.Error(), Retryable: true}
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return &core.ProviderError{
+		return &providers.ProviderError{
 			Kind:      protocol.FailureOther,
 			Message:   fmt.Sprintf("ChatGPT answered %d when ending sign-in", resp.StatusCode),
 			Retryable: resp.StatusCode >= 500,
@@ -405,14 +405,14 @@ func (p *Provider) EndAccount(ctx context.Context, credBytes []byte) error {
 	return nil
 }
 
-func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	if req.CacheRetention != "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "ChatGPT cannot be asked how long to keep its cache"}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "ChatGPT cannot be asked how long to keep its cache"}
 	}
 	start := p.now()
 	m, ok := description.Model(req.Model)
 	if !ok {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of ChatGPT's models", req.Model)}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of ChatGPT's models", req.Model)}
 	}
 	model := m.ID
 
@@ -468,23 +468,23 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Streamed: true,
 	})
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	if !answer.OK() {
-		return core.GenerateResult{}, responses.HTTPFailure(profile, answer)
+		return providers.GenerateResult{}, responses.HTTPFailure(profile, answer)
 	}
 	// It answers as a stream of events; a server that answers as JSON is read as JSON.
 	body := answer.JSON()
 	if strings.Contains(strings.ToLower(answer.Header.Get("Content-Type")), "text/event-stream") {
 		assembled, err := responses.Assemble(profile, answer.Text)
 		if err != nil {
-			return core.GenerateResult{}, err
+			return providers.GenerateResult{}, err
 		}
 		body = assembled
 	}
 	result, err := responses.ReadAnswer(profile, model, body)
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	result.Usage.DurationMs = p.now().Sub(start).Milliseconds()
 	return result, nil
@@ -499,7 +499,7 @@ var profile = responses.Profile{
 	Pricing:        pricing.ByModel(description.Models),
 	SearchPrice:    webSearchPrice,
 	HasSearchPrice: true,
-	Classify: func(f responses.Failure, message string) *core.ProviderError {
+	Classify: func(f responses.Failure, message string) *providers.ProviderError {
 		code := f.Code
 		if code == "" {
 			code = f.Type
@@ -539,7 +539,7 @@ func (p *Provider) tokenCall(ctx context.Context, form url.Values, isRefresh boo
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureNetwork, Message: "ChatGPT's sign-in could not be reached: " + err.Error(), Retryable: true}
+		return nil, &providers.ProviderError{Kind: protocol.FailureNetwork, Message: "ChatGPT's sign-in could not be reached: " + err.Error(), Retryable: true}
 	}
 	defer resp.Body.Close()
 
@@ -553,13 +553,13 @@ func (p *Provider) tokenCall(ctx context.Context, form url.Values, isRefresh boo
 	errCode := extractErrorCode(body)
 	errDesc, _ := body["error_description"].(string)
 	if isRefresh && endedRefreshCodes[errCode] {
-		return nil, &core.ProviderError{
+		return nil, &providers.ProviderError{
 			Kind:    protocol.FailureAuth,
 			Message: "The ChatGPT sign-in has ended: sign the account in again",
 		}
 	}
 	if !isRefresh && errCode == "invalid_grant" {
-		return nil, &core.ProviderError{
+		return nil, &providers.ProviderError{
 			Kind:        protocol.FailureInvalidRequest,
 			Message:     "ChatGPT did not accept that sign-in code; start or retry sign-in",
 			Recoverable: true,
@@ -575,24 +575,24 @@ func (p *Provider) tokenCall(ctx context.Context, form url.Values, isRefresh boo
 	if resp.StatusCode >= 500 {
 		kind = protocol.FailureOverloaded
 	}
-	return nil, &core.ProviderError{Kind: kind, Message: msg, Retryable: resp.StatusCode >= 500}
+	return nil, &providers.ProviderError{Kind: kind, Message: msg, Retryable: resp.StatusCode >= 500}
 }
 
 func (p *Provider) verifyIDToken(ctx context.Context, token, clientID, nonce string) (map[string]any, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT returned a malformed ID token"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT returned a malformed ID token"}
 	}
 	header, err := decodeJWTPart(parts[0])
 	if err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT returned an unreadable ID token header"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT returned an unreadable ID token header"}
 	}
 	claims, err := decodeJWTPart(parts[1])
 	if err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT returned unreadable ID token claims"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT returned unreadable ID token claims"}
 	}
 	if alg, _ := header["alg"].(string); alg != "RS256" {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token must be signed with RS256"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token must be signed with RS256"}
 	}
 	kid, _ := header["kid"].(string)
 	pubKey, err := p.fetchJWKSKey(ctx, kid)
@@ -601,28 +601,28 @@ func (p *Provider) verifyIDToken(ctx context.Context, token, clientID, nonce str
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token signature encoding invalid"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token signature encoding invalid"}
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], sig); err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token signature verification failed"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token signature verification failed"}
 	}
 
 	if iss, _ := claims["iss"].(string); iss != p.issuer {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token issuer mismatch"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token issuer mismatch"}
 	}
 	if !audienceMatches(claims["aud"], clientID) {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token audience mismatch"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token audience mismatch"}
 	}
 	exp, ok := claims["exp"].(float64)
 	if !ok || int64(exp)+clockSkewSeconds < p.now().Unix() {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token has expired"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token has expired"}
 	}
 	if gotNonce, _ := claims["nonce"].(string); gotNonce != nonce {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token nonce mismatch"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token nonce mismatch"}
 	}
 	if sub, _ := claims["sub"].(string); sub == "" {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token has no subject"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token has no subject"}
 	}
 	return claims, nil
 }
@@ -635,11 +635,11 @@ func (p *Provider) fetchJWKSKey(ctx context.Context, kid string) (*rsa.PublicKey
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureNetwork, Message: "ChatGPT signing keys unreachable: " + err.Error(), Retryable: true}
+		return nil, &providers.ProviderError{Kind: protocol.FailureNetwork, Message: "ChatGPT signing keys unreachable: " + err.Error(), Retryable: true}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &core.ProviderError{Kind: protocol.FailureNetwork, Message: fmt.Sprintf("ChatGPT JWKS returned %d", resp.StatusCode), Retryable: true}
+		return nil, &providers.ProviderError{Kind: protocol.FailureNetwork, Message: fmt.Sprintf("ChatGPT JWKS returned %d", resp.StatusCode), Retryable: true}
 	}
 	var jwks struct {
 		Keys []struct {
@@ -650,7 +650,7 @@ func (p *Provider) fetchJWKSKey(ctx context.Context, kid string) (*rsa.PublicKey
 		} `json:"keys"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureOther, Message: "invalid ChatGPT JWKS JSON"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureOther, Message: "invalid ChatGPT JWKS JSON"}
 	}
 	for _, k := range jwks.Keys {
 		if k.Kty != "RSA" {
@@ -676,13 +676,13 @@ func (p *Provider) fetchJWKSKey(ctx context.Context, kid string) (*rsa.PublicKey
 		}
 		return &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: eInt}, nil
 	}
-	return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token signed with unpublished key"}
+	return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "ChatGPT ID token signed with unpublished key"}
 }
 
-func (p *Provider) buildCredential(tokens map[string]any, sess chatGPTSession) (core.SignInCredential, error) {
+func (p *Provider) buildCredential(tokens map[string]any, sess chatGPTSession) (providers.SignInCredential, error) {
 	accessToken, _ := tokens["access_token"].(string)
 	if accessToken == "" {
-		return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT returned no access token"}
+		return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureOther, Message: "ChatGPT returned no access token"}
 	}
 	expiresSec := int64(3600)
 	if f, ok := tokens["expires_in"].(float64); ok && f > 0 {
@@ -690,18 +690,18 @@ func (p *Provider) buildCredential(tokens map[string]any, sess chatGPTSession) (
 	}
 	sessRaw, err := json.Marshal(sess)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
-	env := core.AccessTokenEnvelope{
+	env := providers.AccessTokenEnvelope{
 		AccessToken: accessToken,
 		ExpiresAt:   p.now().Add(time.Duration(expiresSec) * time.Second).UnixMilli(),
 		Session:     sessRaw,
 	}
 	payload, err := json.Marshal(env)
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
-	return core.SignInCredential{
+	return providers.SignInCredential{
 		Kind:    protocol.CredentialAccessToken,
 		Payload: payload,
 		Email:   sess.Email,
@@ -709,35 +709,35 @@ func (p *Provider) buildCredential(tokens map[string]any, sess chatGPTSession) (
 }
 
 func parseSession(raw []byte) (*chatGPTSession, error) {
-	var env core.AccessTokenEnvelope
+	var env providers.AccessTokenEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "This is not a valid ChatGPT sign-in: sign in again"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "This is not a valid ChatGPT sign-in: sign in again"}
 	}
 	var sess chatGPTSession
 	if len(env.Session) == 0 || json.Unmarshal(env.Session, &sess) != nil || sess.ClientID == "" || sess.RefreshToken == "" {
-		return nil, &core.ProviderError{Kind: protocol.FailureAuth, Message: "This is not a valid ChatGPT sign-in: sign in again"}
+		return nil, &providers.ProviderError{Kind: protocol.FailureAuth, Message: "This is not a valid ChatGPT sign-in: sign in again"}
 	}
 	return &sess, nil
 }
 
-func classifyPlanCode(code, message string) *core.ProviderError {
+func classifyPlanCode(code, message string) *providers.ProviderError {
 	switch code {
 	case "subscription_sharing_usage_limit_exceeded":
-		return &core.ProviderError{
+		return &providers.ProviderError{
 			Kind:    protocol.FailureRateLimit,
 			Message: "The ChatGPT plan's limit for Acentric is reached: see https://chatgpt.com/settings/usage",
 		}
 	case "subscription_sharing_user_not_eligible":
-		return &core.ProviderError{
+		return &providers.ProviderError{
 			Kind:    protocol.FailureRateLimit,
 			Message: "This ChatGPT account or workspace may not use its plan in Acentric",
 		}
 	case "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable":
-		return &core.ProviderError{Kind: protocol.FailureOverloaded, Message: nonEmpty(message, code), Retryable: true}
+		return &providers.ProviderError{Kind: protocol.FailureOverloaded, Message: nonEmpty(message, code), Retryable: true}
 	case "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported":
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: nonEmpty(message, code)}
+		return &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: nonEmpty(message, code)}
 	case "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context":
-		return &core.ProviderError{Kind: protocol.FailureAuth, Message: nonEmpty(message, code)}
+		return &providers.ProviderError{Kind: protocol.FailureAuth, Message: nonEmpty(message, code)}
 	default:
 		return nil
 	}
@@ -745,16 +745,16 @@ func classifyPlanCode(code, message string) *core.ProviderError {
 
 // classifyUsedUp reads a plan whose limit is used up, as ChatGPT's Codex backend says it: 429
 // `usage_limit_reached` with when it resets. It is not tried again before then.
-func classifyUsedUp(code string, resetsAt int64) *core.ProviderError {
+func classifyUsedUp(code string, resetsAt int64) *providers.ProviderError {
 	switch code {
 	case "usage_limit_reached":
 		msg := "The ChatGPT plan's usage limit is reached"
 		if resetsAt > 0 {
 			msg += ": it resets at " + time.Unix(resetsAt, 0).UTC().Format("2006-01-02 15:04 UTC")
 		}
-		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: msg}
+		return &providers.ProviderError{Kind: protocol.FailureRateLimit, Message: msg}
 	case "usage_not_included":
-		return &core.ProviderError{Kind: protocol.FailureRateLimit, Message: "This ChatGPT plan does not include it"}
+		return &providers.ProviderError{Kind: protocol.FailureRateLimit, Message: "This ChatGPT plan does not include it"}
 	default:
 		return nil
 	}

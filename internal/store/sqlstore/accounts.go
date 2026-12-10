@@ -7,20 +7,21 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
-func (s *Store) CreateAccount(ctx context.Context, acc core.AccountRecord) (core.AccountRecord, error) {
+func (s *Store) CreateAccount(ctx context.Context, acc providers.AccountRecord) (providers.AccountRecord, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var existingCount int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE provider = ?`, acc.Provider).Scan(&existingCount); err != nil {
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 
 	// First account for a provider automatically becomes its default.
@@ -29,7 +30,7 @@ func (s *Store) CreateAccount(ctx context.Context, acc core.AccountRecord) (core
 	}
 	if acc.Default {
 		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET is_default = 0 WHERE provider = ?`, acc.Provider); err != nil {
-			return core.AccountRecord{}, err
+			return providers.AccountRecord{}, err
 		}
 	}
 
@@ -46,18 +47,18 @@ func (s *Store) CreateAccount(ctx context.Context, acc core.AccountRecord) (core
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return core.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", core.ErrNameTaken, acc.Name)
+			return providers.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", kit.ErrNameTaken, acc.Name)
 		}
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 	return acc, nil
 }
 
-func (s *Store) GetAccount(ctx context.Context, id string) (*core.AccountRecord, error) {
+func (s *Store) GetAccount(ctx context.Context, id string) (*providers.AccountRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, provider, name, credential, sealed_credential, base_url, signin_email, signin_signed_out, is_default, created_at
 		 FROM accounts WHERE id = ?`,
@@ -66,7 +67,7 @@ func (s *Store) GetAccount(ctx context.Context, id string) (*core.AccountRecord,
 	return scanAccount(row)
 }
 
-func (s *Store) ListAccounts(ctx context.Context, provider string, limit int, cursor string) ([]core.AccountRecord, *string, error) {
+func (s *Store) ListAccounts(ctx context.Context, provider string, limit int, cursor string) ([]providers.AccountRecord, *string, error) {
 	var (
 		clauses []string
 		args    []any
@@ -78,7 +79,7 @@ func (s *Store) ListAccounts(ctx context.Context, provider string, limit int, cu
 	if cursor != "" {
 		curTime, curID, err := decodeKeyCursor(cursor)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid cursor", core.ErrInvalidRequest)
+			return nil, nil, fmt.Errorf("%w: invalid cursor", kit.ErrInvalidRequest)
 		}
 		clauses = append(clauses, "((created_at < ?) OR (created_at = ? AND id < ?))")
 		args = append(args, curTime, curTime, curID)
@@ -97,7 +98,7 @@ func (s *Store) ListAccounts(ctx context.Context, provider string, limit int, cu
 	}
 	defer rows.Close()
 
-	var items []core.AccountRecord
+	var items []providers.AccountRecord
 	for rows.Next() {
 		rec, err := scanAccount(rows)
 		if err != nil {
@@ -119,16 +120,16 @@ func (s *Store) ListAccounts(ctx context.Context, provider string, limit int, cu
 	return items, nextCursor, nil
 }
 
-func (s *Store) UpdateAccount(ctx context.Context, acc core.AccountRecord) (core.AccountRecord, error) {
+func (s *Store) UpdateAccount(ctx context.Context, acc providers.AccountRecord) (providers.AccountRecord, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if acc.Default {
 		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET is_default = 0 WHERE provider = ? AND id != ?`, acc.Provider, acc.ID); err != nil {
-			return core.AccountRecord{}, err
+			return providers.AccountRecord{}, err
 		}
 	}
 
@@ -145,17 +146,17 @@ func (s *Store) UpdateAccount(ctx context.Context, acc core.AccountRecord) (core
 	)
 	if err != nil {
 		if isUniqueErr(err) {
-			return core.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", core.ErrNameTaken, acc.Name)
+			return providers.AccountRecord{}, fmt.Errorf("%w: account name %q already exists", kit.ErrNameTaken, acc.Name)
 		}
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return core.AccountRecord{}, core.ErrNotFound
+		return providers.AccountRecord{}, kit.ErrNotFound
 	}
 
 	if err := tx.Commit(); err != nil {
-		return core.AccountRecord{}, err
+		return providers.AccountRecord{}, err
 	}
 	return acc, nil
 }
@@ -171,7 +172,7 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	var wasDefault int
 	err = tx.QueryRowContext(ctx, `SELECT provider, is_default FROM accounts WHERE id = ?`, id).Scan(&provider, &wasDefault)
 	if errors.Is(err, sql.ErrNoRows) {
-		return core.ErrNotFound
+		return kit.ErrNotFound
 	}
 	if err != nil {
 		return err
@@ -199,7 +200,7 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func (s *Store) GetAccountByName(ctx context.Context, name string) (*core.AccountRecord, error) {
+func (s *Store) GetAccountByName(ctx context.Context, name string) (*providers.AccountRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, provider, name, credential, sealed_credential, base_url, signin_email, signin_signed_out, is_default, created_at
 		 FROM accounts WHERE name = ?`,
@@ -228,9 +229,9 @@ func (s *Store) CountAccountActors(ctx context.Context, accountID string) (int, 
 	return count, rows.Err()
 }
 
-func scanAccount(row rowScanner) (*core.AccountRecord, error) {
+func scanAccount(row rowScanner) (*providers.AccountRecord, error) {
 	var (
-		rec        core.AccountRecord
+		rec        providers.AccountRecord
 		credential string
 		baseURL    sql.NullString
 		email      sql.NullString
@@ -241,7 +242,7 @@ func scanAccount(row rowScanner) (*core.AccountRecord, error) {
 		&baseURL, &email, &rec.SignInSignedOut, &isDefault, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	if err != nil {
 		return nil, err

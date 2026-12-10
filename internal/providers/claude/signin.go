@@ -13,8 +13,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // signInWait is how long a sign-in that was started waits for its code.
@@ -37,35 +37,35 @@ type waitingSignIn struct {
 func parseLocalHome(raw []byte) (string, error) {
 	var cred localSignInCredential
 	if err := json.Unmarshal(raw, &cred); err != nil || cred.Type != string(protocol.CredentialLocalSignIn) || !homeIDRe.MatchString(cred.Home) {
-		return "", &core.ProviderError{Kind: protocol.FailureAuth, Message: "This is not a sign-in Claude Code keeps: sign in again"}
+		return "", &providers.ProviderError{Kind: protocol.FailureAuth, Message: "This is not a sign-in Claude Code keeps: sign in again"}
 	}
 	return cred.Home, nil
 }
 
 // unreachable is Claude Code failing: Claude could not be asked.
 func unreachable(err error) error {
-	return &core.ProviderError{Kind: protocol.FailureOther, Message: err.Error()}
+	return &providers.ProviderError{Kind: protocol.FailureOther, Message: err.Error()}
 }
 
 func refused(msg string, recoverable bool) error {
-	return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: msg, Recoverable: recoverable}
+	return &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: msg, Recoverable: recoverable}
 }
 
-func (p *Provider) StartSignIn(ctx context.Context) (core.PendingSignInData, error) {
+func (p *Provider) StartSignIn(ctx context.Context) (providers.PendingSignInData, error) {
 	return p.startSignIn(randomID(), false)
 }
 
-func (p *Provider) StartSignInAgain(ctx context.Context, existingCredential []byte) (core.PendingSignInData, error) {
+func (p *Provider) StartSignInAgain(ctx context.Context, existingCredential []byte) (providers.PendingSignInData, error) {
 	home, err := parseLocalHome(existingCredential)
 	if err != nil {
-		return core.PendingSignInData{}, err
+		return providers.PendingSignInData{}, err
 	}
 	return p.startSignIn(home, true)
 }
 
-func (p *Provider) startSignIn(home string, again bool) (core.PendingSignInData, error) {
+func (p *Provider) startSignIn(home string, again bool) (providers.PendingSignInData, error) {
 	if _, err := p.program.folderOf(home); err != nil {
-		return core.PendingSignInData{}, unreachable(err)
+		return providers.PendingSignInData{}, unreachable(err)
 	}
 	// The process lives for as long as the sign-in may be finished.
 	l, err := p.program.startLogin(home, signInWait+time.Minute)
@@ -73,7 +73,7 @@ func (p *Provider) startSignIn(home string, again bool) (core.PendingSignInData,
 		if !again {
 			_ = p.program.forget(context.Background(), home)
 		}
-		return core.PendingSignInData{}, unreachable(err)
+		return providers.PendingSignInData{}, unreachable(err)
 	}
 	id := randomID()
 	w := &waitingSignIn{login: l, home: home, again: again}
@@ -82,7 +82,7 @@ func (p *Provider) startSignIn(home string, again bool) (core.PendingSignInData,
 	p.mu.Lock()
 	p.signIns[id] = w
 	p.mu.Unlock()
-	return core.PendingSignInData{
+	return providers.PendingSignInData{
 		Flow:      protocol.SignInFlowCode,
 		URL:       l.url,
 		ExpiresAt: p.now().Add(signInWait).UnixMilli(),
@@ -109,28 +109,28 @@ func (p *Provider) dropSignIn(id string) {
 	}
 }
 
-func (p *Provider) CompleteSignIn(ctx context.Context, id string, req protocol.CompleteSignInRequest) (core.SignInCredential, error) {
+func (p *Provider) CompleteSignIn(ctx context.Context, id string, req protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
 	p.mu.Lock()
 	w, ok := p.signIns[id]
 	p.mu.Unlock()
 	if !ok {
-		return core.SignInCredential{}, refused("This sign-in is no longer waiting for its code: start another", false)
+		return providers.SignInCredential{}, refused("This sign-in is no longer waiting for its code: start another", false)
 	}
 	code := req.Code
 	if trimmed := trimSpace(code); trimmed == "" {
-		return core.SignInCredential{}, refused("Paste the code Claude showed once you signed in", true)
+		return providers.SignInCredential{}, refused("Paste the code Claude showed once you signed in", true)
 	}
 	taken, said, err := w.login.enter(code)
 	if err != nil {
 		p.dropSignIn(id)
 		var pf *programFailed
 		if errors.As(err, &pf) {
-			return core.SignInCredential{}, unreachable(err)
+			return providers.SignInCredential{}, unreachable(err)
 		}
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 	if !taken {
-		return core.SignInCredential{}, refused("Claude did not take that code: "+said, true)
+		return providers.SignInCredential{}, refused("Claude did not take that code: "+said, true)
 	}
 	p.mu.Lock()
 	delete(p.signIns, id)
@@ -147,19 +147,19 @@ func (p *Provider) CompleteSignIn(ctx context.Context, id string, req protocol.C
 		}
 		var pf *programFailed
 		if errors.As(err, &pf) {
-			return core.SignInCredential{}, unreachable(err)
+			return providers.SignInCredential{}, unreachable(err)
 		}
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 	payload, err := json.Marshal(localSignInCredential{Type: string(protocol.CredentialLocalSignIn), Home: w.home})
 	if err != nil {
-		return core.SignInCredential{}, err
+		return providers.SignInCredential{}, err
 	}
 	var email *string
 	if st.Email != "" {
 		email = &st.Email
 	}
-	return core.SignInCredential{Kind: protocol.CredentialLocalSignIn, Payload: payload, Email: email}, nil
+	return providers.SignInCredential{Kind: protocol.CredentialLocalSignIn, Payload: payload, Email: email}, nil
 }
 
 func (p *Provider) AbandonSignIn(_ context.Context, id string) error {

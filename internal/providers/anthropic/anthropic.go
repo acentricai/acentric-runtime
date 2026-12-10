@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
 )
 
 const (
@@ -29,7 +29,7 @@ const (
 // modelPricing is each model's price.
 var modelPricing = pricing.ByModel(description.Models)
 
-// Provider implements core.ModelProvider for the Anthropic Messages API.
+// Provider implements providers.ModelProvider for the Anthropic Messages API.
 type Provider struct {
 	httpClient *http.Client
 	// base is where Anthropic's API is for accounts that do not say: its own, without a server's
@@ -53,7 +53,7 @@ func (p *Provider) defaultBase() string {
 	return defaultBaseURL
 }
 
-var _ core.ModelProvider = (*Provider)(nil)
+var _ providers.ModelProvider = (*Provider)(nil)
 
 // New constructs an Anthropic provider. Pass nil httpClient to use a sensible default.
 func New(httpClient *http.Client) *Provider {
@@ -70,27 +70,27 @@ func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, bas
 	})
 }
 
-func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
-	return core.PendingSignInData{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "anthropic uses api_key auth"}
+func (p *Provider) StartSignIn(_ context.Context) (providers.PendingSignInData, error) {
+	return providers.PendingSignInData{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "anthropic uses api_key auth"}
 }
 
-func (p *Provider) CompleteSignIn(_ context.Context, _ string, _ protocol.CompleteSignInRequest) (core.SignInCredential, error) {
-	return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "anthropic uses api_key auth"}
+func (p *Provider) CompleteSignIn(_ context.Context, _ string, _ protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
+	return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "anthropic uses api_key auth"}
 }
 
 func (p *Provider) AbandonSignIn(_ context.Context, _ string) error { return nil }
 func (p *Provider) EndAccount(_ context.Context, _ []byte) error    { return nil }
 
-func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	start := time.Now()
 	m, ok := description.Model(req.Model)
 	if !ok {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Anthropic's models", req.Model)}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Anthropic's models", req.Model)}
 	}
 	model := m.ID
 	payload, betas, err := buildBody(req, m)
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	headers := map[string]string{
 		"x-api-key":         req.Credential.Expose(),
@@ -109,34 +109,34 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Streamed: true,
 	})
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	if !answer.OK() {
-		return core.GenerateResult{}, httpFailure(answer.Status, answer.Header, answer.JSON(), answer.Text)
+		return providers.GenerateResult{}, httpFailure(answer.Status, answer.Header, answer.JSON(), answer.Text)
 	}
 	message, err := assemble(answer.Text)
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	result, err := readAnswer(model, message)
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	result.Usage.DurationMs = time.Since(start).Milliseconds()
 	return result, nil
 }
 
 // stopReasons are Anthropic's, as the engine reads them. One not listed is a stop.
-var stopReasons = map[string]core.StopReason{
-	"end_turn":                      core.StopEnd,
-	"stop_sequence":                 core.StopEnd,
-	"max_tokens":                    core.StopLength,
-	"model_context_window_exceeded": core.StopLength,
-	"tool_use":                      core.StopToolUse,
-	"pause_turn":                    core.StopPauseTurn,
+var stopReasons = map[string]providers.StopReason{
+	"end_turn":                      providers.StopEnd,
+	"stop_sequence":                 providers.StopEnd,
+	"max_tokens":                    providers.StopLength,
+	"model_context_window_exceeded": providers.StopLength,
+	"tool_use":                      providers.StopToolUse,
+	"pause_turn":                    providers.StopPauseTurn,
 	// It paused after shortening the conversation: sending the message back goes on.
-	"compaction": core.StopPauseTurn,
-	"refusal":    core.StopRefusal,
+	"compaction": providers.StopPauseTurn,
+	"refusal":    providers.StopRefusal,
 }
 
 const (
@@ -164,7 +164,7 @@ func cacheMark(retention string, m protocol.ProviderModel) (map[string]any, erro
 		}
 		return map[string]any{"type": "ephemeral", "ttl": retention}, nil
 	}
-	return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", m.ID, retention)}
+	return nil, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", m.ID, retention)}
 }
 
 // buildBody is the Messages API request for a step, and the betas it has to name.
@@ -172,7 +172,7 @@ func cacheMark(retention string, m protocol.ProviderModel) (map[string]any, erro
 // Each stored answer is sent back exactly as it came, its thinking blocks included, whatever
 // model wrote it: the API drops, unbilled, a block the model cannot read, and a model that can
 // read it reasons on from it. Which answers lose their reasoning is the engine's to decide.
-func buildBody(req core.GenerateRequest, m protocol.ProviderModel) (map[string]any, []string, error) {
+func buildBody(req providers.GenerateRequest, m protocol.ProviderModel) (map[string]any, []string, error) {
 	ephemeral, err := cacheMark(req.CacheRetention, m)
 	if err != nil {
 		return nil, nil, err
@@ -311,11 +311,11 @@ func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[s
 	}
 }
 
-var _ core.ReasoningChanger = (*Provider)(nil)
+var _ providers.ReasoningChanger = (*Provider)(nil)
 
 // startsCompacted says whether a conversation starts with what a compaction left: an answer
 // that holds its block.
-func startsCompacted(messages []core.ConversationMessage) bool {
+func startsCompacted(messages []providers.ConversationMessage) bool {
 	if len(messages) == 0 || messages[0].Role != "assistant" || messages[0].Assistant == nil {
 		return false
 	}
@@ -444,7 +444,7 @@ func encodeAnthropicParts(parts []protocol.ContentPart) ([]map[string]any, error
 			case p.Data != "" && p.MediaType == "text/plain":
 				raw, err := base64.StdEncoding.DecodeString(p.Data)
 				if err != nil || !utf8.Valid(raw) {
-					return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest,
+					return nil, &providers.ProviderError{Kind: protocol.FailureInvalidRequest,
 						Message: fmt.Sprintf("part %d is said to be plain text, and is not UTF-8 text in base64", i)}
 				}
 				source = map[string]any{"type": "text", "media_type": "text/plain", "data": string(raw)}

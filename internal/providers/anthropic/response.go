@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"regexp"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
 )
 
 // billedRefusals are the only kinds of refusal before any output that are charged for.
@@ -16,10 +16,10 @@ var billedRefusals = map[string]bool{"bio": true, "frontier_llm": true, "reasoni
 
 // readAnswer reads a message of Anthropic's into an answer. The answer is stored under the
 // model the step asked for, whichever name Anthropic served it under.
-func readAnswer(model string, body map[string]any) (core.GenerateResult, error) {
+func readAnswer(model string, body map[string]any) (providers.GenerateResult, error) {
 	rawContent, ok := body["content"].([]any)
 	if body["type"] != "message" || !ok {
-		return core.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, "Anthropic did not answer with a message")
+		return providers.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, "Anthropic did not answer with a message")
 	}
 	content := make([]map[string]any, 0, len(rawContent))
 	for _, block := range rawContent {
@@ -33,9 +33,9 @@ func readAnswer(model string, body map[string]any) (core.GenerateResult, error) 
 	}
 	stop, known := stopReasons[httpcall.String(body["stop_reason"])]
 	if !known {
-		stop = core.StopEnd
+		stop = providers.StopEnd
 	}
-	result := core.GenerateResult{
+	result := providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			ID:       httpcall.String(body["id"]),

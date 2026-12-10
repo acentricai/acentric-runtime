@@ -1,11 +1,27 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
+
+// AccountService is the narrow provider & account management contract consumed by the HTTP server.
+type AccountService interface {
+	ListProviders() []protocol.Provider
+	GetProvider(id string) (protocol.Provider, error)
+	CreateAccount(ctx context.Context, principal protocol.Principal, req protocol.CreateAccountRequest) (protocol.Account, error)
+	GetAccount(ctx context.Context, principal protocol.Principal, id string) (protocol.Account, error)
+	ListAccounts(ctx context.Context, principal protocol.Principal, provider string, limit int, cursor string) (protocol.AccountListResponse, error)
+	UpdateAccount(ctx context.Context, principal protocol.Principal, id string, req protocol.UpdateAccountRequest) (protocol.Account, error)
+	DeleteAccount(ctx context.Context, principal protocol.Principal, id string) error
+	StartSignIn(ctx context.Context, principal protocol.Principal, req protocol.StartSignInRequest) (protocol.SignIn, error)
+	GetSignIn(ctx context.Context, principal protocol.Principal, id string) (protocol.SignIn, error)
+	CompleteSignIn(ctx context.Context, principal protocol.Principal, id string, req protocol.CompleteSignInRequest) (protocol.Account, error)
+	CancelSignIn(ctx context.Context, principal protocol.Principal, id string) error
+}
 
 func (s *Server) handleListProviders(w http.ResponseWriter, _ *http.Request, _ protocol.Principal) {
 	if s.deps.Accounts == nil {

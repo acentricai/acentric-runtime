@@ -29,11 +29,12 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/mcp"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
-	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
-	"github.com/acentricai/acentric-runtime/internal/provider/claude"
-	"github.com/acentricai/acentric-runtime/internal/provider/fireworks"
-	"github.com/acentricai/acentric-runtime/internal/provider/openai"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
+	"github.com/acentricai/acentric-runtime/internal/providers/claude"
+	"github.com/acentricai/acentric-runtime/internal/providers/fireworks"
+	"github.com/acentricai/acentric-runtime/internal/providers/openai"
 	"github.com/acentricai/acentric-runtime/internal/search"
 	"github.com/acentricai/acentric-runtime/internal/server"
 	"github.com/acentricai/acentric-runtime/internal/store/postgres"
@@ -170,7 +171,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	if *enableClaude {
 		enabledPlans = append(enabledPlans, claude.Description())
 	}
-	if err := core.ValidateProviderStorage(backend, enabledPlans); err != nil {
+	if err := providers.ValidateProviderStorage(backend, enabledPlans); err != nil {
 		logger.Error("invalid subscription provider configuration", "error", err)
 		os.Exit(1)
 	}
@@ -277,13 +278,13 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	}
 	authSvc.SetAdminKey(s.AdminKey)
 
-	providers := []core.ModelProvider{
+	modelProviders := []providers.ModelProvider{
 		anthropic.New(nil).WithBaseURL(s.AnthropicURL),
 		openai.New(nil),
 		fireworks.New(nil),
 	}
 	if *enableChatGPT {
-		providers = append(providers, chatgpt.New(chatgpt.Options{}))
+		modelProviders = append(modelProviders, chatgpt.New(chatgpt.Options{}))
 		logger.Info("subscription provider enabled", "provider", "chatgpt")
 	}
 	if *enableClaude {
@@ -302,11 +303,11 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 			logger.Error("bootstrap claude plan provider", "error", err)
 			os.Exit(1)
 		}
-		providers = append(providers, claudeProv)
+		modelProviders = append(modelProviders, claudeProv)
 		logger.Info("subscription provider enabled", "provider", "claude", "sdk_version", claude.SDKVersion)
 	}
-	registry := core.NewProviderRegistry(providers...)
-	accountSvc := core.NewAccountService(store, sealer, registry, store, nil)
+	registry := providers.NewRegistry(modelProviders...)
+	accountSvc := providers.NewAccountService(store, sealer, registry, store, nil)
 
 	blobStore, err := blob.OpenFS(filepath.Join(*dataDir, "blobs"))
 	if err != nil {

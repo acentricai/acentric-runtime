@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
 )
 
 // assemble makes the events of a stream into the one message a call gives, as if it had come

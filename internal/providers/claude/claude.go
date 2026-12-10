@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 )
 
 const (
@@ -39,10 +39,10 @@ type Provider struct {
 }
 
 var (
-	_ core.ModelProvider        = (*Provider)(nil)
-	_ core.SignInReauthProvider = (*Provider)(nil)
-	_ core.SessionKeeper        = (*Provider)(nil)
-	_ core.ProviderCloser       = (*Provider)(nil)
+	_ providers.ModelProvider        = (*Provider)(nil)
+	_ providers.SignInReauthProvider = (*Provider)(nil)
+	_ providers.SessionKeeper        = (*Provider)(nil)
+	_ providers.ProviderCloser       = (*Provider)(nil)
 )
 
 // Bootstrap installs the Claude Agent SDK if it is not, or is at another version, and returns
@@ -102,25 +102,25 @@ func NewFromInstallation(inst SDKInstallation, opts BootstrapOptions) *Provider 
 }
 
 func (p *Provider) VerifyAPIKey(context.Context, protocol.Secret, string) error {
-	return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Claude is signed in to with Claude Code, and takes no API key"}
+	return &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Claude is signed in to with Claude Code, and takes no API key"}
 }
 
 // Generate is one call of the model, on the conversation's session.
-func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	if req.CacheRetention != "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Claude Code cannot be asked how long to keep its cache"}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Claude Code cannot be asked how long to keep its cache"}
 	}
 	start := p.now()
 	home, err := parseLocalHome([]byte(req.Credential.Expose()))
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	if _, ok := description.Model(req.Model); !ok {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Claude's models", req.Model)}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Claude's models", req.Model)}
 	}
 	res, err := p.sessions.run(ctx, req, home)
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	res.Usage.DurationMs = p.now().Sub(start).Milliseconds()
 	return res, nil

@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // Tools given in place are an additional_tools item; tools taken away are left out of the
 // call's choice, web search kept where it is on.
 func TestToolsInPlace(t *testing.T) {
-	item := (&Provider{}).ToolsChange("gpt-6.2-sol", []core.ToolSpec{{Name: "chime", Description: "Chimes.", Schema: map[string]any{"type": "object"}}})
+	item := (&Provider{}).ToolsChange("gpt-6.2-sol", []providers.ToolSpec{{Name: "chime", Description: "Chimes.", Schema: map[string]any{"type": "object"}}})
 	raw, _ := json.Marshal(item)
 	if string(raw) != `{"role":"developer","tools":[{"description":"Chimes.","name":"chime","parameters":{"type":"object"},"type":"function"}],"type":"additional_tools"}` {
 		t.Fatalf("additional_tools item: %s", raw)

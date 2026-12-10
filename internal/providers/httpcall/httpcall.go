@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 const (
@@ -122,13 +122,13 @@ func Post(ctx context.Context, client *http.Client, req Request) (Answer, error)
 		}
 		switch context.Cause(call) {
 		case errLong:
-			return &core.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
+			return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 				Message: fmt.Sprintf("the %s call took too long", req.Label)}
 		case errQuiet:
-			return &core.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
+			return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 				Message: fmt.Sprintf("the %s call sent nothing for %d seconds", req.Label, int(time.Duration(streamIdle.Load()).Seconds()))}
 		}
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
+		return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 			Message: fmt.Sprintf("the %s call did not get through: %v", req.Label, err)}
 	}
 
@@ -182,24 +182,24 @@ func Check(ctx context.Context, client *http.Client, label, url string, headers 
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: err.Error()}
+		return &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: err.Error()}
 	}
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
+		return &providers.ProviderError{Kind: protocol.FailureNetwork, Retryable: true,
 			Message: fmt.Sprintf("%s could not be reached to check the key: %v", label, err)}
 	}
 	// The body is not wanted: the status says it.
 	_ = resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return &core.ProviderError{Kind: protocol.FailureAuth,
+		return &providers.ProviderError{Kind: protocol.FailureAuth,
 			Message: fmt.Sprintf("%s refused the key: it is not one it takes", label)}
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return &core.ProviderError{Kind: protocol.FailureOther, Retryable: true,
+		return &providers.ProviderError{Kind: protocol.FailureOther, Retryable: true,
 			Message: fmt.Sprintf("%s answered %d when the key was checked", label, resp.StatusCode)}
 	}
 	return nil
@@ -247,7 +247,7 @@ func Events(text []byte, label string) ([]map[string]any, error) {
 		}
 		var event any
 		if err := json.Unmarshal([]byte(joined), &event); err != nil {
-			return nil, &core.ProviderError{Kind: protocol.FailureOther, Retryable: true,
+			return nil, &providers.ProviderError{Kind: protocol.FailureOther, Retryable: true,
 				Message: label + " sent an event that is not JSON"}
 		}
 		if obj, ok := event.(map[string]any); ok {

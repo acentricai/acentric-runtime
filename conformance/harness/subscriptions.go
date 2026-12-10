@@ -5,8 +5,8 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 
 	"github.com/acentricai/acentric-runtime/internal/core"
-	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
-	"github.com/acentricai/acentric-runtime/internal/provider/claude"
+	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
+	"github.com/acentricai/acentric-runtime/internal/providers/claude"
 )
 
 // ValidateSubscriptionConfig exposes the rule that plans run only on SQLite to black-box conformance tests.

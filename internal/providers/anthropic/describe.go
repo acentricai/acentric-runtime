@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
 )
 
 const (

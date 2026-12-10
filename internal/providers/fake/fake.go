@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 )
 
 // Provider is a programmable ModelProvider for deterministic conformance tests.
@@ -29,16 +29,16 @@ type Provider struct {
 	abandoned   []string
 	ended       int
 	scripted    []scriptedStep
-	requests    []core.GenerateRequest
-	onGenerate  func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error)
+	requests    []providers.GenerateRequest
+	onGenerate  func(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error)
 }
 
 type scriptedStep struct {
-	res *core.GenerateResult
+	res *providers.GenerateResult
 	err error
 }
 
-var _ core.ModelProvider = (*Provider)(nil)
+var _ providers.ModelProvider = (*Provider)(nil)
 
 // NewAPIKeyProvider creates a deterministic api_key provider, charged by the token.
 func NewAPIKeyProvider(id string, customBaseURL bool, now func() time.Time) *Provider {
@@ -161,7 +161,7 @@ func (p *Provider) SetToolsInPlace(inPlace bool) {
 }
 
 // ToolsChange is the fake's message that gives a model tools: the names of those it gives.
-func (p *Provider) ToolsChange(_ string, tools []core.ToolSpec) map[string]any {
+func (p *Provider) ToolsChange(_ string, tools []providers.ToolSpec) map[string]any {
 	names := make([]any, 0, len(tools))
 	for _, t := range tools {
 		names = append(names, t.Name)
@@ -204,7 +204,7 @@ var fakePrices = map[string]*protocol.ModelPrice{
 
 // priced is a result with its cost, where it has none and its model has a price: its uncached
 // input and its output at the model's prices.
-func (p *Provider) priced(res core.GenerateResult, model string) core.GenerateResult {
+func (p *Provider) priced(res providers.GenerateResult, model string) providers.GenerateResult {
 	if res.Usage.Cost != nil {
 		return res
 	}
@@ -233,7 +233,7 @@ func (p *Provider) Compacted(msg protocol.AssistantMessage) (protocol.AssistantM
 }
 
 // EnqueueResult appends a scripted response to be returned by Generate.
-func (p *Provider) EnqueueResult(res core.GenerateResult) {
+func (p *Provider) EnqueueResult(res providers.GenerateResult) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cp := res
@@ -248,17 +248,17 @@ func (p *Provider) EnqueueError(err error) {
 }
 
 // SetGenerateHook installs a custom Generate handler (e.g. for blocking/interrupt tests).
-func (p *Provider) SetGenerateHook(fn func(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error)) {
+func (p *Provider) SetGenerateHook(fn func(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.onGenerate = fn
 }
 
 // Requests returns a snapshot of all GenerateRequests received by this provider.
-func (p *Provider) Requests() []core.GenerateRequest {
+func (p *Provider) Requests() []providers.GenerateRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := make([]core.GenerateRequest, len(p.requests))
+	out := make([]providers.GenerateRequest, len(p.requests))
 	copy(out, p.requests)
 	return out
 }
@@ -276,19 +276,19 @@ func (p *Provider) VerifyAPIKey(_ context.Context, apiKey protocol.Secret, _ str
 	p.verifyCalls++
 	raw := apiKey.Expose()
 	if raw == "unavailable-key" {
-		return &core.ProviderError{Kind: protocol.FailureNetwork, Message: "upstream unreachable", Retryable: true}
+		return &providers.ProviderError{Kind: protocol.FailureNetwork, Message: "upstream unreachable", Retryable: true}
 	}
 	if !p.validKeys[raw] {
-		return &core.ProviderError{Kind: protocol.FailureAuth, Message: "invalid api key"}
+		return &providers.ProviderError{Kind: protocol.FailureAuth, Message: "invalid api key"}
 	}
 	return nil
 }
 
-func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
+func (p *Provider) StartSignIn(_ context.Context) (providers.PendingSignInData, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.desc.Auth.Type != protocol.ProviderAuthSignIn {
-		return core.PendingSignInData{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "not a sign_in provider"}
+		return providers.PendingSignInData{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "not a sign_in provider"}
 	}
 	state := fmt.Sprintf("state_%d", p.now().UnixNano())
 	var userCode *string
@@ -296,7 +296,7 @@ func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error
 		uc := "ABCD-1234"
 		userCode = &uc
 	}
-	return core.PendingSignInData{
+	return providers.PendingSignInData{
 		Flow:      p.desc.Auth.Flow,
 		URL:       "https://auth.fake.example/authorize?state=" + state,
 		UserCode:  userCode,
@@ -305,11 +305,11 @@ func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error
 	}, nil
 }
 
-func (p *Provider) CompleteSignIn(_ context.Context, state string, req protocol.CompleteSignInRequest) (core.SignInCredential, error) {
+func (p *Provider) CompleteSignIn(_ context.Context, state string, req protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if req.Code != p.validCode {
-		return core.SignInCredential{}, &core.ProviderError{
+		return providers.SignInCredential{}, &providers.ProviderError{
 			Kind:        protocol.FailureAuth,
 			Message:     "invalid verification code, please retry",
 			Recoverable: true,
@@ -320,7 +320,7 @@ func (p *Provider) CompleteSignIn(_ context.Context, state string, req protocol.
 		"accessToken": "tok_" + state,
 		"email":       email,
 	})
-	return core.SignInCredential{
+	return providers.SignInCredential{
 		Kind:    protocol.CredentialAccessToken,
 		Payload: payload,
 		Email:   &email,
@@ -341,9 +341,9 @@ func (p *Provider) EndAccount(_ context.Context, _ []byte) error {
 	return nil
 }
 
-func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	if req.Model == "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "a call has to name its model"}
 	}
 	p.mu.Lock()
 	p.requests = append(p.requests, req)
@@ -363,11 +363,11 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	}
 	if step != nil {
 		if step.err != nil {
-			return core.GenerateResult{}, step.err
+			return providers.GenerateResult{}, step.err
 		}
 		return p.priced(*step.res, model), nil
 	}
-	return p.priced(core.GenerateResult{
+	return p.priced(providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: p.desc.ID,

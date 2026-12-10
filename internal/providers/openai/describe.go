@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
 )
 
 // Description is OpenAI's API (specs/providers/openai.md). What its compaction leaves is sealed,

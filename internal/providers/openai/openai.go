@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
-	"github.com/acentricai/acentric-runtime/internal/provider/responses"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers/responses"
 )
 
 const (
@@ -28,12 +28,12 @@ const (
 // modelPricing is each model's price.
 var modelPricing = pricing.ByModel(description.Models)
 
-// Provider implements core.ModelProvider for the OpenAI Responses API.
+// Provider implements providers.ModelProvider for the OpenAI Responses API.
 type Provider struct {
 	httpClient *http.Client
 }
 
-var _ core.ModelProvider = (*Provider)(nil)
+var _ providers.ModelProvider = (*Provider)(nil)
 
 // New constructs an OpenAI provider. Pass nil httpClient to use a sensible default.
 func New(httpClient *http.Client) *Provider {
@@ -48,22 +48,22 @@ func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, bas
 		map[string]string{"Authorization": "Bearer " + apiKey.Expose()})
 }
 
-func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
-	return core.PendingSignInData{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "openai uses api_key auth"}
+func (p *Provider) StartSignIn(_ context.Context) (providers.PendingSignInData, error) {
+	return providers.PendingSignInData{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "openai uses api_key auth"}
 }
 
-func (p *Provider) CompleteSignIn(_ context.Context, _ string, _ protocol.CompleteSignInRequest) (core.SignInCredential, error) {
-	return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "openai uses api_key auth"}
+func (p *Provider) CompleteSignIn(_ context.Context, _ string, _ protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
+	return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "openai uses api_key auth"}
 }
 
 func (p *Provider) AbandonSignIn(_ context.Context, _ string) error { return nil }
 func (p *Provider) EndAccount(_ context.Context, _ []byte) error    { return nil }
 
-func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	start := time.Now()
 	m, ok := description.Model(req.Model)
 	if !ok {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of OpenAI's models", req.Model)}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of OpenAI's models", req.Model)}
 	}
 	model := m.ID
 
@@ -88,7 +88,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 	}
 	if req.CacheRetention != "" {
 		if _, ok := m.Retention(req.CacheRetention); !ok {
-			return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", model, req.CacheRetention)}
+			return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%s has no cache retention %s", model, req.CacheRetention)}
 		}
 		payload["prompt_cache_options"] = map[string]any{"ttl": req.CacheRetention}
 	}
@@ -103,14 +103,14 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Body:    payload,
 	})
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	if !answer.OK() {
-		return core.GenerateResult{}, responses.HTTPFailure(Profile, answer)
+		return providers.GenerateResult{}, responses.HTTPFailure(Profile, answer)
 	}
 	result, err := responses.ReadAnswer(Profile, model, answer.JSON())
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	result.Usage.DurationMs = time.Since(start).Milliseconds()
 	return result, nil
@@ -138,7 +138,7 @@ var Profile = responses.Profile{
 var tooLongMessage = regexp.MustCompile(`(?i)exceeds the context window|maximum context length`)
 
 // TooLong reads a request refused as longer than the model reads, which OpenAI says only in words.
-func TooLong(f responses.Failure, message string) *core.ProviderError {
+func TooLong(f responses.Failure, message string) *providers.ProviderError {
 	if f.Status == http.StatusBadRequest && tooLongMessage.MatchString(message) {
 		return httpcall.Fail(httpcall.ContextOverflow, message)
 	}
@@ -157,7 +157,7 @@ var compactionTrigger = map[string]any{"type": "compaction_trigger"}
 // where nothing of it is kept for the next call. Stored output items are sent back as they
 // came, sealed reasoning and compaction items included. A step that compacts on a key ends
 // with the compaction trigger; on a plan (threshold) it does not.
-func BuildInput(req core.GenerateRequest, threshold bool) []map[string]any {
+func BuildInput(req providers.GenerateRequest, threshold bool) []map[string]any {
 	input := make([]map[string]any, 0, len(req.Messages)+2)
 	if req.SystemPrompt != "" {
 		input = append(input, map[string]any{
@@ -223,18 +223,18 @@ func (p *Provider) ReasoningChange(model string, level protocol.Reasoning) map[s
 	}
 }
 
-var _ core.ReasoningChanger = (*Provider)(nil)
+var _ providers.ReasoningChanger = (*Provider)(nil)
 
 // ToolsChange is the item that gives the model tools from where it is in a conversation on:
 // the tools the call was sent with stay as they were, and so does the reasoning bound to them.
-func (p *Provider) ToolsChange(_ string, tools []core.ToolSpec) map[string]any {
+func (p *Provider) ToolsChange(_ string, tools []providers.ToolSpec) map[string]any {
 	return map[string]any{"type": "additional_tools", "role": "developer", "tools": functionTools(tools)}
 }
 
-var _ core.ToolsChanger = (*Provider)(nil)
+var _ providers.ToolsChanger = (*Provider)(nil)
 
 // functionTools are tools as the Responses API takes them.
-func functionTools(specs []core.ToolSpec) []map[string]any {
+func functionTools(specs []providers.ToolSpec) []map[string]any {
 	var tools []map[string]any
 	for _, t := range specs {
 		tools = append(tools, map[string]any{
@@ -270,7 +270,7 @@ const leastCompactThreshold = 1000
 // ReasoningOptions are a request's own fields for its reasoning. Nothing is kept at OpenAI, so
 // the reasoning comes back sealed, to be sent again; the reasoning of earlier turns is reasoned
 // from too; what a model gives of its reasoning is given in words.
-func ReasoningOptions(req core.GenerateRequest, m protocol.ProviderModel) map[string]any {
+func ReasoningOptions(req providers.GenerateRequest, m protocol.ProviderModel) map[string]any {
 	opts := map[string]any{
 		"store":               false,
 		"include":             []string{"reasoning.encrypted_content"},

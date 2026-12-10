@@ -9,6 +9,7 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // Dialect selects SQL parameter binding and database-specific behavior.
@@ -27,8 +28,11 @@ type Store struct {
 }
 
 var (
-	_ core.Store = (*Store)(nil)
-	_ auth.Store = (*Store)(nil)
+	_ core.Store                  = (*Store)(nil)
+	_ auth.Store                  = (*Store)(nil)
+	_ providers.Store             = (*Store)(nil)
+	_ providers.AccountRefCounter = (*Store)(nil)
+	_ providers.SessionLogStore   = (*Store)(nil)
 )
 
 // New wraps an open, migrated *sql.DB as a dialect-aware core.Store.

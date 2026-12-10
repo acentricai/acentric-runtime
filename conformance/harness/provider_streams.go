@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
 )
 
 // SetProviderStreamIdle sets how long a provider's stream may send nothing before it is given

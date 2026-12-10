@@ -21,11 +21,11 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/machine/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
-	"github.com/acentricai/acentric-runtime/internal/provider/chatgpt"
-	"github.com/acentricai/acentric-runtime/internal/provider/claude"
-	"github.com/acentricai/acentric-runtime/internal/provider/fireworks"
-	"github.com/acentricai/acentric-runtime/internal/provider/openai"
+	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
+	"github.com/acentricai/acentric-runtime/internal/providers/claude"
+	"github.com/acentricai/acentric-runtime/internal/providers/fireworks"
+	"github.com/acentricai/acentric-runtime/internal/providers/openai"
 )
 
 // Providers are every provider, as its adapter describes it.

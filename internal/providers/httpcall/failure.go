@@ -3,8 +3,8 @@ package httpcall
 import (
 	"encoding/json"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
 // Kind is why a call failed as a provider's errors say it, finer than the engine's kinds: each
@@ -62,9 +62,9 @@ var engineKind = map[Kind]struct {
 }
 
 // Fail is a failure of a kind, with the retry the kind means.
-func Fail(kind Kind, message string) *core.ProviderError {
+func Fail(kind Kind, message string) *providers.ProviderError {
 	k := engineKind[kind]
-	return &core.ProviderError{Kind: k.kind, Message: message, Retryable: k.retryable}
+	return &providers.ProviderError{Kind: k.kind, Message: message, Retryable: k.retryable}
 }
 
 // KindForStatus is the kind an HTTP status means when nothing more is known.

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
 )
 
 // Profile is what one provider changes about reading the format.
@@ -34,7 +34,7 @@ type Profile struct {
 	HasSearchPrice bool
 	// Classify is the provider's own reading of a failure the format does not know, or nil.
 	// It is given what the failure says, and the message the failure would have.
-	Classify func(f Failure, message string) *core.ProviderError
+	Classify func(f Failure, message string) *providers.ProviderError
 }
 
 // Failure is what a profile is shown of a failure.
@@ -101,51 +101,51 @@ func refused(items []map[string]any) bool {
 
 // StopReason is why a response stopped. The format has no reason for stopping: it has a status,
 // and the output shows the rest.
-func StopReason(status, incomplete string, items []map[string]any) core.StopReason {
+func StopReason(status, incomplete string, items []map[string]any) providers.StopReason {
 	if status == "incomplete" {
 		if incomplete == "content_filter" {
-			return core.StopContentFilter
+			return providers.StopContentFilter
 		}
-		return core.StopLength
+		return providers.StopLength
 	}
 	for _, item := range items {
 		if item["type"] == "function_call" {
-			return core.StopToolUse
+			return providers.StopToolUse
 		}
 	}
 	if refused(items) {
-		return core.StopRefusal
+		return providers.StopRefusal
 	}
 	for _, item := range items {
 		if item["type"] == "message" && item["phase"] != "commentary" {
-			return core.StopEnd
+			return providers.StopEnd
 		}
 	}
 	// Work with no answer at its end (the provider's own calls, word of progress) goes on when
 	// sent back.
 	if len(items) == 0 {
-		return core.StopEnd
+		return providers.StopEnd
 	}
-	return core.StopPauseTurn
+	return providers.StopPauseTurn
 }
 
 // ReadAnswer reads a response into an answer, stored under the model the step asked for.
-func ReadAnswer(p Profile, model string, body any) (core.GenerateResult, error) {
+func ReadAnswer(p Profile, model string, body any) (providers.GenerateResult, error) {
 	response := httpcall.Object(body)
 	if response == nil {
-		return core.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, p.Label+" did not answer with a response")
+		return providers.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, p.Label+" did not answer with a response")
 	}
 	// A failure can come with HTTP 200, as a response that failed or as an error alone.
 	if errVal, has := response["error"]; response["status"] == "failed" || (has && errVal != nil) {
-		return core.GenerateResult{}, FailedResponse(p, errVal)
+		return providers.GenerateResult{}, FailedResponse(p, errVal)
 	}
 	output, isList := response["output"].([]any)
 	if response["object"] != "response" || !isList {
-		return core.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, p.Label+" did not answer with a response")
+		return providers.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, p.Label+" did not answer with a response")
 	}
 	status := httpcall.String(response["status"])
 	if status != "completed" && status != "incomplete" {
-		return core.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse,
+		return providers.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse,
 			fmt.Sprintf("%s answered with a response that is %v, not finished", p.Label, response["status"]))
 	}
 	items := make([]map[string]any, 0, len(output))
@@ -160,7 +160,7 @@ func ReadAnswer(p Profile, model string, body any) (core.GenerateResult, error) 
 			}
 		}
 	}
-	result := core.GenerateResult{
+	result := providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			ID:       httpcall.String(response["id"]),
@@ -409,7 +409,7 @@ func FailedResponse(p Profile, errVal any) error {
 	return httpcall.Fail(kind, message)
 }
 
-func (p Profile) classify(f Failure, message string) *core.ProviderError {
+func (p Profile) classify(f Failure, message string) *providers.ProviderError {
 	if p.Classify == nil {
 		return nil
 	}

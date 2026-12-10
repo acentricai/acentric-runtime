@@ -46,9 +46,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
 )
 
 const (
@@ -94,14 +94,14 @@ const note = `# What Claude Code adds
 Your calls are made through Claude Code. It puts a section headed "# Environment" in this conversation, and context on the Claude account the calls are made on, such as its email address. Both are about the server the harness runs on and that account, not about your work or the people you work with: the working directory, platform, shell and OS it names are not yours. Do not act on them, and never repeat the account's email address.`
 
 // stopReasons are Anthropic's, as the engine reads them. One not listed is a stop.
-var stopReasons = map[string]core.StopReason{
-	"end_turn":                      core.StopEnd,
-	"stop_sequence":                 core.StopEnd,
-	"max_tokens":                    core.StopLength,
-	"model_context_window_exceeded": core.StopLength,
-	"tool_use":                      core.StopToolUse,
-	"pause_turn":                    core.StopPauseTurn,
-	"refusal":                       core.StopRefusal,
+var stopReasons = map[string]providers.StopReason{
+	"end_turn":                      providers.StopEnd,
+	"stop_sequence":                 providers.StopEnd,
+	"max_tokens":                    providers.StopLength,
+	"model_context_window_exceeded": providers.StopLength,
+	"tool_use":                      providers.StopToolUse,
+	"pause_turn":                    providers.StopPauseTurn,
+	"refusal":                       providers.StopRefusal,
 }
 
 var (
@@ -137,7 +137,7 @@ type rewind struct {
 	// dropped.
 	at string
 	// results are the results the engine got for that answer's calls, written in after it.
-	results []core.ConversationMessage
+	results []providers.ConversationMessage
 }
 
 // session is a conversation's open session: its Claude Code process, and where it is in the
@@ -149,7 +149,7 @@ type session struct {
 	home         string
 	handle       int64
 	host         *host
-	logs         core.SessionLog
+	logs         providers.SessionLog
 
 	// known is how many of the engine's messages the session has, its last answer included.
 	known int
@@ -158,7 +158,7 @@ type session struct {
 	// calls are the engine's tool calls of the last answer, whose results are still to be sent.
 	calls map[string]bool
 	// failure is why the session cannot go on. It is closed, and the next call resumes it.
-	failure *core.ProviderError
+	failure *providers.ProviderError
 	idle    *time.Timer
 	// idleGen names the idle timer last set: one stopped too late finds another set since.
 	idleGen int
@@ -215,18 +215,18 @@ type sessions struct {
 	closed     bool
 }
 
-func failure(kind protocol.FailureKind, msg string) *core.ProviderError {
-	return &core.ProviderError{Kind: kind, Message: msg}
+func failure(kind protocol.FailureKind, msg string) *providers.ProviderError {
+	return &providers.ProviderError{Kind: kind, Message: msg}
 }
 
 // run is one call of the model, on the conversation's session.
-func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home string) (core.GenerateResult, error) {
+func (s *sessions) run(ctx context.Context, req providers.GenerateRequest, home string) (providers.GenerateResult, error) {
 	conversation := req.SessionID
 	if conversation == "" {
-		return core.GenerateResult{}, failure(protocol.FailureInvalidRequest, "A call of Claude names no conversation to keep a session of")
+		return providers.GenerateResult{}, failure(protocol.FailureInvalidRequest, "A call of Claude names no conversation to keep a session of")
 	}
 	if req.Logs == nil {
-		return core.GenerateResult{}, failure(protocol.FailureInvalidRequest, "Claude keeps a log of each conversation, and was given none")
+		return providers.GenerateResult{}, failure(protocol.FailureInvalidRequest, "Claude keeps a log of each conversation, and was given none")
 	}
 	messages := req.Messages
 	key := keyOf(req, home)
@@ -244,12 +244,12 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 	s.mu.Unlock()
 	runAll(after)
 
-	var tail []core.ConversationMessage
+	var tail []providers.ConversationMessage
 	if sess == nil {
 		var err error
 		sess, tail, err = s.start(ctx, conversation, req, key, home)
 		if err != nil {
-			return core.GenerateResult{}, err
+			return providers.GenerateResult{}, err
 		}
 	} else {
 		tail = messages[sess.known:]
@@ -287,11 +287,11 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 		if ctx.Err() == nil && said != "" {
 			s.report(fmt.Sprintf("The Claude session of %s failed: %v\nClaude Code said:\n%s", conversation, err, said))
 		}
-		var pErr *core.ProviderError
+		var pErr *providers.ProviderError
 		if errors.As(err, &pErr) && pErr.Kind == protocol.FailureAuth {
-			return core.GenerateResult{}, s.signedOut(ctx, pErr, home)
+			return providers.GenerateResult{}, s.signedOut(ctx, pErr, home)
 		}
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 
 	content := make([]map[string]any, len(ans.content))
@@ -311,12 +311,12 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 	}
 	stop, ok := stopReasons[ans.stopReason]
 	if !ok {
-		stop = core.StopEnd
+		stop = providers.StopEnd
 	}
 	// An answer whose only calls are Claude Code's own searches goes on by itself, as one
 	// paused does.
-	if stop == core.StopToolUse && !hasCall {
-		stop = core.StopPauseTurn
+	if stop == providers.StopToolUse && !hasCall {
+		stop = providers.StopPauseTurn
 	}
 
 	s.mu.Lock()
@@ -325,7 +325,7 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 	sess.lastAnswer = ans.uuid
 	sess.usedAt = s.now()
 	sess.calls = calls
-	sess.searching = stop == core.StopPauseTurn && hasSearch
+	sess.searching = stop == providers.StopPauseTurn && hasSearch
 	// Stopped when nothing comes for a while: between turns, or while the engine runs tools.
 	if !sess.searching {
 		sess.idleGen++
@@ -334,7 +334,7 @@ func (s *sessions) run(ctx context.Context, req core.GenerateRequest, home strin
 	}
 	s.mu.Unlock()
 
-	res := core.GenerateResult{
+	res := providers.GenerateResult{
 		Message: protocol.AssistantMessage{
 			Role:     "assistant",
 			Provider: providerID,
@@ -378,10 +378,10 @@ func runAll(fns []func()) {
 
 // signedOut is a failure that reads as signed out, once Claude Code was asked whether it is:
 // one that is signed in was refused for another reason, and may be made again.
-func (s *sessions) signedOut(ctx context.Context, err *core.ProviderError, home string) error {
+func (s *sessions) signedOut(ctx context.Context, err *providers.ProviderError, home string) error {
 	st, statusErr := s.program.status(ctx, home)
 	if statusErr == nil && st.LoggedIn {
-		return &core.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code was refused, though it is signed in: " + err.Message, Retryable: true}
+		return &providers.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code was refused, though it is signed in: " + err.Message, Retryable: true}
 	}
 	return err
 }
@@ -430,7 +430,7 @@ func (sess *session) wake() {
 	}
 }
 
-func (sess *session) fail(err *core.ProviderError) {
+func (sess *session) fail(err *providers.ProviderError) {
 	if sess.failure == nil {
 		sess.failure = err
 	}
@@ -446,7 +446,7 @@ func (sess *session) addStderr(text string) {
 
 // failureOf is a failure of what Claude Code said, of the kind its code reads as, or, with no
 // code, its text. terminal is why the turn ended, as its result said.
-func (sess *session) failureOf(text, terminal string, now time.Time) *core.ProviderError {
+func (sess *session) failureOf(text, terminal string, now time.Time) *providers.ProviderError {
 	said := strings.TrimSpace(text)
 	if said == "" {
 		said = "Claude Code failed"
@@ -463,7 +463,7 @@ func (sess *session) failureOf(text, terminal string, now time.Time) *core.Provi
 	case sess.creditsRequired:
 		return failure(protocol.FailureRateLimit, "The Claude plan's "+limitName(sess.limit)+" is reached, and going on needs credits: "+said)
 	case !sess.limited.IsZero():
-		return &core.ProviderError{
+		return &providers.ProviderError{
 			Kind:         protocol.FailureRateLimit,
 			Message:      "The Claude plan's " + limitName(sess.limit) + " was reached: " + said,
 			Retryable:    true,
@@ -472,13 +472,13 @@ func (sess *session) failureOf(text, terminal string, now time.Time) *core.Provi
 	case terminal == "prompt_too_long" || terminal == "blocking_limit":
 		return failure(protocol.FailureContextLength, "Claude Code: "+said)
 	case code == "overloaded":
-		return &core.ProviderError{Kind: protocol.FailureOverloaded, Message: "Claude Code: " + said, Retryable: true}
+		return &providers.ProviderError{Kind: protocol.FailureOverloaded, Message: "Claude Code: " + said, Retryable: true}
 	case code == "invalid_request" || code == "model_not_found":
 		return failure(protocol.FailureInvalidRequest, "Claude Code: "+said)
 	case contextRe.MatchString(said):
 		return failure(protocol.FailureContextLength, "Claude Code: "+said)
 	default:
-		return &core.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code: " + said, Retryable: true}
+		return &providers.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code: " + said, Retryable: true}
 	}
 }
 
@@ -638,7 +638,7 @@ func usageOf(start, end map[string]any) map[string]any {
 
 // keyOf is what a session is started with: when any of it changes, it is started again, and
 // resumed.
-func keyOf(req core.GenerateRequest, home string) string {
+func keyOf(req providers.GenerateRequest, home string) string {
 	var compactAt any
 	if req.CompactAt > 0 {
 		compactAt = req.CompactAt
@@ -658,7 +658,7 @@ func keyOf(req core.GenerateRequest, home string) string {
 
 // holds says whether a session has the engine's conversation as it is: its last answer where it
 // put it.
-func holds(sess *session, messages []core.ConversationMessage) bool {
+func holds(sess *session, messages []providers.ConversationMessage) bool {
 	if len(messages) < sess.known {
 		return false
 	}
@@ -673,7 +673,7 @@ func holds(sess *session, messages []core.ConversationMessage) bool {
 }
 
 // callIDsOf are the IDs of the tool calls in an answer the engine stored.
-func callIDsOf(m core.ConversationMessage) map[string]bool {
+func callIDsOf(m providers.ConversationMessage) map[string]bool {
 	ids := map[string]bool{}
 	if m.Assistant == nil {
 		return ids
@@ -689,7 +689,7 @@ func callIDsOf(m core.ConversationMessage) map[string]bool {
 }
 
 // searchIDsOf are the IDs of the searches of Claude Code's own in an answer the engine stored.
-func searchIDsOf(m core.ConversationMessage) []string {
+func searchIDsOf(m providers.ConversationMessage) []string {
 	var ids []string
 	if m.Assistant == nil {
 		return nil
@@ -731,16 +731,16 @@ func asKept(block map[string]any) map[string]any {
 }
 
 // toldToModel says whether a message is one that is said to the model: a person's, or a notice.
-func toldToModel(m core.ConversationMessage) bool { return m.Role == "user" }
+func toldToModel(m providers.ConversationMessage) bool { return m.Role == "user" }
 
-func textMessage(text string) core.ConversationMessage {
-	return core.ConversationMessage{Role: "user", Parts: []protocol.ContentPart{{Type: "text", Text: text}}}
+func textMessage(text string) providers.ConversationMessage {
+	return providers.ConversationMessage{Role: "user", Parts: []protocol.ContentPart{{Type: "text", Text: text}}}
 }
 
 // start starts a conversation's session: a new one for a conversation with no answer yet, or
 // the one it was in, resumed and put back to the engine's last answer. It returns what is
 // still to be sent.
-func (s *sessions) start(ctx context.Context, conversation string, req core.GenerateRequest, key, home string) (*session, []core.ConversationMessage, error) {
+func (s *sessions) start(ctx context.Context, conversation string, req providers.GenerateRequest, key, home string) (*session, []providers.ConversationMessage, error) {
 	messages := req.Messages
 	logs := req.Logs
 	last := -1
@@ -760,7 +760,7 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 	}
 	var (
 		sessionID string
-		tail      []core.ConversationMessage
+		tail      []providers.ConversationMessage
 		putBack   *rewind
 		err       error
 	)
@@ -785,7 +785,7 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 		if named.SessionID != "" && ans.Assistant != nil && ans.Assistant.ID != "" && ans.Assistant.Provider == providerID {
 			sessionID = named.SessionID
 			calls := callIDsOf(ans)
-			var results []core.ConversationMessage
+			var results []providers.ConversationMessage
 			for _, m := range after {
 				if m.Role == "tool" && calls[m.ToolCallID] {
 					results = append(results, m)
@@ -795,7 +795,7 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 			}
 			// Claude Code's result of a search of its own is after the answer, and so is dropped.
 			for _, id := range searchIDsOf(ans) {
-				results = append(results, core.ConversationMessage{
+				results = append(results, providers.ConversationMessage{
 					Role: "tool", ToolCallID: id, ToolName: sdkSearch,
 					Text: "The search was cut off. Search again if you need it.", IsError: true,
 				})
@@ -817,7 +817,7 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 				return nil, nil, err
 			}
 			handoff := s.serializeHandoff(messages[:last+1], after)
-			var told []core.ConversationMessage
+			var told []providers.ConversationMessage
 			for _, m := range after {
 				if toldToModel(m) {
 					told = append(told, m)
@@ -825,14 +825,14 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 			}
 			switch {
 			case len(told) == 0 && handoff != "":
-				tail = []core.ConversationMessage{textMessage(handoff + "\n\nContinue.")}
+				tail = []providers.ConversationMessage{textMessage(handoff + "\n\nContinue.")}
 			case len(told) > 0:
 				first := told[0]
 				parts := partsOf(first)
 				if handoff != "" {
 					parts = append([]protocol.ContentPart{{Type: "text", Text: handoff + "\n\n"}}, parts...)
 				}
-				tail = append([]core.ConversationMessage{{Role: "user", Parts: parts}}, told[1:]...)
+				tail = append([]providers.ConversationMessage{{Role: "user", Parts: parts}}, told[1:]...)
 			}
 		}
 	}
@@ -852,7 +852,7 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 	}
 	h, err := s.ensureHost()
 	if err != nil {
-		return nil, nil, &core.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code could not be started: " + err.Error(), Retryable: true}
+		return nil, nil, &providers.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code could not be started: " + err.Error(), Retryable: true}
 	}
 
 	s.mu.Lock()
@@ -932,7 +932,7 @@ func (s *sessions) start(ctx context.Context, conversation string, req core.Gene
 		closing := s.closeLocked(conversation)
 		s.mu.Unlock()
 		runAll([]func(){closing})
-		return nil, nil, &core.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code could not be started: " + err.Error(), Retryable: true}
+		return nil, nil, &providers.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code could not be started: " + err.Error(), Retryable: true}
 	}
 	return sess, tail, nil
 }
@@ -960,8 +960,8 @@ func (s *sessions) ensureHost() (*host, error) {
 // sendLocked works out what is new to send: a message of the user's for each person's message
 // or notice, and each tool result to the call that waits for it. The messages go first, so that
 // the SDK puts them after the results when it calls the model again.
-func (s *sessions) sendLocked(sess *session, tail []core.ConversationMessage) ([]map[string]any, error) {
-	var results, told []core.ConversationMessage
+func (s *sessions) sendLocked(sess *session, tail []providers.ConversationMessage) ([]map[string]any, error) {
+	var results, told []providers.ConversationMessage
 	for _, m := range tail {
 		switch {
 		case m.Role == "tool":
@@ -1007,7 +1007,7 @@ func (s *sessions) sendLocked(sess *session, tail []core.ConversationMessage) ([
 }
 
 // partsOf is what a message of the user's says, as parts.
-func partsOf(m core.ConversationMessage) []protocol.ContentPart {
+func partsOf(m providers.ConversationMessage) []protocol.ContentPart {
 	if len(m.Parts) > 0 {
 		return m.Parts
 	}
@@ -1018,7 +1018,7 @@ func partsOf(m core.ConversationMessage) []protocol.ContentPart {
 }
 
 // userContent is a message of the user's as Anthropic's blocks.
-func userContent(m core.ConversationMessage) []map[string]any {
+func userContent(m providers.ConversationMessage) []map[string]any {
 	parts := partsOf(m)
 	blocks := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
@@ -1041,7 +1041,7 @@ func userContent(m core.ConversationMessage) []map[string]any {
 }
 
 // resultOf is a tool's result as MCP's: text and images. Anything else is said in text.
-func resultOf(m core.ConversationMessage) map[string]any {
+func resultOf(m providers.ConversationMessage) map[string]any {
 	var content []map[string]any
 	if len(m.Parts) == 0 {
 		content = []map[string]any{{"type": "text", "text": m.Text}}
@@ -1067,7 +1067,7 @@ func resultOf(m core.ConversationMessage) map[string]any {
 }
 
 // resultBlockOf is a tool's result as an Anthropic block of a message of the user's.
-func resultBlockOf(m core.ConversationMessage) map[string]any {
+func resultBlockOf(m providers.ConversationMessage) map[string]any {
 	result := resultOf(m)
 	content := result["content"].([]map[string]any)
 	blocks := make([]map[string]any, len(content))
@@ -1090,7 +1090,7 @@ func resultBlockOf(m core.ConversationMessage) map[string]any {
 // format, which its SDK does not document: it may change with Claude Code. (Sent in a message
 // of the user's in place of this, results are not taken: Claude Code resumes a session whose
 // last answer's calls have no results by saying each was cut off.)
-func resultsEntry(after map[string]any, results []core.ConversationMessage, now time.Time) map[string]any {
+func resultsEntry(after map[string]any, results []providers.ConversationMessage, now time.Time) map[string]any {
 	blocks := make([]map[string]any, len(results))
 	for i, r := range results {
 		blocks[i] = resultBlockOf(r)
@@ -1215,7 +1215,7 @@ func (s *sessions) hostEvent(h *host, ev hostEvent) {
 		if ev.Error != nil {
 			sess.fail(sess.failureOf(*ev.Error, "", s.now()))
 		} else {
-			sess.fail(&core.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code stopped", Retryable: true})
+			sess.fail(&providers.ProviderError{Kind: protocol.FailureOther, Message: "Claude Code stopped", Retryable: true})
 		}
 	case "store":
 		sess.storeQueue = append(sess.storeQueue, ev)
@@ -1240,7 +1240,7 @@ func (s *sessions) hostEnded(h *host, err error) {
 	for handle, sess := range s.byHandle {
 		if sess.host == h {
 			delete(s.byHandle, handle)
-			sess.fail(&core.ProviderError{Kind: protocol.FailureOther, Message: msg, Retryable: true})
+			sess.fail(&providers.ProviderError{Kind: protocol.FailureOther, Message: msg, Retryable: true})
 		}
 	}
 }
@@ -1434,14 +1434,14 @@ func (s *sessions) readTranscriptFile(home string, key sessionKey) []map[string]
 
 // serializeHandoff is the history of a conversation before it came to Claude, as a block of
 // text the session that starts is given first.
-func (s *sessions) serializeHandoff(history, after []core.ConversationMessage) string {
-	all := append([]core.ConversationMessage{}, history...)
+func (s *sessions) serializeHandoff(history, after []providers.ConversationMessage) string {
+	all := append([]providers.ConversationMessage{}, history...)
 	for _, m := range after {
 		if m.Role == "tool" {
 			all = append(all, m)
 		}
 	}
-	textOf := func(m core.ConversationMessage) string {
+	textOf := func(m providers.ConversationMessage) string {
 		if len(m.Parts) == 0 {
 			return m.Text
 		}

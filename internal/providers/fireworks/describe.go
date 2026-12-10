@@ -2,7 +2,7 @@ package fireworks
 
 import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
 )
 
 // Description is Fireworks' Responses API (specs/providers/fireworks.md). It has no web search

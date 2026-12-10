@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/openai"
+	"github.com/acentricai/acentric-runtime/internal/providers/openai"
 )
 
 // Description is a ChatGPT plan (specs/providers/chatgpt.md). Its models are OpenAI's, at

@@ -14,7 +14,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/core"
 	fakeexec "github.com/acentricai/acentric-runtime/internal/executors/fake"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/fake"
+	"github.com/acentricai/acentric-runtime/internal/providers/fake"
 )
 
 type fakeSearchClient struct {

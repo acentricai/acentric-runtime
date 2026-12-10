@@ -6,21 +6,8 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+	"github.com/acentricai/acentric-runtime/internal/providers"
 )
-
-// AccountRecord is the persisted representation of a configured LLM provider account.
-type AccountRecord struct {
-	ID               string
-	Provider         string
-	Name             string
-	Credential       protocol.CredentialKind
-	SealedCredential []byte
-	BaseURL          *string
-	SignInEmail      *string
-	SignInSignedOut  string
-	Default          bool
-	CreatedAt        int64
-}
 
 // AgentRecord is the persisted representation of a deployed agent codebase.
 type AgentRecord struct {
@@ -299,15 +286,9 @@ type SandboxTemplateRecord struct {
 // Implementations: SQLite (default single-node) and Postgres (multi-node scaling).
 type Store interface {
 	auth.Store
-
-	// Accounts
-	CreateAccount(ctx context.Context, account AccountRecord) (AccountRecord, error)
-	GetAccount(ctx context.Context, id string) (*AccountRecord, error)
-	GetAccountByName(ctx context.Context, name string) (*AccountRecord, error)
-	ListAccounts(ctx context.Context, provider string, limit int, cursor string) ([]AccountRecord, *string, error)
-	UpdateAccount(ctx context.Context, account AccountRecord) (AccountRecord, error)
-	DeleteAccount(ctx context.Context, id string) error
-	CountAccountActors(ctx context.Context, id string) (int, error)
+	providers.Store
+	providers.AccountRefCounter
+	providers.SessionLogStore
 
 	// Agents, Deployments & Agent Secrets
 	CreateAgentWithDeployment(ctx context.Context, agent AgentRecord, dep DeploymentRecord) error
@@ -412,14 +393,6 @@ type Store interface {
 	// has none yet.
 	GetActorReasoning(ctx context.Context, actorID string) (*ReasoningRecord, error)
 	PutActorReasoning(ctx context.Context, rec ReasoningRecord) error
-
-	// Session logs: what a provider that keeps a session of its own writes of an actor's
-	// session, in named streams of JSON entries, kept in order. See SessionLog.
-	ReadSessionLog(ctx context.Context, actorID, stream string) ([]json.RawMessage, error)
-	AppendSessionLog(ctx context.Context, actorID, stream string, entries []json.RawMessage) error
-	ReplaceSessionLog(ctx context.Context, actorID, stream string, entries []json.RawMessage) error
-	SessionLogStreams(ctx context.Context, actorID string) ([]string, error)
-	ClearSessionLog(ctx context.Context, actorID string) error
 
 	// Server Settings
 	GetServerSetting(ctx context.Context, key string) (*ServerSettingRecord, error)

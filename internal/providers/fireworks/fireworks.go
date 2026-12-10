@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
-	"github.com/acentricai/acentric-runtime/internal/provider/httpcall"
-	"github.com/acentricai/acentric-runtime/internal/provider/pricing"
-	"github.com/acentricai/acentric-runtime/internal/provider/responses"
+	"github.com/acentricai/acentric-runtime/internal/providers"
+	"github.com/acentricai/acentric-runtime/internal/providers/httpcall"
+	"github.com/acentricai/acentric-runtime/internal/providers/pricing"
+	"github.com/acentricai/acentric-runtime/internal/providers/responses"
 )
 
 const (
@@ -22,12 +22,12 @@ const (
 	apiFormat      = protocol.FormatFireworksResponses
 )
 
-// Provider implements core.ModelProvider for Fireworks' Responses API.
+// Provider implements providers.ModelProvider for Fireworks' Responses API.
 type Provider struct {
 	httpClient *http.Client
 }
 
-var _ core.ModelProvider = (*Provider)(nil)
+var _ providers.ModelProvider = (*Provider)(nil)
 
 // New constructs a Fireworks provider. Pass nil httpClient to use a sensible default.
 func New(httpClient *http.Client) *Provider {
@@ -42,25 +42,25 @@ func (p *Provider) VerifyAPIKey(ctx context.Context, apiKey protocol.Secret, bas
 		map[string]string{"Authorization": "Bearer " + apiKey.Expose()})
 }
 
-func (p *Provider) StartSignIn(_ context.Context) (core.PendingSignInData, error) {
-	return core.PendingSignInData{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "fireworks uses api_key auth"}
+func (p *Provider) StartSignIn(_ context.Context) (providers.PendingSignInData, error) {
+	return providers.PendingSignInData{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "fireworks uses api_key auth"}
 }
 
-func (p *Provider) CompleteSignIn(_ context.Context, _ string, _ protocol.CompleteSignInRequest) (core.SignInCredential, error) {
-	return core.SignInCredential{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "fireworks uses api_key auth"}
+func (p *Provider) CompleteSignIn(_ context.Context, _ string, _ protocol.CompleteSignInRequest) (providers.SignInCredential, error) {
+	return providers.SignInCredential{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "fireworks uses api_key auth"}
 }
 
 func (p *Provider) AbandonSignIn(_ context.Context, _ string) error { return nil }
 func (p *Provider) EndAccount(_ context.Context, _ []byte) error    { return nil }
 
-func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core.GenerateResult, error) {
+func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	if req.CacheRetention != "" {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Fireworks cannot be asked how long to keep its cache"}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Fireworks cannot be asked how long to keep its cache"}
 	}
 	start := time.Now()
 	m, ok := description.Model(req.Model)
 	if !ok {
-		return core.GenerateResult{}, &core.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Fireworks' models", req.Model)}
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of Fireworks' models", req.Model)}
 	}
 	model := m.ID
 
@@ -71,7 +71,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 			if len(m.Parts) > 0 {
 				parts, err := encodeParts(m.Parts)
 				if err != nil {
-					return core.GenerateResult{}, err
+					return providers.GenerateResult{}, err
 				}
 				input = append(input, map[string]any{"role": "user", "content": parts})
 			} else {
@@ -82,7 +82,7 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 			if len(m.Parts) > 0 {
 				parts, err := encodeParts(m.Parts)
 				if err != nil {
-					return core.GenerateResult{}, err
+					return providers.GenerateResult{}, err
 				}
 				out = parts
 			}
@@ -150,14 +150,14 @@ func (p *Provider) Generate(ctx context.Context, req core.GenerateRequest) (core
 		Body:    payload,
 	})
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	if !answer.OK() {
-		return core.GenerateResult{}, responses.HTTPFailure(profile, answer)
+		return providers.GenerateResult{}, responses.HTTPFailure(profile, answer)
 	}
 	result, err := responses.ReadAnswer(profile, model, answer.JSON())
 	if err != nil {
-		return core.GenerateResult{}, err
+		return providers.GenerateResult{}, err
 	}
 	result.Usage.DurationMs = time.Since(start).Milliseconds()
 	return result, nil
@@ -174,7 +174,7 @@ var profile = responses.Profile{
 	Label:   "Fireworks",
 	Format:  apiFormat,
 	Pricing: pricing.ByModel(description.Models),
-	Classify: func(f responses.Failure, message string) *core.ProviderError {
+	Classify: func(f responses.Failure, message string) *providers.ProviderError {
 		switch {
 		case tooLong.MatchString(message):
 			return httpcall.Fail(httpcall.ContextOverflow, message)
@@ -307,7 +307,7 @@ func encodeParts(parts []protocol.ContentPart) ([]map[string]any, error) {
 				})
 			}
 		case "file":
-			return nil, &core.ProviderError{Kind: protocol.FailureInvalidRequest,
+			return nil, &providers.ProviderError{Kind: protocol.FailureInvalidRequest,
 				Message: fmt.Sprintf("part %d is a file, which Fireworks would drop without a word", i)}
 		}
 	}

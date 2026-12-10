@@ -89,11 +89,11 @@ func TestModularDAGRules(t *testing.T) {
 		{"core allows kit", "internal/core", false, modulePrefix + "internal/kit", true},
 		{"core allows extracted module root", "internal/core", false, modulePrefix + "internal/auth", true},
 		{"core forbids extracted module subadapter", "internal/core", false, modulePrefix + "internal/providers/anthropic", false},
-		{"core forbids legacy provider adapter", "internal/core", false, modulePrefix + "internal/provider/anthropic", false},
+		{"core forbids legacy machine adapter", "internal/core", false, modulePrefix + "internal/machine/sandbox", false},
 		{"core forbids store", "internal/core", false, modulePrefix + "internal/store", false},
-		{"legacy provider allows kit", "internal/provider/anthropic", false, modulePrefix + "internal/kit", true},
-		{"legacy provider allows core", "internal/provider/anthropic", false, modulePrefix + "internal/core", true},
-		{"legacy provider forbids server", "internal/provider/anthropic", false, modulePrefix + "internal/server", false},
+		{"legacy machine allows kit", "internal/machine/sandbox", false, modulePrefix + "internal/kit", true},
+		{"legacy machine allows core", "internal/machine/sandbox", false, modulePrefix + "internal/core", true},
+		{"legacy machine forbids server", "internal/machine/sandbox", false, modulePrefix + "internal/server", false},
 	}
 
 	for _, c := range cases {
