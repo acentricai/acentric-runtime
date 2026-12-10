@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
 func (s *Store) DeleteExpiredSessions(ctx context.Context, nowMs int64) (int, error) {
@@ -89,7 +89,7 @@ var SealedColumns = []string{
 
 // ResealAll re-encrypts every sealed column across all tables in a single atomic transaction ([SRV-027]).
 // If any ciphertext fails decryption under oldSealer, the entire transaction rolls back cleanly.
-func (s *Store) ResealAll(ctx context.Context, oldSealer, newSealer core.Sealer) (int, error) {
+func (s *Store) ResealAll(ctx context.Context, oldSealer, newSealer kit.Sealer) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err

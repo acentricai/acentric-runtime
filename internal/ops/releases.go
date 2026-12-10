@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -21,7 +20,7 @@ type HTTPReleaseFeed struct {
 	Client *http.Client
 }
 
-var _ core.ReleaseFeed = (*HTTPReleaseFeed)(nil)
+var _ ReleaseFeed = (*HTTPReleaseFeed)(nil)
 
 func (f *HTTPReleaseFeed) Fetch(ctx context.Context, channel string) ([]protocol.ReleaseInfo, error) {
 	if f.URL == "" {
@@ -59,7 +58,7 @@ type StaticReleaseFeed struct {
 	fetches  int
 }
 
-var _ core.ReleaseFeed = (*StaticReleaseFeed)(nil)
+var _ ReleaseFeed = (*StaticReleaseFeed)(nil)
 
 func NewStaticReleaseFeed(releases ...protocol.ReleaseInfo) *StaticReleaseFeed {
 	return &StaticReleaseFeed{releases: releases}
@@ -94,7 +93,7 @@ type GitHubReleaseFeed struct {
 	Client *http.Client
 }
 
-var _ core.ReleaseFeed = (*GitHubReleaseFeed)(nil)
+var _ ReleaseFeed = (*GitHubReleaseFeed)(nil)
 
 const githubReleases = "https://api.github.com/repos/acentricai/acentric-runtime/releases?per_page=50"
 

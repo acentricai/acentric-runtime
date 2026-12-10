@@ -28,7 +28,7 @@ import (
 )
 
 // startBackups is a runtime's own backups, as a server's are, of the folder its database is in.
-func startBackups(t *testing.T, rt *Runtime, opts RuntimeOptions, store core.Store, sealer core.Sealer, key []byte, opsSvc *core.OpsService, metrics *ops.Metrics, logger *slog.Logger) *backups.Control {
+func startBackups(t *testing.T, rt *Runtime, opts RuntimeOptions, store backups.SettingsStore, sealer core.Sealer, key []byte, opsSvc *ops.OpsService, metrics *ops.Metrics, logger *slog.Logger) *backups.Control {
 	t.Helper()
 	if opts.DBPath == "" || opts.PostgresDSN != "" {
 		t.Fatal("a runtime's own backups are of a database in a folder: give DBPath")

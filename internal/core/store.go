@@ -7,6 +7,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/agents"
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 )
@@ -176,14 +177,6 @@ type ReasoningRecord struct {
 	Tools string
 }
 
-// ServerSettingRecord stores a server-level setting with optional sealed secret payload.
-type ServerSettingRecord struct {
-	Key          string
-	ValueJSON    []byte
-	SealedSecret []byte
-	UpdatedAt    int64
-}
-
 // Store is the persistence seam for acentric-runtime.
 // Implementations: SQLite (default single-node) and Postgres (multi-node scaling).
 type Store interface {
@@ -194,6 +187,9 @@ type Store interface {
 	providers.SessionLogStore
 	machines.Store
 	machines.AgentResolver
+	ops.Store
+	ops.SettingsStore
+	ops.ResealStore
 
 	// Actors & Sealed Sub-Resources
 	CreateActor(ctx context.Context, actor ActorRecord, secrets []SealedSecretRecord, mcps []ActorMCPRecord, env []SealedSecretRecord) (ActorRecord, error)
@@ -282,28 +278,4 @@ type Store interface {
 	// has none yet.
 	GetActorReasoning(ctx context.Context, actorID string) (*ReasoningRecord, error)
 	PutActorReasoning(ctx context.Context, rec ReasoningRecord) error
-
-	// Server Settings
-	GetServerSetting(ctx context.Context, key string) (*ServerSettingRecord, error)
-	PutServerSetting(ctx context.Context, rec ServerSettingRecord) error
-	DeleteServerSetting(ctx context.Context, key string) error
-
-	// Usage, Stats, Audit, Backups & Updates
-	RecordUsageCall(ctx context.Context, rec UsageCallRecord) error
-	ListUsageCalls(ctx context.Context, filter UsageFilter, limit int, cursor string) ([]UsageCallRecord, *string, error)
-	CountRunningTasksByKind(ctx context.Context) (protocol.TaskCounts, error)
-	AppendAuditEvent(ctx context.Context, rec AuditEventRecord) error
-	ListAuditEvents(ctx context.Context, action, resource string, limit int, cursor string) ([]AuditEventRecord, *string, error)
-	GetBackupSettings(ctx context.Context) (*BackupSettingsRecord, error)
-	PutBackupSettings(ctx context.Context, rec BackupSettingsRecord) error
-	GetUpdateState(ctx context.Context) (*UpdateStateRecord, error)
-	PutUpdateState(ctx context.Context, rec UpdateStateRecord) error
-
-	// Retention & master key rotation ([SRV-026], [SRV-027])
-	DeleteExpiredSessions(ctx context.Context, nowMs int64) (int, error)
-	ListArchivedActorsBefore(ctx context.Context, beforeMs int64, limit int) ([]string, error)
-	PruneAuditEventsBefore(ctx context.Context, beforeMs int64, limit int) (int, error)
-	PruneUsageCallsBefore(ctx context.Context, beforeMs int64, limit int) (int, error)
-	ReclaimSpace(ctx context.Context) error
-	ResealAll(ctx context.Context, oldSealer, newSealer Sealer) (int, error)
 }

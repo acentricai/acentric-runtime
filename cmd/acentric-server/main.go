@@ -254,7 +254,10 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 	}
 
-	var store core.Store
+	var (
+		store       core.Store
+		backupStore backups.SettingsStore
+	)
 	if backend == core.StoragePostgres {
 		pgStore, err := postgres.Open(context.Background(), *databaseURL)
 		if err != nil {
@@ -271,6 +274,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 		defer sqStore.Close()
 		store = sqStore
+		backupStore = sqStore
 	}
 
 	authSvc, setupToken, err := auth.NewService(store, "", nil)
@@ -345,7 +349,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 
 	agentSvc := agents.NewService(store, blobStore, sealer, execSvc, nil)
 	actorSvc := core.NewActorService(store, blobStore, eventBus, sealer, execSvc, registry, nil)
-	settingsSvc := core.NewSettingsService(store, sealer, os.Getenv, nil)
+	settingsSvc := ops.NewSettingsService(store, sealer, os.Getenv, nil)
 	harnessSvc := core.NewHarness(
 		store, blobStore, eventBus, sealer, execSvc, registry, actorSvc, settingsSvc,
 		quickjs.New(), mcp.NewClientWithOptions(mcp.Options{BlockPrivateNetworks: !s.NetworkAny, Allow: s.NetworkAllow}), search.NewClient(nil),
@@ -366,7 +370,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 	if *downloadsDir != "" {
 		binProv = &ops.DirBinaryProvider{Dir: *downloadsDir}
 	}
-	opsSvc := core.NewOpsService(
+	opsSvc := ops.NewOpsService(
 		store, sealer, machineHub,
 		releaseFeed(*releaseFeedURL, s.UpdateCheck),
 		binProv,
@@ -395,7 +399,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		}
 		base.Failed = metricsReg.BackupFailed
 		backupControl = backups.NewControl(backups.ControlOptions{
-			Store:  store,
+			Store:  backupStore,
 			Sealer: sealer,
 			Env:    s.Backups,
 			Base:   base,
@@ -531,7 +535,7 @@ func runServe(logger *slog.Logger, s settings, args []string) {
 		logger.Error("sandbox recovery failed", "error", err)
 	}
 
-	retentionPolicy := core.RetentionPolicy{
+	retentionPolicy := ops.RetentionPolicy{
 		ArchivedActorTTL: s.RetainArchived,
 		AuditTTL:         s.RetainAudit,
 		UsageTTL:         s.RetainUsage,

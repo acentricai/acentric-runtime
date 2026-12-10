@@ -459,41 +459,6 @@ func (s *Store) PutActorReasoning(ctx context.Context, rec core.ReasoningRecord)
 	return err
 }
 
-// --- Server Settings ---
-
-func (s *Store) GetServerSetting(ctx context.Context, key string) (*core.ServerSettingRecord, error) {
-	var (
-		rec    core.ServerSettingRecord
-		valStr string
-	)
-	err := s.db.QueryRowContext(ctx,
-		`SELECT key, value_json, sealed_secret, updated_at FROM server_settings WHERE key = ?`,
-		key,
-	).Scan(&rec.Key, &valStr, &rec.SealedSecret, &rec.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, core.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	rec.ValueJSON = []byte(valStr)
-	return &rec, nil
-}
-
-func (s *Store) PutServerSetting(ctx context.Context, rec core.ServerSettingRecord) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO server_settings (key, value_json, sealed_secret, updated_at) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, sealed_secret = excluded.sealed_secret, updated_at = excluded.updated_at`,
-		rec.Key, string(rec.ValueJSON), rec.SealedSecret, rec.UpdatedAt,
-	)
-	return err
-}
-
-func (s *Store) DeleteServerSetting(ctx context.Context, key string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM server_settings WHERE key = ?`, key)
-	return err
-}
-
 func scanTask(row rowScanner) (*core.TaskRecord, error) {
 	var (
 		rec        core.TaskRecord

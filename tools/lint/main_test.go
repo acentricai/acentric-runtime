@@ -84,16 +84,24 @@ func TestModularDAGRules(t *testing.T) {
 		{"runtime allows engine", "internal/runtime", false, modulePrefix + "internal/engine", true},
 		{"runtime allows server", "internal/runtime", false, modulePrefix + "internal/server", true},
 
-		// transitional core & legacy adapters
+		// ops (independent module) & backups (sqlite backup/upgrade layer)
+		{"ops allows kit", "internal/ops", false, modulePrefix + "internal/kit", true},
+		{"ops forbids core", "internal/ops", false, modulePrefix + "internal/core", false},
+		{"ops forbids engine", "internal/ops", false, modulePrefix + "internal/engine", false},
+		{"ops forbids server", "internal/ops", false, modulePrefix + "internal/server", false},
+		{"ops forbids machines", "internal/ops", false, modulePrefix + "internal/machines", false},
+		{"backups allows kit", "internal/backups", false, modulePrefix + "internal/kit", true},
+		{"backups allows sqlite", "internal/backups", false, modulePrefix + "internal/store/sqlite", true},
+		{"backups forbids core", "internal/backups", false, modulePrefix + "internal/core", false},
+		{"backups forbids engine", "internal/backups", false, modulePrefix + "internal/engine", false},
+
+		// transitional core (retired in Phase 8)
 		{"core allows protocol", "internal/core", false, modulePrefix + "internal/protocol", true},
 		{"core allows kit", "internal/core", false, modulePrefix + "internal/kit", true},
 		{"core allows extracted module root", "internal/core", false, modulePrefix + "internal/auth", true},
+		{"core allows ops root", "internal/core", false, modulePrefix + "internal/ops", true},
 		{"core forbids extracted module subadapter", "internal/core", false, modulePrefix + "internal/providers/anthropic", false},
-		{"core forbids legacy ops adapter", "internal/core", false, modulePrefix + "internal/ops", false},
 		{"core forbids store", "internal/core", false, modulePrefix + "internal/store", false},
-		{"legacy ops allows kit", "internal/ops", false, modulePrefix + "internal/kit", true},
-		{"legacy ops allows core", "internal/ops", false, modulePrefix + "internal/core", true},
-		{"legacy ops forbids server", "internal/ops", false, modulePrefix + "internal/server", false},
 	}
 
 	for _, c := range cases {

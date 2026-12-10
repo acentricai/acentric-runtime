@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
 )
@@ -138,7 +138,7 @@ type BeforeUpgradeOptions struct {
 	// Base is how backups are taken: Data, Dir, Version, Keys, Now and Log.
 	Base   Options
 	Env    *Env
-	Sealer core.Sealer
+	Sealer kit.Sealer
 }
 
 // BeforeUpgrade takes a backup of a database this version is about to change, before it does,
@@ -174,11 +174,11 @@ func BeforeUpgrade(ctx context.Context, o BeforeUpgradeOptions) (bool, error) {
 // storedIn is how the backups were set through the API, read from the database at path with no
 // server running on it: false when they were not, or the database is of a version that kept
 // them otherwise.
-func storedIn(ctx context.Context, path string) (core.BackupSettingsRecord, bool) {
+func storedIn(ctx context.Context, path string) (SettingsRecord, bool) {
 	var (
-		rec     core.BackupSettingsRecord
+		rec     SettingsRecord
 		enabled int
-		bucket  core.BackupBucketRecord
+		bucket  BucketRecord
 	)
 	err := withDB(path, func(db *sql.DB) error {
 		return db.QueryRowContext(ctx, `

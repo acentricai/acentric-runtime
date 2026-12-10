@@ -158,11 +158,11 @@ type Runtime struct {
 	registry      *core.ProviderRegistry
 	actorSvc      *core.ActorService
 	harnessSvc    *core.Harness
-	settingsSvc   *core.SettingsService
+	settingsSvc   *ops.SettingsService
 	machineSvc    *machines.MachineService
 	machineHub    *hub.Hub
 	fakeSandbox   *sandbox.FakeProvider
-	opsSvc        *core.OpsService
+	opsSvc        *ops.OpsService
 	backups       *backups.Control
 	releaseFeed   *ops.StaticReleaseFeed
 	binaryProv    *ops.MemoryBinaryProvider
@@ -268,7 +268,10 @@ func Start(t *testing.T) *Runtime {
 func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	t.Helper()
 
-	var store core.Store
+	var (
+		store       core.Store
+		backupStore backups.SettingsStore
+	)
 	// ACENTRIC_TEST_STORE=postgres runs each runtime that keeps nothing across restarts on a
 	// Postgres database of its own, so that the suite checks both stores.
 	if opts.PostgresDSN == "" && opts.DBPath == "" && os.Getenv("ACENTRIC_TEST_STORE") == "postgres" {
@@ -298,6 +301,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			t.Fatalf("open sqlite (%s): %v", dbPath, err)
 		}
 		store = sqStore
+		backupStore = sqStore
 		t.Cleanup(func() { _ = sqStore.Close() })
 	}
 
@@ -380,7 +384,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	accountSvc := core.NewAccountService(store, sealer, rt.registry, rt.actorRefs, rt.Now)
 	agentSvc := agents.NewService(store, rt.blobs, sealer, rt.fakeExec, rt.Now)
 	actorSvc := core.NewActorService(store, rt.blobs, rt.bus, sealer, rt.fakeExec, rt.registry, rt.Now)
-	settingsSvc := core.NewSettingsService(store, sealer, func(k string) string {
+	settingsSvc := ops.NewSettingsService(store, sealer, func(k string) string {
 		rt.envMu.Lock()
 		defer rt.envMu.Unlock()
 		return rt.envMap[k]
@@ -416,7 +420,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 		protocol.ReleaseInfo{Version: "0.3.0-nightly", Channel: protocol.Channel, Notes: "Next release", PublishedAt: rt.Now().UnixMilli()},
 	)
 	binaryProv := ops.NewMemoryBinaryProvider()
-	opsSvc := core.NewOpsService(store, sealer, machineHub, releaseFeed, binaryProv, rt.Now)
+	opsSvc := ops.NewOpsService(store, sealer, machineHub, releaseFeed, binaryProv, rt.Now)
 	opsSvc.SetActorDeleter(func(ctx context.Context, actorID string) error {
 		return actorSvc.DeleteActor(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, actorID, true)
 	})
@@ -447,7 +451,7 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 	rt.fakeSandbox = fakeSandbox
 	rt.opsSvc = opsSvc
 	if opts.Backups != nil {
-		rt.backups = startBackups(t, rt, opts, store, sealer, masterKey, opsSvc, metricsReg, logger)
+		rt.backups = startBackups(t, rt, opts, backupStore, sealer, masterKey, opsSvc, metricsReg, logger)
 	}
 	rt.releaseFeed = releaseFeed
 	rt.binaryProv = binaryProv

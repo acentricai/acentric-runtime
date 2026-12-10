@@ -11,6 +11,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/auth"
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 )
 
@@ -38,6 +39,10 @@ var (
 	_ providers.SessionLogStore   = (*Store)(nil)
 	_ machines.Store              = (*Store)(nil)
 	_ machines.AgentResolver      = (*Store)(nil)
+	_ ops.Store                   = (*Store)(nil)
+	_ ops.SettingsStore           = (*Store)(nil)
+	_ ops.ResealStore             = (*Store)(nil)
+	_ ops.BackupSettingsStore     = (*Store)(nil)
 )
 
 // New wraps an open, migrated *sql.DB as a dialect-aware core.Store.

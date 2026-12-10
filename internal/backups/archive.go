@@ -40,7 +40,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/store/sqlite"
@@ -285,9 +285,9 @@ func column(ctx context.Context, db *sql.DB, query string) ([]string, error) {
 
 // keysOf is the IDs of those of keys that sealed what the database db has sealed in it.
 func keysOf(ctx context.Context, db *sql.DB, keys []Key) ([]string, error) {
-	sealers := make([]*core.AESGCMSealer, len(keys))
+	sealers := make([]*kit.AESGCMSealer, len(keys))
 	for i, k := range keys {
-		s, err := core.NewAESGCMSealer(k.Key)
+		s, err := kit.NewAESGCMSealer(k.Key)
 		if err != nil {
 			return nil, err
 		}

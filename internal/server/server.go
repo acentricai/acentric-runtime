@@ -10,6 +10,7 @@ import (
 
 	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -22,10 +23,10 @@ type Deps struct {
 	Agents    AgentService
 	Actors    *core.ActorService
 	Harness   *core.Harness
-	Settings  *core.SettingsService
+	Settings  *ops.SettingsService
 	Machines  *machines.MachineService
 	MachineWS MachineConnector
-	Ops       *core.OpsService
+	Ops       *ops.OpsService
 	// Backups is the server's own backups: nil for one that keeps its database in Postgres.
 	Backups Backups
 	// Answered is told of each request once it is answered: for the log and the metrics.

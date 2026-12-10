@@ -19,8 +19,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
+)
+
+// Type aliases to ops backup settings records to avoid a backups <-> store import cycle.
+type (
+	SettingsRecord = ops.BackupSettingsRecord
+	BucketRecord   = ops.BackupBucketRecord
 )
 
 // How often, and how many, when the environment says neither.
@@ -55,7 +62,7 @@ func fromEnv(env *Env) Effective {
 }
 
 // fromStored is those set through the API, the bucket's secret opened with sealer.
-func fromStored(rec core.BackupSettingsRecord, sealer core.Sealer) (Effective, error) {
+func fromStored(rec SettingsRecord, sealer kit.Sealer) (Effective, error) {
 	e := Effective{Enabled: rec.Enabled, EveryMs: rec.EveryMs, Keep: rec.Keep}
 	if rec.Bucket == nil {
 		return e, nil
@@ -87,14 +94,14 @@ func bucketEnv(endpoint, region string) func(string) string {
 
 // SettingsStore is where what is set through the API is kept.
 type SettingsStore interface {
-	GetBackupSettings(ctx context.Context) (*core.BackupSettingsRecord, error)
-	PutBackupSettings(ctx context.Context, rec core.BackupSettingsRecord) error
+	GetBackupSettings(ctx context.Context) (*SettingsRecord, error)
+	PutBackupSettings(ctx context.Context, rec SettingsRecord) error
 }
 
 // ControlOptions is what a Control keeps its backups with.
 type ControlOptions struct {
 	Store  SettingsStore
-	Sealer core.Sealer
+	Sealer kit.Sealer
 	// Env is the environment's settings: nil for ACENTRIC_BACKUP_EVERY=off.
 	Env *Env
 	// Base is how each backup is taken, but for how often, how many and the bucket: Data, Dir,
@@ -112,7 +119,7 @@ type Control struct {
 	changing sync.Mutex
 
 	mu      sync.Mutex
-	stored  *core.BackupSettingsRecord
+	stored  *SettingsRecord
 	current *Backups
 	started bool
 	closed  bool
@@ -132,7 +139,7 @@ func NewControl(o ControlOptions) *Control {
 // Load reads what was set through the API, and makes the backups so. They are not started yet.
 func (c *Control) Load(ctx context.Context) error {
 	rec, err := c.o.Store.GetBackupSettings(ctx)
-	if err != nil && !errors.Is(err, core.ErrNotFound) {
+	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return err
 	}
 	c.mu.Lock()
@@ -242,7 +249,7 @@ func (c *Control) settings() protocol.BackupSettings {
 }
 
 func invalid(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", core.ErrInvalidRequest, fmt.Sprintf(format, args...))
+	return fmt.Errorf("%w: %s", kit.ErrInvalidRequest, fmt.Sprintf(format, args...))
 }
 
 // Configure sets them, in place of the environment's or those set before: a bucket is checked
@@ -260,16 +267,16 @@ func (c *Control) Configure(ctx context.Context, req protocol.SetBackupSettingsR
 	closed, before := c.closed, c.stored
 	c.mu.Unlock()
 	if closed {
-		return protocol.BackupSettings{}, fmt.Errorf("%w: the server is stopping", core.ErrUnavailable)
+		return protocol.BackupSettings{}, fmt.Errorf("%w: the server is stopping", kit.ErrUnavailable)
 	}
-	var bucket *core.BackupBucketRecord
+	var bucket *BucketRecord
 	if req.Bucket != nil {
 		var err error
 		if bucket, err = c.bucketOf(ctx, *req.Bucket, before); err != nil {
 			return protocol.BackupSettings{}, err
 		}
 	}
-	rec := core.BackupSettingsRecord{
+	rec := SettingsRecord{
 		Enabled: req.Enabled, EveryMs: req.EveryMs, Keep: req.Keep, Bucket: bucket,
 		ChangedAt: c.o.Base.Now().UnixMilli(),
 	}
@@ -311,7 +318,7 @@ func (c *Control) Configure(ctx context.Context, req protocol.SetBackupSettingsR
 }
 
 // bucketOf is the bucket as it is kept: reached first, and its secret sealed.
-func (c *Control) bucketOf(ctx context.Context, asked protocol.SetBackupBucket, before *core.BackupSettingsRecord) (*core.BackupBucketRecord, error) {
+func (c *Control) bucketOf(ctx context.Context, asked protocol.SetBackupBucket, before *SettingsRecord) (*BucketRecord, error) {
 	endpoint, region := "", ""
 	if asked.Endpoint != nil {
 		endpoint = strings.TrimSpace(*asked.Endpoint)
@@ -339,7 +346,7 @@ func (c *Control) bucketOf(ctx context.Context, asked protocol.SetBackupBucket, 
 	case before != nil && before.Bucket != nil && before.Bucket.AccessKeyID == keyID:
 		opened, err := c.o.Sealer.Open(before.Bucket.Secret)
 		if err != nil {
-			return nil, fmt.Errorf("%w: the secret set before does not open: give secretAccessKey again", core.ErrConflict)
+			return nil, fmt.Errorf("%w: the secret set before does not open: give secretAccessKey again", kit.ErrConflict)
 		}
 		secret = string(opened)
 	default:
@@ -350,13 +357,13 @@ func (c *Control) bucketOf(ctx context.Context, asked protocol.SetBackupBucket, 
 		return nil, invalid("%s is not a bucket: s3://bucket/folder", asked.URL)
 	}
 	if err := reach(ctx, place, &Credentials{AccessKeyID: keyID, SecretAccessKey: secret}); err != nil {
-		return nil, fmt.Errorf("%w: the bucket is not reached: %v", core.ErrConflict, err)
+		return nil, fmt.Errorf("%w: the bucket is not reached: %v", kit.ErrConflict, err)
 	}
 	sealed, err := c.o.Sealer.Seal([]byte(secret))
 	if err != nil {
 		return nil, err
 	}
-	return &core.BackupBucketRecord{URL: place.URL, Endpoint: endpoint, Region: region, AccessKeyID: keyID, Secret: sealed}, nil
+	return &BucketRecord{URL: place.URL, Endpoint: endpoint, Region: region, AccessKeyID: keyID, Secret: sealed}, nil
 }
 
 // reach writes a small file to the bucket and removes it: that backups can be copied there.

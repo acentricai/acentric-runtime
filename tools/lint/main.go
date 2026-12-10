@@ -46,6 +46,7 @@ var independentModules = map[string]bool{
 	"providers": true,
 	"machines":  true,
 	"agents":    true,
+	"ops":       true,
 }
 
 // domainRootPackages lists module root packages whose domain logic must stay free of
@@ -65,12 +66,6 @@ var domainRootPackages = map[string]bool{
 var substrateAdapters = map[string]bool{
 	"blob": true,
 	"bus":  true,
-}
-
-// legacyAdapters are pre-extraction adapter layers that still reference internal/core.
-// Each entry is retired as its vertical module is extracted.
-var legacyAdapters = map[string]bool{
-	"ops": true,
 }
 
 func main() {
@@ -270,10 +265,19 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "store" || targetLayer == "core" || targetLayer == "engine" {
 				return ""
 			}
-			if (independentModules[targetLayer] || targetLayer == "ops") && isModuleRoot(internalTarget) {
+			if independentModules[targetLayer] && isModuleRoot(internalTarget) {
 				return ""
 			}
 			return fmt.Sprintf("internal/store cannot import %q; implement module root Store interfaces only", internalTarget)
+		}
+
+	case "backups":
+		if internalTarget != "" {
+			targetLayer := internalLayer(internalTarget)
+			if targetLayer == "protocol" || targetLayer == "kit" || targetLayer == "backups" || targetLayer == "ops" || targetLayer == "store" {
+				return ""
+			}
+			return fmt.Sprintf("internal/backups cannot import %q; only protocol, kit, ops, and store are allowed", internalTarget)
 		}
 
 	case "server":
@@ -302,11 +306,6 @@ func checkImportAllowed(pkgDir string, isTest bool, impPath string) string {
 			targetLayer := internalLayer(internalTarget)
 			if targetLayer != "protocol" && targetLayer != "kit" && targetLayer != layer {
 				return fmt.Sprintf("substrate adapter internal/%s cannot import %q; only internal/protocol, internal/kit, and internal/%s are allowed", layer, internalTarget, layer)
-			}
-		} else if legacyAdapters[layer] && internalTarget != "" {
-			targetLayer := internalLayer(internalTarget)
-			if targetLayer != "protocol" && targetLayer != "kit" && targetLayer != "core" && targetLayer != layer {
-				return fmt.Sprintf("adapter internal/%s cannot import %q; communicate through internal/kit or internal/core interfaces", layer, targetLayer)
 			}
 		}
 	}

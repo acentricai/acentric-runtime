@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -139,7 +139,7 @@ func (m *Metrics) ObserveHTTPRequest(method, route string, status int, dur time.
 
 // ObserveModelCall records one call of a model: its outcome, how long it took, its tokens and
 // what it cost.
-func (m *Metrics) ObserveModelCall(rec core.UsageCallRecord) {
+func (m *Metrics) ObserveModelCall(rec kit.UsageCallRecord) {
 	outcome := "ok"
 	if rec.Failed {
 		outcome = "failed"
@@ -189,7 +189,7 @@ func (m *Metrics) ToolCalled(kind string, isError bool, dur time.Duration) {
 }
 
 // RetentionRemoved records what one pass of retention removed.
-func (m *Metrics) RetentionRemoved(res core.RetentionResult) {
+func (m *Metrics) RetentionRemoved(res RetentionResult) {
 	for _, r := range []struct {
 		what string
 		n    int

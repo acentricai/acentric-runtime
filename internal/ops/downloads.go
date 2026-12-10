@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
 // DirBinaryProvider serves bundled acentric-machine binaries from <dir>/<os>/<arch>/acentric-machine.
@@ -17,16 +17,16 @@ type DirBinaryProvider struct {
 	Dir string
 }
 
-var _ core.MachineBinaryProvider = (*DirBinaryProvider)(nil)
+var _ kit.MachineBinaryProvider = (*DirBinaryProvider)(nil)
 
 func (p *DirBinaryProvider) GetBinary(osName, arch string) ([]byte, string, error) {
 	if !isSafePlatformPart(osName) || !isSafePlatformPart(arch) {
-		return nil, "", fmt.Errorf("%w: invalid platform %s/%s", core.ErrNotFound, osName, arch)
+		return nil, "", fmt.Errorf("%w: invalid platform %s/%s", kit.ErrNotFound, osName, arch)
 	}
 	full := filepath.Join(p.Dir, osName, arch, "acentric-machine")
 	data, err := os.ReadFile(full)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: binary for %s/%s not bundled", core.ErrNotFound, osName, arch)
+		return nil, "", fmt.Errorf("%w: binary for %s/%s not bundled", kit.ErrNotFound, osName, arch)
 	}
 	sum := sha256.Sum256(data)
 	return data, hex.EncodeToString(sum[:]), nil
@@ -38,7 +38,7 @@ type MemoryBinaryProvider struct {
 	bins map[string][]byte
 }
 
-var _ core.MachineBinaryProvider = (*MemoryBinaryProvider)(nil)
+var _ kit.MachineBinaryProvider = (*MemoryBinaryProvider)(nil)
 
 func NewMemoryBinaryProvider() *MemoryBinaryProvider {
 	return &MemoryBinaryProvider{bins: make(map[string][]byte)}
@@ -55,13 +55,13 @@ func (p *MemoryBinaryProvider) Put(osName, arch string, data []byte) string {
 
 func (p *MemoryBinaryProvider) GetBinary(osName, arch string) ([]byte, string, error) {
 	if !isSafePlatformPart(osName) || !isSafePlatformPart(arch) {
-		return nil, "", fmt.Errorf("%w: invalid platform %s/%s", core.ErrNotFound, osName, arch)
+		return nil, "", fmt.Errorf("%w: invalid platform %s/%s", kit.ErrNotFound, osName, arch)
 	}
 	p.mu.RLock()
 	data, ok := p.bins[osName+"/"+arch]
 	p.mu.RUnlock()
 	if !ok {
-		return nil, "", fmt.Errorf("%w: binary for %s/%s not found", core.ErrNotFound, osName, arch)
+		return nil, "", fmt.Errorf("%w: binary for %s/%s not found", kit.ErrNotFound, osName, arch)
 	}
 	sum := sha256.Sum256(data)
 	return append([]byte(nil), data...), hex.EncodeToString(sum[:]), nil

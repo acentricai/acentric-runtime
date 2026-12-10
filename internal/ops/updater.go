@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -34,7 +33,7 @@ type UpdaterFolder struct {
 	now func() time.Time
 }
 
-var _ core.UpdaterBridge = (*UpdaterFolder)(nil)
+var _ UpdaterBridge = (*UpdaterFolder)(nil)
 
 // NewUpdaterFolder constructs an UpdaterFolder rooted at dir.
 func NewUpdaterFolder(dir string, now func() time.Time) *UpdaterFolder {

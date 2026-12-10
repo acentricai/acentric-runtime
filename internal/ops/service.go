@@ -1,4 +1,4 @@
-package core
+package ops
 
 import (
 	"context"
@@ -12,15 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
-
-// UpdaterBridge coordinates update requests and live status with an external updater sidecar ([SRV-029]).
-type UpdaterBridge interface {
-	Status() *protocol.UpdaterStatus
-	WriteRequest(req protocol.UpdateRequestRecord) error
-	CancelRequest() error
-}
 
 // RetentionPolicy defines how long archived actors, audit events, and usage calls are kept ([SRV-026]).
 type RetentionPolicy struct {
@@ -40,16 +34,16 @@ type RetentionResult struct {
 // OpsService implements Usage & Stats, Immutable Audit Logging, Retention, and Self-Updates.
 type OpsService struct {
 	store     Store
-	sealer    Sealer
-	transport MachineTransport
+	sealer    kit.Sealer
+	transport MachineOnlineChecker
 	releases  ReleaseFeed
 	// releasesFailed is why the releases were last not read: "" when they were.
 	releasesMu     sync.Mutex
 	releasesFailed string
-	binaries       MachineBinaryProvider
+	binaries       kit.MachineBinaryProvider
 	updater        UpdaterBridge
 	deleteActor    func(ctx context.Context, actorID string) error
-	onModelUsage   func(rec UsageCallRecord)
+	onModelUsage   func(rec kit.UsageCallRecord)
 	startedAt      time.Time
 	now            func() time.Time
 }
@@ -63,20 +57,20 @@ func (s *OpsService) SetActorDeleter(fn func(ctx context.Context, actorID string
 }
 
 // SetModelUsageHook registers an optional metrics callback invoked on every recorded model call ([SRV-028]).
-func (s *OpsService) SetModelUsageHook(fn func(rec UsageCallRecord)) { s.onModelUsage = fn }
+func (s *OpsService) SetModelUsageHook(fn func(rec kit.UsageCallRecord)) { s.onModelUsage = fn }
 
 var (
-	_ AuditRecorder = (*OpsService)(nil)
-	_ UsageRecorder = (*OpsService)(nil)
+	_ kit.AuditRecorder = (*OpsService)(nil)
+	_ kit.UsageRecorder = (*OpsService)(nil)
 )
 
 // NewOpsService constructs an OpsService.
 func NewOpsService(
 	store Store,
-	sealer Sealer,
-	transport MachineTransport,
+	sealer kit.Sealer,
+	transport MachineOnlineChecker,
 	releases ReleaseFeed,
-	binaries MachineBinaryProvider,
+	binaries kit.MachineBinaryProvider,
 	now func() time.Time,
 ) *OpsService {
 	if now == nil {
@@ -100,7 +94,7 @@ func (s *OpsService) RecordAudit(ctx context.Context, p protocol.Principal, acti
 	if s == nil || s.store == nil {
 		return
 	}
-	idHex, err := randomHex(13)
+	idHex, err := kit.RandomHex(13)
 	if err != nil {
 		return
 	}
@@ -131,9 +125,9 @@ func (s *OpsService) RecordAudit(ctx context.Context, p protocol.Principal, acti
 
 func (s *OpsService) ListAuditEvents(ctx context.Context, p protocol.Principal, action, resource string, limit int, cursor string) (protocol.AuditEventListResponse, error) {
 	if !p.CanEngine(protocol.PermAuditRead) {
-		return protocol.AuditEventListResponse{}, fmt.Errorf("%w: requires audit:read permission", ErrForbidden)
+		return protocol.AuditEventListResponse{}, fmt.Errorf("%w: requires audit:read permission", kit.ErrForbidden)
 	}
-	limit = clampLimit(limit)
+	limit = kit.ClampLimit(limit)
 	recs, next, err := s.store.ListAuditEvents(ctx, strings.TrimSpace(action), strings.TrimSpace(resource), limit, cursor)
 	if err != nil {
 		return protocol.AuditEventListResponse{}, err
@@ -154,9 +148,9 @@ func (s *OpsService) ListAuditEvents(ctx context.Context, p protocol.Principal, 
 
 // --- Usage Tracking & Aggregation ([SRV-014], [SRV-015]) ---
 
-func (s *OpsService) RecordUsage(ctx context.Context, rec UsageCallRecord) error {
+func (s *OpsService) RecordUsage(ctx context.Context, rec kit.UsageCallRecord) error {
 	if rec.ID == "" {
-		idHex, err := randomHex(13)
+		idHex, err := kit.RandomHex(13)
 		if err != nil {
 			return err
 		}
@@ -171,27 +165,27 @@ func (s *OpsService) RecordUsage(ctx context.Context, rec UsageCallRecord) error
 	return s.store.RecordUsageCall(ctx, rec)
 }
 
-func (s *OpsService) QueryUsage(ctx context.Context, p protocol.Principal, filter UsageFilter, by, split, tz string) (protocol.UsageReport, error) {
+func (s *OpsService) QueryUsage(ctx context.Context, p protocol.Principal, filter kit.UsageFilter, by, split, tz string) (protocol.UsageReport, error) {
 	scoped, err := s.enforceUsageScope(ctx, p, filter)
 	if err != nil {
 		return protocol.UsageReport{}, err
 	}
 	if by != "" && !isValidUsageDim(by) {
-		return protocol.UsageReport{}, fmt.Errorf("%w: invalid usage group dimension %q", ErrInvalidRequest, by)
+		return protocol.UsageReport{}, fmt.Errorf("%w: invalid usage group dimension %q", kit.ErrInvalidRequest, by)
 	}
 	if split != "" {
 		if by == "" {
-			return protocol.UsageReport{}, fmt.Errorf("%w: split requires by dimension", ErrInvalidRequest)
+			return protocol.UsageReport{}, fmt.Errorf("%w: split requires by dimension", kit.ErrInvalidRequest)
 		}
 		if !isValidUsageDim(split) {
-			return protocol.UsageReport{}, fmt.Errorf("%w: invalid usage split dimension %q", ErrInvalidRequest, split)
+			return protocol.UsageReport{}, fmt.Errorf("%w: invalid usage split dimension %q", kit.ErrInvalidRequest, split)
 		}
 	}
 	loc := time.UTC
 	if strings.TrimSpace(tz) != "" {
 		loaded, err := time.LoadLocation(strings.TrimSpace(tz))
 		if err != nil {
-			return protocol.UsageReport{}, fmt.Errorf("%w: invalid tz %q", ErrInvalidRequest, tz)
+			return protocol.UsageReport{}, fmt.Errorf("%w: invalid tz %q", kit.ErrInvalidRequest, tz)
 		}
 		loc = loaded
 	}
@@ -203,12 +197,12 @@ func (s *OpsService) QueryUsage(ctx context.Context, p protocol.Principal, filte
 	return aggregateUsage(calls, by, split, loc), nil
 }
 
-func (s *OpsService) ListUsageCalls(ctx context.Context, p protocol.Principal, filter UsageFilter, limit int, cursor string) (protocol.UsageCallListResponse, error) {
+func (s *OpsService) ListUsageCalls(ctx context.Context, p protocol.Principal, filter kit.UsageFilter, limit int, cursor string) (protocol.UsageCallListResponse, error) {
 	scoped, err := s.enforceUsageScope(ctx, p, filter)
 	if err != nil {
 		return protocol.UsageCallListResponse{}, err
 	}
-	limit = clampLimit(limit)
+	limit = kit.ClampLimit(limit)
 	recs, next, err := s.store.ListUsageCalls(ctx, scoped, limit, cursor)
 	if err != nil {
 		return protocol.UsageCallListResponse{}, err
@@ -221,37 +215,37 @@ func (s *OpsService) ListUsageCalls(ctx context.Context, p protocol.Principal, f
 }
 
 func (s *OpsService) GetActorUsage(ctx context.Context, p protocol.Principal, actorID string) (protocol.UsageReport, error) {
-	actor, err := s.store.GetActor(ctx, actorID)
+	actor, err := s.store.OpsLookupActor(ctx, actorID)
 	if err != nil {
 		// Even if actor was deleted, owner or engine key with usage:read can query historical usage by ID!
-		if errors.Is(err, ErrNotFound) && p.CanEngine(protocol.PermUsageRead) {
-			return s.QueryUsage(ctx, p, UsageFilter{Actor: actorID}, "", "", "")
+		if errors.Is(err, kit.ErrNotFound) && p.CanEngine(protocol.PermUsageRead) {
+			return s.QueryUsage(ctx, p, kit.UsageFilter{Actor: actorID}, "", "", "")
 		}
 		return protocol.UsageReport{}, err
 	}
-	agent, err := s.store.GetAgent(ctx, actor.AgentID)
+	agent, err := s.store.OpsLookupAgent(ctx, actor.AgentID)
 	if err != nil {
 		return protocol.UsageReport{}, err
 	}
-	if !canActorByAgent(p, protocol.PermUsageRead, agent.ID, agent.Name, actor.ID) {
-		return protocol.UsageReport{}, fmt.Errorf("%w: requires usage:read permission for this actor", ErrForbidden)
+	if !kit.CanActorByAgent(p, protocol.PermUsageRead, agent.ID, agent.Name, actor.ID) {
+		return protocol.UsageReport{}, fmt.Errorf("%w: requires usage:read permission for this actor", kit.ErrForbidden)
 	}
-	calls, _, err := s.store.ListUsageCalls(ctx, UsageFilter{Actor: actor.ID}, 100000, "")
+	calls, _, err := s.store.ListUsageCalls(ctx, kit.UsageFilter{Actor: actor.ID}, 100000, "")
 	if err != nil {
 		return protocol.UsageReport{}, err
 	}
 	return aggregateUsage(calls, "", "", time.UTC), nil
 }
 
-func (s *OpsService) enforceUsageScope(ctx context.Context, p protocol.Principal, filter UsageFilter) (UsageFilter, error) {
+func (s *OpsService) enforceUsageScope(ctx context.Context, p protocol.Principal, filter kit.UsageFilter) (kit.UsageFilter, error) {
 	if p.Kind == protocol.PrincipalOwner {
 		return s.resolveUsageFilterNames(ctx, filter), nil
 	}
 	if p.Kind != protocol.PrincipalKey || p.Scope == nil {
-		return UsageFilter{}, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+		return kit.UsageFilter{}, fmt.Errorf("%w: authentication required", kit.ErrUnauthorized)
 	}
 	if !slices.Contains(p.Permissions, protocol.PermUsageRead) {
-		return UsageFilter{}, fmt.Errorf("%w: requires usage:read permission", ErrForbidden)
+		return kit.UsageFilter{}, fmt.Errorf("%w: requires usage:read permission", kit.ErrForbidden)
 	}
 	resolved := s.resolveUsageFilterNames(ctx, filter)
 	switch p.Scope.Kind {
@@ -259,20 +253,20 @@ func (s *OpsService) enforceUsageScope(ctx context.Context, p protocol.Principal
 		return resolved, nil
 	case protocol.ScopeAgent:
 		scopeAgentID := p.Scope.Agent
-		if ag, err := s.store.GetAgent(ctx, scopeAgentID); err == nil {
+		if ag, err := s.store.OpsLookupAgent(ctx, scopeAgentID); err == nil {
 			scopeAgentID = ag.ID
 		}
 		if resolved.Agent != "" && resolved.Agent != scopeAgentID && resolved.Agent != p.Scope.Agent {
-			return UsageFilter{}, fmt.Errorf("%w: key is scoped to agent %q", ErrForbidden, p.Scope.Agent)
+			return kit.UsageFilter{}, fmt.Errorf("%w: key is scoped to agent %q", kit.ErrForbidden, p.Scope.Agent)
 		}
 		resolved.Agent = scopeAgentID
 		return resolved, nil
 	case protocol.ScopeActor:
 		if resolved.Actor != "" && resolved.Actor != p.Scope.Actor {
-			return UsageFilter{}, fmt.Errorf("%w: key is scoped to actor %q", ErrForbidden, p.Scope.Actor)
+			return kit.UsageFilter{}, fmt.Errorf("%w: key is scoped to actor %q", kit.ErrForbidden, p.Scope.Actor)
 		}
 		if resolved.Root != "" && resolved.Root != p.Scope.Actor {
-			return UsageFilter{}, fmt.Errorf("%w: key is scoped to actor %q", ErrForbidden, p.Scope.Actor)
+			return kit.UsageFilter{}, fmt.Errorf("%w: key is scoped to actor %q", kit.ErrForbidden, p.Scope.Actor)
 		}
 		// Actor key can view its actor and subagents (which share Root == actorID).
 		if resolved.Actor == "" {
@@ -280,19 +274,19 @@ func (s *OpsService) enforceUsageScope(ctx context.Context, p protocol.Principal
 		}
 		return resolved, nil
 	default:
-		return UsageFilter{}, fmt.Errorf("%w: unsupported key scope", ErrForbidden)
+		return kit.UsageFilter{}, fmt.Errorf("%w: unsupported key scope", kit.ErrForbidden)
 	}
 }
 
-func (s *OpsService) resolveUsageFilterNames(ctx context.Context, f UsageFilter) UsageFilter {
+func (s *OpsService) resolveUsageFilterNames(ctx context.Context, f kit.UsageFilter) kit.UsageFilter {
 	if f.Agent != "" {
-		if ag, err := s.store.GetAgent(ctx, f.Agent); err == nil {
+		if ag, err := s.store.OpsLookupAgent(ctx, f.Agent); err == nil {
 			f.Agent = ag.ID
 		}
 	}
 	if f.Account != "" {
-		if acc, err := s.store.GetAccountByName(ctx, f.Account); err == nil {
-			f.Account = acc.ID
+		if accID, err := s.store.OpsResolveAccountByName(ctx, f.Account); err == nil {
+			f.Account = accID
 		}
 	}
 	return f
@@ -302,10 +296,10 @@ func (s *OpsService) resolveUsageFilterNames(ctx context.Context, f UsageFilter)
 
 func (s *OpsService) GetStats(ctx context.Context, p protocol.Principal) (protocol.EngineStats, error) {
 	if !p.CanEngine(protocol.PermUsageRead) && !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.EngineStats{}, fmt.Errorf("%w: requires usage:read or ops:manage permission", ErrForbidden)
+		return protocol.EngineStats{}, fmt.Errorf("%w: requires usage:read or ops:manage permission", kit.ErrForbidden)
 	}
 
-	agents, _, err := s.store.ListAgents(ctx, "", 1000, "")
+	agents, err := s.store.OpsListAgents(ctx)
 	if err != nil {
 		return protocol.EngineStats{}, err
 	}
@@ -314,7 +308,7 @@ func (s *OpsService) GetStats(ctx context.Context, p protocol.Principal) (protoc
 		agentNames[a.ID] = a.Name
 	}
 
-	actors, _, err := s.store.ListActors(ctx, ActorListFilter{}, 10000, "")
+	actors, err := s.store.OpsListActors(ctx)
 	if err != nil {
 		return protocol.EngineStats{}, err
 	}
@@ -344,7 +338,7 @@ func (s *OpsService) GetStats(ctx context.Context, p protocol.Principal) (protoc
 		return protocol.EngineStats{}, err
 	}
 
-	machines, err := s.store.ListMachines(ctx, "", "", "")
+	machines, err := s.store.OpsListMachines(ctx)
 	if err != nil {
 		return protocol.EngineStats{}, err
 	}
@@ -398,10 +392,10 @@ func addActorStatus(c *protocol.ActorCounts, st protocol.ActorStatus) {
 
 func (s *OpsService) GetUpdates(ctx context.Context, p protocol.Principal, refresh bool) (protocol.UpdatesResponse, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", kit.ErrForbidden)
 	}
 	state, err := s.store.GetUpdateState(ctx)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return protocol.UpdatesResponse{}, err
 	}
 	if state == nil {
@@ -449,19 +443,19 @@ func (s *OpsService) GetUpdates(ctx context.Context, p protocol.Principal, refre
 
 func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, req protocol.RequestUpdateBody) (protocol.UpdatesResponse, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", kit.ErrForbidden)
 	}
 	if s.updater != nil {
 		if st := s.updater.Status(); st != nil && st.State == "updating" {
-			return protocol.UpdatesResponse{}, fmt.Errorf("%w: updater is currently applying an update", ErrConflict)
+			return protocol.UpdatesResponse{}, fmt.Errorf("%w: updater is currently applying an update", kit.ErrConflict)
 		}
 	}
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
-		return protocol.UpdatesResponse{}, fmt.Errorf("%w: version is required", ErrInvalidRequest)
+		return protocol.UpdatesResponse{}, fmt.Errorf("%w: version is required", kit.ErrInvalidRequest)
 	}
 	state, err := s.store.GetUpdateState(ctx)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return protocol.UpdatesResponse{}, err
 	}
 	if state == nil {
@@ -482,7 +476,7 @@ func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, re
 		}
 	}
 	if !found {
-		return protocol.UpdatesResponse{}, fmt.Errorf("%w: release %q not found in channel %q", ErrNotFound, version, protocol.Channel)
+		return protocol.UpdatesResponse{}, fmt.Errorf("%w: release %q not found in channel %q", kit.ErrNotFound, version, protocol.Channel)
 	}
 	rec := protocol.UpdateRequestRecord{
 		Version:     version,
@@ -492,7 +486,7 @@ func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, re
 	}
 	if s.updater != nil {
 		if err := s.updater.WriteRequest(rec); err != nil {
-			return protocol.UpdatesResponse{}, fmt.Errorf("%w: write updater request: %v", ErrUnavailable, err)
+			return protocol.UpdatesResponse{}, fmt.Errorf("%w: write updater request: %v", kit.ErrUnavailable, err)
 		}
 	}
 	state.Request = &rec
@@ -511,16 +505,16 @@ func (s *OpsService) RequestUpdate(ctx context.Context, p protocol.Principal, re
 
 func (s *OpsService) CancelUpdate(ctx context.Context, p protocol.Principal) (protocol.UpdatesResponse, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+		return protocol.UpdatesResponse{}, fmt.Errorf("%w: requires ops:manage permission", kit.ErrForbidden)
 	}
 	if s.updater != nil {
 		if st := s.updater.Status(); st != nil && st.State == "updating" {
-			return protocol.UpdatesResponse{}, fmt.Errorf("%w: updater is currently applying an update", ErrConflict)
+			return protocol.UpdatesResponse{}, fmt.Errorf("%w: updater is currently applying an update", kit.ErrConflict)
 		}
 		_ = s.updater.CancelRequest()
 	}
 	state, err := s.store.GetUpdateState(ctx)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, kit.ErrNotFound) {
 		return protocol.UpdatesResponse{}, err
 	}
 	if state == nil {
@@ -622,7 +616,7 @@ func (s *OpsService) SweepRetention(ctx context.Context, policy RetentionPolicy)
 
 func (s *OpsService) GetMachineBinary(osName, arch string) ([]byte, string, error) {
 	if s.binaries == nil {
-		return nil, "", fmt.Errorf("%w: machine binary downloads unavailable", ErrNotFound)
+		return nil, "", fmt.Errorf("%w: machine binary downloads unavailable", kit.ErrNotFound)
 	}
 	return s.binaries.GetBinary(osName, arch)
 }
@@ -638,7 +632,7 @@ func isValidUsageDim(d string) bool {
 	}
 }
 
-func usageDimKey(c UsageCallRecord, dim string, loc *time.Location) string {
+func usageDimKey(c kit.UsageCallRecord, dim string, loc *time.Location) string {
 	switch dim {
 	case "agent":
 		return c.AgentID
@@ -670,7 +664,7 @@ func usageDimKey(c UsageCallRecord, dim string, loc *time.Location) string {
 	}
 }
 
-func addUsageToTotals(t *protocol.UsageTotals, c UsageCallRecord) {
+func addUsageToTotals(t *protocol.UsageTotals, c kit.UsageCallRecord) {
 	t.Calls++
 	if c.Failed {
 		t.FailedCalls++
@@ -693,7 +687,7 @@ func addUsageToTotals(t *protocol.UsageTotals, c UsageCallRecord) {
 	}
 }
 
-func aggregateUsage(calls []UsageCallRecord, by, split string, loc *time.Location) protocol.UsageReport {
+func aggregateUsage(calls []kit.UsageCallRecord, by, split string, loc *time.Location) protocol.UsageReport {
 	rep := protocol.UsageReport{By: by, Split: split}
 	type bucket struct {
 		totals protocol.UsageTotals
@@ -766,7 +760,7 @@ func EstimateModelCost(u protocol.Usage) (*float64, *string) {
 
 // --- DTO conversions ---
 
-func toUsageCallDTO(r UsageCallRecord) protocol.UsageCall {
+func toUsageCallDTO(r kit.UsageCallRecord) protocol.UsageCall {
 	return protocol.UsageCall{
 		ID:          r.ID,
 		Actor:       r.ActorID,

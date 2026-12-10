@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
 // Observing is what tells the log and the metrics.
@@ -29,13 +29,13 @@ func NewObserving(logger *slog.Logger, metrics *Metrics) *Observing {
 func ms(d time.Duration) int64 { return d.Milliseconds() }
 
 // Observer is what the engine tells of its turns and tool calls.
-func (o *Observing) Observer() core.Observer {
-	return core.Observer{
-		TurnStarted: func(t core.TurnStarted) {
+func (o *Observing) Observer() kit.Observer {
+	return kit.Observer{
+		TurnStarted: func(t kit.TurnStarted) {
 			o.metrics.TurnStarted()
 			o.logger.Debug("turn started", "actor", t.Actor, "agent", t.Agent)
 		},
-		TurnEnded: func(t core.TurnEnded) {
+		TurnEnded: func(t kit.TurnEnded) {
 			o.metrics.TurnEnded(t.End, t.Duration)
 			fields := []any{"actor", t.Actor, "agent", t.Agent, "end", t.End}
 			if t.Reason != "" {
@@ -50,7 +50,7 @@ func (o *Observing) Observer() core.Observer {
 				o.logger.Info("turn ended", fields...)
 			}
 		},
-		ToolFinished: func(t core.ToolFinished) {
+		ToolFinished: func(t kit.ToolFinished) {
 			o.metrics.ToolCalled(t.Kind, t.IsError, t.Duration)
 			outcome := "ok"
 			if t.IsError {
@@ -62,7 +62,7 @@ func (o *Observing) Observer() core.Observer {
 }
 
 // ModelCalled is told of each call of a model, for a turn or a compaction.
-func (o *Observing) ModelCalled(rec core.UsageCallRecord) {
+func (o *Observing) ModelCalled(rec kit.UsageCallRecord) {
 	o.metrics.ObserveModelCall(rec)
 	kind := rec.Kind
 	if kind == "" {
@@ -101,7 +101,7 @@ func (o *Observing) Failed(err error, requestID string) {
 }
 
 // Removed is told of what one pass of retention removed.
-func (o *Observing) Removed(res core.RetentionResult) {
+func (o *Observing) Removed(res RetentionResult) {
 	o.metrics.RetentionRemoved(res)
 	if res.ArchivedActors+res.AuditEvents+res.UsageCalls > 0 {
 		o.logger.Info("removed old data", "actors", res.ArchivedActors, "auditEvents", res.AuditEvents, "usage", res.UsageCalls)

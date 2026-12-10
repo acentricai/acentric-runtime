@@ -8,13 +8,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
+	"github.com/acentricai/acentric-runtime/internal/ops"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 // --- Usage Calls ---
 
-func (s *Store) RecordUsageCall(ctx context.Context, r core.UsageCallRecord) error {
+func (s *Store) RecordUsageCall(ctx context.Context, r kit.UsageCallRecord) error {
 	var failure *string
 	if r.Failure != nil {
 		v := string(*r.Failure)
@@ -39,7 +40,7 @@ func (s *Store) RecordUsageCall(ctx context.Context, r core.UsageCallRecord) err
 	return err
 }
 
-func (s *Store) ListUsageCalls(ctx context.Context, f core.UsageFilter, limit int, cursor string) ([]core.UsageCallRecord, *string, error) {
+func (s *Store) ListUsageCalls(ctx context.Context, f kit.UsageFilter, limit int, cursor string) ([]kit.UsageCallRecord, *string, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -116,13 +117,13 @@ func (s *Store) ListUsageCalls(ctx context.Context, f core.UsageFilter, limit in
 	defer rows.Close()
 
 	var (
-		out      []core.UsageCallRecord
+		out      []kit.UsageCallRecord
 		lastSeqs []int64
 	)
 	for rows.Next() {
 		var (
 			seq        int64
-			rec        core.UsageCallRecord
+			rec        kit.UsageCallRecord
 			failedInt  int
 			failure    sql.NullString
 			cost       sql.NullFloat64
@@ -195,7 +196,7 @@ func (s *Store) CountRunningTasksByKind(ctx context.Context) (protocol.TaskCount
 
 // --- Immutable Audit Log ---
 
-func (s *Store) AppendAuditEvent(ctx context.Context, r core.AuditEventRecord) error {
+func (s *Store) AppendAuditEvent(ctx context.Context, r ops.AuditEventRecord) error {
 	pJSON, err := json.Marshal(r.Principal)
 	if err != nil {
 		return err
@@ -213,7 +214,7 @@ func (s *Store) AppendAuditEvent(ctx context.Context, r core.AuditEventRecord) e
 	return err
 }
 
-func (s *Store) ListAuditEvents(ctx context.Context, action, resource string, limit int, cursor string) ([]core.AuditEventRecord, *string, error) {
+func (s *Store) ListAuditEvents(ctx context.Context, action, resource string, limit int, cursor string) ([]ops.AuditEventRecord, *string, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -249,13 +250,13 @@ func (s *Store) ListAuditEvents(ctx context.Context, action, resource string, li
 	defer rows.Close()
 
 	var (
-		out      []core.AuditEventRecord
+		out      []ops.AuditEventRecord
 		lastSeqs []int64
 	)
 	for rows.Next() {
 		var (
 			seq     int64
-			rec     core.AuditEventRecord
+			rec     ops.AuditEventRecord
 			pJSON   string
 			detJSON sql.NullString
 		)
@@ -286,22 +287,22 @@ func (s *Store) ListAuditEvents(ctx context.Context, action, resource string, li
 
 // --- Backups ---
 
-func (s *Store) GetBackupSettings(ctx context.Context) (*core.BackupSettingsRecord, error) {
+func (s *Store) GetBackupSettings(ctx context.Context) (*ops.BackupSettingsRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT enabled, every_ms, keep, bucket_url, bucket_endpoint, bucket_region,
 		       bucket_access_key_id, bucket_sealed_secret, changed_at, changed_by
 		FROM backup_settings WHERE id = 1`)
 	var (
-		rec     core.BackupSettingsRecord
+		rec     ops.BackupSettingsRecord
 		enabled int
-		bucket  core.BackupBucketRecord
+		bucket  ops.BackupBucketRecord
 	)
 	if err := row.Scan(
 		&enabled, &rec.EveryMs, &rec.Keep, &bucket.URL, &bucket.Endpoint, &bucket.Region,
 		&bucket.AccessKeyID, &bucket.Secret, &rec.ChangedAt, &rec.ChangedBy,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, core.ErrNotFound
+			return nil, kit.ErrNotFound
 		}
 		return nil, err
 	}
@@ -312,12 +313,12 @@ func (s *Store) GetBackupSettings(ctx context.Context) (*core.BackupSettingsReco
 	return &rec, nil
 }
 
-func (s *Store) PutBackupSettings(ctx context.Context, r core.BackupSettingsRecord) error {
+func (s *Store) PutBackupSettings(ctx context.Context, r ops.BackupSettingsRecord) error {
 	enabled := 0
 	if r.Enabled {
 		enabled = 1
 	}
-	var bucket core.BackupBucketRecord
+	var bucket ops.BackupBucketRecord
 	if r.Bucket != nil {
 		bucket = *r.Bucket
 	}
@@ -345,7 +346,7 @@ func (s *Store) PutBackupSettings(ctx context.Context, r core.BackupSettingsReco
 
 // --- Self-Updates ---
 
-func (s *Store) GetUpdateState(ctx context.Context) (*core.UpdateStateRecord, error) {
+func (s *Store) GetUpdateState(ctx context.Context) (*ops.UpdateStateRecord, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT checked_at, releases_json, request_json FROM update_state WHERE id = 1`)
 	var (
 		checkedAt sql.NullInt64
@@ -354,11 +355,11 @@ func (s *Store) GetUpdateState(ctx context.Context) (*core.UpdateStateRecord, er
 	)
 	if err := row.Scan(&checkedAt, &relJSON, &reqJSON); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, core.ErrNotFound
+			return nil, kit.ErrNotFound
 		}
 		return nil, err
 	}
-	rec := &core.UpdateStateRecord{}
+	rec := &ops.UpdateStateRecord{}
 	if checkedAt.Valid {
 		v := checkedAt.Int64
 		rec.CheckedAt = &v
@@ -373,7 +374,7 @@ func (s *Store) GetUpdateState(ctx context.Context) (*core.UpdateStateRecord, er
 	return rec, nil
 }
 
-func (s *Store) PutUpdateState(ctx context.Context, r core.UpdateStateRecord) error {
+func (s *Store) PutUpdateState(ctx context.Context, r ops.UpdateStateRecord) error {
 	rels := r.Releases
 	if rels == nil {
 		rels = []protocol.ReleaseInfo{}
@@ -401,4 +402,108 @@ func (s *Store) PutUpdateState(ctx context.Context, r core.UpdateStateRecord) er
 		r.CheckedAt, string(relBytes), reqStr,
 	)
 	return err
+}
+
+// --- Server Settings ---
+
+func (s *Store) GetServerSetting(ctx context.Context, key string) (*ops.ServerSettingRecord, error) {
+	var (
+		rec    ops.ServerSettingRecord
+		valStr string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT key, value_json, sealed_secret, updated_at FROM server_settings WHERE key = ?`,
+		key,
+	).Scan(&rec.Key, &valStr, &rec.SealedSecret, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, kit.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.ValueJSON = []byte(valStr)
+	return &rec, nil
+}
+
+func (s *Store) PutServerSetting(ctx context.Context, rec ops.ServerSettingRecord) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO server_settings (key, value_json, sealed_secret, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, sealed_secret = excluded.sealed_secret, updated_at = excluded.updated_at`,
+		rec.Key, string(rec.ValueJSON), rec.SealedSecret, rec.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) DeleteServerSetting(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM server_settings WHERE key = ?`, key)
+	return err
+}
+
+// --- Ops Cross-Domain Read Models ---
+
+func (s *Store) OpsLookupActor(ctx context.Context, id string) (*ops.ActorRef, error) {
+	a, err := s.GetActor(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &ops.ActorRef{ID: a.ID, AgentID: a.AgentID, Status: a.Status}, nil
+}
+
+func (s *Store) OpsLookupAgent(ctx context.Context, idOrName string) (*ops.AgentRef, error) {
+	ag, err := s.GetAgent(ctx, idOrName)
+	if err != nil {
+		return nil, err
+	}
+	return &ops.AgentRef{ID: ag.ID, Name: ag.Name}, nil
+}
+
+func (s *Store) OpsResolveAccountByName(ctx context.Context, name string) (string, error) {
+	acc, err := s.GetAccountByName(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	return acc.ID, nil
+}
+
+func (s *Store) OpsListAgents(ctx context.Context) ([]ops.AgentRef, error) {
+	ags, _, err := s.ListAgents(ctx, "", 1000, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ops.AgentRef, 0, len(ags))
+	for _, a := range ags {
+		out = append(out, ops.AgentRef{ID: a.ID, Name: a.Name})
+	}
+	return out, nil
+}
+
+func (s *Store) OpsListActors(ctx context.Context) ([]ops.ActorRef, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, status FROM actors LIMIT 10000`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ops.ActorRef
+	for rows.Next() {
+		var r ops.ActorRef
+		var status string
+		if err := rows.Scan(&r.ID, &r.AgentID, &status); err != nil {
+			return nil, err
+		}
+		r.Status = protocol.ActorStatus(status)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) OpsListMachines(ctx context.Context) ([]ops.MachineRef, error) {
+	ms, err := s.ListMachines(ctx, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ops.MachineRef, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, ops.MachineRef{ID: m.ID, Kind: m.Kind, Online: m.Online})
+	}
+	return out, nil
 }

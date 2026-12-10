@@ -7,15 +7,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 // --- Usage & Live Stats ---
 
-func parseUsageFilter(w http.ResponseWriter, r *http.Request) (core.UsageFilter, bool) {
+func parseUsageFilter(w http.ResponseWriter, r *http.Request) (kit.UsageFilter, bool) {
 	q := r.URL.Query()
-	var f core.UsageFilter
+	var f kit.UsageFilter
 	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
@@ -173,7 +173,7 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, p pr
 	}
 	res, err := b.Take(r.Context(), p)
 	if err != nil {
-		writeCoreError(w, fmt.Errorf("%w: the backup failed: %v", core.ErrUnavailable, err))
+		writeCoreError(w, fmt.Errorf("%w: the backup failed: %v", kit.ErrUnavailable, err))
 		return
 	}
 	if res == nil {

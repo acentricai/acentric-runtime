@@ -153,7 +153,10 @@ func NewHarness(
 		}
 	}
 	if settings != nil && search != nil {
-		settings.SetSearchClient(search)
+		settings.SetSearchValidator(func(ctx context.Context, prov, key string) error {
+			_, err := search.Search(ctx, prov, key, "acentric")
+			return err
+		})
 	}
 	return h
 }

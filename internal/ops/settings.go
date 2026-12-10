@@ -1,4 +1,4 @@
-package core
+package ops
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
@@ -19,22 +20,24 @@ type searchSettingValue struct {
 
 // SettingsService manages server-level operational settings (e.g. fallback web search).
 type SettingsService struct {
-	store  Store
-	sealer Sealer
-	audit  AuditRecorder
-	getenv func(string) string
-	now    func() time.Time
-	search SearchClient
+	store           SettingsStore
+	sealer          kit.Sealer
+	audit           kit.AuditRecorder
+	getenv          func(string) string
+	now             func() time.Time
+	searchValidator func(ctx context.Context, provider, apiKey string) error
 }
 
-// SetSearchClient attaches what a search key is tried with before it is saved.
-func (s *SettingsService) SetSearchClient(c SearchClient) { s.search = c }
+// SetSearchValidator attaches a probe function used to verify a search key before saving ([SRV-036]).
+func (s *SettingsService) SetSearchValidator(fn func(ctx context.Context, provider, apiKey string) error) {
+	s.searchValidator = fn
+}
 
 // SetAudit attaches an immutable audit recorder for settings mutations.
-func (s *SettingsService) SetAudit(audit AuditRecorder) { s.audit = audit }
+func (s *SettingsService) SetAudit(audit kit.AuditRecorder) { s.audit = audit }
 
 // NewSettingsService constructs a SettingsService.
-func NewSettingsService(store Store, sealer Sealer, getenv func(string) string, now func() time.Time) *SettingsService {
+func NewSettingsService(store SettingsStore, sealer kit.Sealer, getenv func(string) string, now func() time.Time) *SettingsService {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
@@ -52,7 +55,7 @@ func NewSettingsService(store Store, sealer Sealer, getenv func(string) string, 
 // GetSearchSettings returns the active fallback search backend metadata (never the key).
 func (s *SettingsService) GetSearchSettings(ctx context.Context, p protocol.Principal) (protocol.SearchSettings, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.SearchSettings{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+		return protocol.SearchSettings{}, fmt.Errorf("%w: requires ops:manage permission", kit.ErrForbidden)
 	}
 	return s.readSearchSettings(ctx)
 }
@@ -60,22 +63,22 @@ func (s *SettingsService) GetSearchSettings(ctx context.Context, p protocol.Prin
 // UpdateSearchSettings validates, seals, and saves the fallback search backend.
 func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.Principal, req protocol.UpdateSearchSettingsRequest) (protocol.SearchSettings, error) {
 	if !p.CanEngine(protocol.PermOpsManage) {
-		return protocol.SearchSettings{}, fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+		return protocol.SearchSettings{}, fmt.Errorf("%w: requires ops:manage permission", kit.ErrForbidden)
 	}
 	prov := strings.TrimSpace(strings.ToLower(req.Provider))
 	if !isValidSearchProvider(prov) {
-		return protocol.SearchSettings{}, fmt.Errorf("%w: search provider must be exa, tavily, or brave", ErrInvalidRequest)
+		return protocol.SearchSettings{}, fmt.Errorf("%w: search provider must be exa, tavily, or brave", kit.ErrInvalidRequest)
 	}
 	if strings.TrimSpace(req.APIKey) == "" {
-		return protocol.SearchSettings{}, fmt.Errorf("%w: apiKey is required", ErrInvalidRequest)
+		return protocol.SearchSettings{}, fmt.Errorf("%w: apiKey is required", kit.ErrInvalidRequest)
 	}
 	// The key is tried with a search before it is kept ([SRV-036]).
-	if s.search != nil {
-		if _, err := s.search.Search(ctx, prov, req.APIKey, "acentric"); err != nil {
-			if errors.Is(err, ErrSearchKeyRejected) {
-				return protocol.SearchSettings{}, fmt.Errorf("%w: %s refused the API key", ErrInvalidRequest, prov)
+	if s.searchValidator != nil {
+		if err := s.searchValidator(ctx, prov, req.APIKey); err != nil {
+			if errors.Is(err, kit.ErrSearchKeyRejected) {
+				return protocol.SearchSettings{}, fmt.Errorf("%w: %s refused the API key", kit.ErrInvalidRequest, prov)
 			}
-			return protocol.SearchSettings{}, fmt.Errorf("%w: the key could not be tried with %s: %v", ErrUnavailable, prov, err)
+			return protocol.SearchSettings{}, fmt.Errorf("%w: the key could not be tried with %s: %v", kit.ErrUnavailable, prov, err)
 		}
 	}
 
@@ -109,7 +112,7 @@ func (s *SettingsService) UpdateSearchSettings(ctx context.Context, p protocol.P
 // DeleteSearchSettings removes API-configured search settings (reverting to env fallback if set).
 func (s *SettingsService) DeleteSearchSettings(ctx context.Context, p protocol.Principal) error {
 	if !p.CanEngine(protocol.PermOpsManage) {
-		return fmt.Errorf("%w: requires ops:manage permission", ErrForbidden)
+		return fmt.Errorf("%w: requires ops:manage permission", kit.ErrForbidden)
 	}
 	if err := s.store.DeleteServerSetting(ctx, searchSettingKey); err != nil {
 		return err
@@ -134,7 +137,7 @@ func (s *SettingsService) ResolveSearch(ctx context.Context) (provider string, a
 		}
 		return val.Provider, string(rawKey), true, nil
 	}
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, kit.ErrNotFound) {
 		return "", "", false, err
 	}
 	envProv := strings.TrimSpace(strings.ToLower(s.getenv("ACENTRIC_SEARCH_PROVIDER")))
@@ -154,7 +157,7 @@ func (s *SettingsService) readSearchSettings(ctx context.Context) (protocol.Sear
 		ts := rec.UpdatedAt
 		return protocol.SearchSettings{Provider: &p, Source: "api", UpdatedAt: &ts}, nil
 	}
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, kit.ErrNotFound) {
 		return protocol.SearchSettings{}, err
 	}
 	envProv := strings.TrimSpace(strings.ToLower(s.getenv("ACENTRIC_SEARCH_PROVIDER")))
