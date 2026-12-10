@@ -4,58 +4,18 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-// AuditRecorder is implemented by OpsService so domain services can append immutable audit events.
-type AuditRecorder interface {
-	RecordAudit(ctx context.Context, p protocol.Principal, action, resType, resID, resName string, details map[string]any)
-}
-
-// UsageRecorder is implemented by OpsService so Harness records every model call immutably.
-type UsageRecorder interface {
-	RecordUsage(ctx context.Context, rec UsageCallRecord) error
-}
-
-// UsageFilter filters immutable model call records for GET /v1/usage and GET /v1/usage/calls.
-type UsageFilter struct {
-	FromMs   *int64
-	ToMs     *int64
-	Agent    string
-	Actor    string
-	Root     string
-	Account  string
-	Provider string
-	Model    string
-	Kind     string
-	Failed   *bool
-}
-
-// UsageCallRecord is the persisted immutable model call row.
-type UsageCallRecord struct {
-	ID          string
-	ActorID     string
-	RootActorID string
-	AgentID     string
-	Version     int
-	AccountID   string
-	Provider    string
-	Model       string
-	Kind        string
-	Failed      bool
-	Failure     *protocol.FailureKind
-	TotalInput  int64
-	Input       int64
-	CacheRead   int64
-	CacheWrite  int64
-	Output      int64
-	Reasoning   int64
-	WebSearches int
-	Cost        *float64
-	CostSource  *string
-	DurationMs  int64
-	At          int64
-}
+// Shared cross-cutting ops ports re-exported from internal/kit during modular extraction.
+type (
+	AuditRecorder         = kit.AuditRecorder
+	UsageRecorder         = kit.UsageRecorder
+	UsageFilter           = kit.UsageFilter
+	UsageCallRecord       = kit.UsageCallRecord
+	MachineBinaryProvider = kit.MachineBinaryProvider
+)
 
 // AuditEventRecord is the persisted immutable control-plane audit row.
 type AuditEventRecord struct {
@@ -99,9 +59,4 @@ type UpdateStateRecord struct {
 // ReleaseFeed fetches available server releases for a release channel.
 type ReleaseFeed interface {
 	Fetch(ctx context.Context, channel string) ([]protocol.ReleaseInfo, error)
-}
-
-// MachineBinaryProvider serves bundled acentric-machine binaries and SHA-256 digests.
-type MachineBinaryProvider interface {
-	GetBinary(osName, arch string) (data []byte, sha256Hex string, err error)
 }

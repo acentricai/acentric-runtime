@@ -1,21 +1,21 @@
-// Package bus provides core.EventBus implementations for live runtime event fan-out.
+// Package bus provides kit.EventBus implementations for live runtime event fan-out.
 package bus
 
 import (
 	"context"
 	"sync"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
-// MemoryBus is a thread-safe in-memory core.EventBus (default single-node implementation).
+// MemoryBus is a thread-safe in-memory kit.EventBus (default single-node implementation).
 type MemoryBus struct {
 	mu     sync.RWMutex
 	nextID uint64
 	subs   map[string]map[uint64]chan []byte
 }
 
-var _ core.EventBus = (*MemoryBus)(nil)
+var _ kit.EventBus = (*MemoryBus)(nil)
 
 // NewMemory constructs an empty MemoryBus.
 func NewMemory() *MemoryBus {

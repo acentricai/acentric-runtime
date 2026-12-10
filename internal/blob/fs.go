@@ -1,4 +1,4 @@
-// Package blob provides content-addressed core.BlobStore implementations.
+// Package blob provides content-addressed kit.BlobStore implementations.
 package blob
 
 import (
@@ -11,17 +11,17 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
 var hexDigestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// FSStore implements core.BlobStore over a local directory using atomic temp-file writes.
+// FSStore implements kit.BlobStore over a local directory using atomic temp-file writes.
 type FSStore struct {
 	root string
 }
 
-var _ core.BlobStore = (*FSStore)(nil)
+var _ kit.BlobStore = (*FSStore)(nil)
 
 // OpenFS creates (if needed) and returns a local filesystem BlobStore rooted at dir.
 func OpenFS(dir string) (*FSStore, error) {
@@ -65,11 +65,11 @@ func (s *FSStore) Put(_ context.Context, data []byte) (string, error) {
 
 func (s *FSStore) Get(_ context.Context, digest string) ([]byte, error) {
 	if !hexDigestRe.MatchString(digest) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	data, err := os.ReadFile(s.pathFor(digest))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	return data, err
 }

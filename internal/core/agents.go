@@ -11,15 +11,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 var (
-	slugRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 	secretNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 	mcpNameRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-
-	reservedIDPrefixes = []string{"agt_", "dep_", "act_", "acc_", "mch_", "key_", "ses_", "sin_", "inp_"}
 )
 
 const maxBundleBytes = 20 << 20 // 20 MiB
@@ -453,32 +451,14 @@ func toDeploymentDTO(d DeploymentRecord) protocol.Deployment {
 	}
 }
 
-func isValidSlug(s string) bool {
-	if !slugRe.MatchString(s) {
-		return false
-	}
-	for _, p := range reservedIDPrefixes {
-		if strings.HasPrefix(s, p) {
-			return false
-		}
-	}
-	return true
-}
+func isValidSlug(s string) bool { return kit.IsValidSlug(s) }
 
 func canAgentByIDOrName(p protocol.Principal, perm protocol.Permission, agentID, agentName string) bool {
-	return p.CanAgent(perm, agentID) || p.CanAgent(perm, agentName)
+	return kit.CanAgentByIDOrName(p, perm, agentID, agentName)
 }
 
 func canActorByAgent(p protocol.Principal, perm protocol.Permission, agentID, agentName, actorID string) bool {
-	return p.CanActor(perm, agentID, actorID) || p.CanActor(perm, agentName, actorID)
+	return kit.CanActorByAgent(p, perm, agentID, agentName, actorID)
 }
 
-func clampLimit(limit int) int {
-	if limit <= 0 {
-		return 50
-	}
-	if limit > 200 {
-		return 200
-	}
-	return limit
-}
+func clampLimit(limit int) int { return kit.ClampLimit(limit) }

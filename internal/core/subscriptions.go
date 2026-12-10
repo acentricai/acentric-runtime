@@ -2,28 +2,22 @@ package core
 
 import (
 	"fmt"
-	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"sort"
 	"strings"
+
+	"github.com/acentricai/acentric-runtime/internal/kit"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
-// StorageBackend identifies the persistence mode of an acentric-server instance.
-type StorageBackend string
+// StorageBackend and ParseFeatureToggle are re-exported from internal/kit during modular extraction.
+type StorageBackend = kit.StorageBackend
 
 const (
-	StorageSQLite   StorageBackend = "sqlite"
-	StoragePostgres StorageBackend = "postgres"
+	StorageSQLite   = kit.StorageSQLite
+	StoragePostgres = kit.StoragePostgres
 )
 
-// ParseFeatureToggle interprets common boolean/on-off environment flag values ("on", "true", "1", "yes").
-func ParseFeatureToggle(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "on", "true", "1", "yes":
-		return true
-	default:
-		return false
-	}
-}
+var ParseFeatureToggle = kit.ParseFeatureToggle
 
 // ValidateProviderStorage says whether the providers enabled can be run on a storage backend: a
 // plan only on SQLite. A plan's terms are for its owner's own use, and a server of one's own is

@@ -6,16 +6,16 @@ import (
 	"encoding/hex"
 	"sync"
 
-	"github.com/acentricai/acentric-runtime/internal/core"
+	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
-// MemoryStore is an in-memory content-addressed core.BlobStore for isolated tests.
+// MemoryStore is an in-memory content-addressed kit.BlobStore for isolated tests.
 type MemoryStore struct {
 	mu    sync.RWMutex
 	blobs map[string][]byte
 }
 
-var _ core.BlobStore = (*MemoryStore)(nil)
+var _ kit.BlobStore = (*MemoryStore)(nil)
 
 // NewMemory creates an empty MemoryStore.
 func NewMemory() *MemoryStore {
@@ -38,7 +38,7 @@ func (m *MemoryStore) Get(_ context.Context, digest string) ([]byte, error) {
 	data, ok := m.blobs[digest]
 	m.mu.RUnlock()
 	if !ok {
-		return nil, core.ErrNotFound
+		return nil, kit.ErrNotFound
 	}
 	return append([]byte(nil), data...), nil
 }
