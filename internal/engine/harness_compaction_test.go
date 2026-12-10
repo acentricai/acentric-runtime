@@ -80,6 +80,29 @@ func TestParseAndHydrateContentPartsSecurityAndFallback(t *testing.T) {
 	if hydrated[1].Data != base64.StdEncoding.EncodeToString([]byte("png-bytes")) {
 		t.Fatalf("hydratePartsForProvider failed to hydrate owned blob: %+v", hydrated[1])
 	}
+
+	// 4. SDK MediaSource format ({ type: 'image'|'file', source: { type: 'base64'|'url'|'blob', ... } }) unpacks & persists cleanly.
+	b64 := base64.StdEncoding.EncodeToString([]byte("sdk-image-bytes"))
+	rawSDK := json.RawMessage(`[` +
+		`{"type":"text","text":"caption"},` +
+		`{"type":"image","source":{"type":"base64","mediaType":"image/png","data":"` + b64 + `"}},` +
+		`{"type":"file","filename":"doc.pdf","source":{"type":"url","url":"https://example.com/doc.pdf"}},` +
+		`{"type":"image","source":{"type":"blob","digest":"` + foreignDigest + `","mediaType":"image/png"}},` +
+		`{"type":"image","source":{"type":"blob","digest":"` + ownedDigest + `","mediaType":"image/png"}}` +
+		`]`)
+	sdkText, sdkParts := h.parseContentParts(ctx, "act_a", rawSDK)
+	if len(sdkParts) != 5 {
+		t.Fatalf("expected 5 SDK parts, got %+v", sdkParts)
+	}
+	if sdkParts[1].Blob == "" || sdkParts[1].MediaType != "image/png" {
+		t.Fatalf("SDK base64 image source not persisted: %+v (text=%q)", sdkParts[1], sdkText)
+	}
+	if sdkParts[2].URL != "https://example.com/doc.pdf" || sdkParts[2].Filename != "doc.pdf" {
+		t.Fatalf("SDK url file source not unpacked: %+v", sdkParts[2])
+	}
+	if sdkParts[3].Blob != "" || sdkParts[4].Blob != ownedDigest {
+		t.Fatalf("SDK blob source isolation failed: foreign=%+v owned=%+v", sdkParts[3], sdkParts[4])
+	}
 }
 
 func TestOAuthRenewalCoalescingAndStaleOverwriteProtection(t *testing.T) {

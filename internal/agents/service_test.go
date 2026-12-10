@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -633,5 +634,31 @@ func TestConcurrentDeployVersioningAndDedupe(t *testing.T) {
 	}
 	if got := len(audit.list()) - beforeAudit; got != 1 {
 		t.Fatalf("audit events for concurrent identical deploy = %d, want 1", got)
+	}
+
+	// 3. Two concurrent first-time deploys of a brand-new agent serialize cleanly without 409 conflict.
+	barrier = make(chan struct{})
+	arrived.Add(2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = svc.Deploy(ctx, owner, protocol.DeployRequest{
+				Agent:    "brand-new-race-agent",
+				Manifest: manifest,
+				Code:     fmt.Sprintf("init-%d", idx),
+			})
+		}(i)
+	}
+	arrived.Wait()
+	close(barrier)
+	wg.Wait()
+
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("concurrent initial deploys failed: %v, %v", errs[0], errs[1])
+	}
+	initVers := map[int]bool{results[0].Deployment.Version: true, results[1].Deployment.Version: true}
+	if !initVers[1] || !initVers[2] || results[0].Agent.ID != results[1].Agent.ID {
+		t.Fatalf("expected initial versions {1,2} on same agent, got %+v and %+v", results[0], results[1])
 	}
 }

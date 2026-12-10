@@ -155,7 +155,23 @@ func (s *Service) Deploy(ctx context.Context, p protocol.Principal, req protocol
 			CreatedAt:  nowMs,
 		}
 		if err := s.store.CreateAgentWithDeployment(ctx, agentRec, depRec); err != nil {
-			return protocol.DeployResponse{}, err
+			if !errors.Is(err, kit.ErrNameTaken) && !errors.Is(err, kit.ErrConflict) {
+				return protocol.DeployResponse{}, err
+			}
+			// Another concurrent Deploy created the agent first; fall through to atomic AddDeployment.
+			raced, gErr := s.store.GetAgent(ctx, name)
+			if gErr != nil {
+				return protocol.DeployResponse{}, gErr
+			}
+			if !kit.CanAgentByIDOrName(p, protocol.PermAgentsDeploy, raced.ID, raced.Name) {
+				return protocol.DeployResponse{}, fmt.Errorf("%w: requires agents:deploy permission", kit.ErrForbidden)
+			}
+			depRec.AgentID = raced.ID
+			depRec.Version = 0
+			agentRec, depRec, created, err = s.store.AddDeployment(ctx, depRec, activate)
+			if err != nil {
+				return protocol.DeployResponse{}, err
+			}
 		}
 	} else {
 		depRec = DeploymentRecord{

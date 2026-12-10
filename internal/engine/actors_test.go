@@ -209,4 +209,32 @@ func TestActorVersionSwitchValidationQuietMCPNoticeAuditAndSSEReplay(t *testing.
 	if _, err := svc.TransitionStatus(ctx, actorID, archivedRec.Epoch, protocol.ActorWorking, nil); !errors.Is(err, kit.ErrActorArchived) {
 		t.Fatalf("TransitionStatus on archived actor = %v, want ErrActorArchived", err)
 	}
+
+	// UpsertActorMCP emits a bash/tools-CLI discovery hint on machine:true actors (not searchTools()).
+	store.deployments["dep_mach"] = agents.DeploymentRecord{
+		ID:      "dep_mach",
+		AgentID: "agt_1",
+		Version: 2,
+		Definition: protocol.AgentDefinition{
+			Providers: []protocol.AgentProviderDef{{ID: "stub"}},
+			Machine:   true,
+			MCP:       true,
+		},
+	}
+	store.actors["act_mach"] = ActorRecord{
+		ID:           "act_mach",
+		AgentID:      "agt_1",
+		DeploymentID: "dep_mach",
+		Status:       protocol.ActorIdle,
+	}
+	if _, err := svc.UpsertActorMCP(ctx, owner, "act_mach", "docs", protocol.UpsertMCPRequest{URL: "https://mcp.example.com"}); err != nil {
+		t.Fatalf("UpsertActorMCP(machine): %v", err)
+	}
+	pending, err := store.DrainPendingInputs(ctx, "act_mach", 0)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("expected 1 quiet MCP notice, got (%+v, %v)", pending, err)
+	}
+	if !strings.Contains(string(pending[0].Payload), "tools servers") || strings.Contains(string(pending[0].Payload), "searchTools()") {
+		t.Fatalf("machine:true MCP notice gave wrong discovery hint: %s", string(pending[0].Payload))
+	}
 }

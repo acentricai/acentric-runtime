@@ -475,12 +475,52 @@ func compactAtFor(prov providers.ModelProvider, threshold int) int {
 
 // --- Multimodal ContentPart Persistence & Hydration ([HAR-022]) ---
 
+type incomingMediaSource struct {
+	Type      string `json:"type"`
+	URL       string `json:"url,omitempty"`
+	MediaType string `json:"mediaType,omitempty"`
+	Data      string `json:"data,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+}
+
+type incomingContentPart struct {
+	protocol.ContentPart
+	Source *incomingMediaSource `json:"source,omitempty"`
+}
+
 func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw json.RawMessage) (string, []protocol.ContentPart) {
-	var parts []protocol.ContentPart
-	if err := json.Unmarshal(raw, &parts); err == nil && len(parts) > 0 && isValidContentPartArray(parts) {
+	var rawParts []incomingContentPart
+	if err := json.Unmarshal(raw, &rawParts); err == nil && len(rawParts) > 0 && isValidIncomingContentParts(rawParts) {
 		var textLines []string
-		stored := make([]protocol.ContentPart, 0, len(parts))
-		for _, p := range parts {
+		stored := make([]protocol.ContentPart, 0, len(rawParts))
+		for _, rp := range rawParts {
+			p := rp.ContentPart
+			// Unpack SDK MediaSource ({ type: 'image'|'file', source: { type: 'base64'|'url'|'blob', ... } }).
+			if rp.Source != nil {
+				switch rp.Source.Type {
+				case "base64":
+					if p.MediaType == "" {
+						p.MediaType = rp.Source.MediaType
+					}
+					if p.Data == "" {
+						p.Data = rp.Source.Data
+					}
+				case "url":
+					if p.URL == "" {
+						p.URL = rp.Source.URL
+					}
+					if p.MediaType == "" {
+						p.MediaType = rp.Source.MediaType
+					}
+				case "blob":
+					if p.Blob == "" {
+						p.Blob = rp.Source.Digest
+					}
+					if p.MediaType == "" {
+						p.MediaType = rp.Source.MediaType
+					}
+				}
+			}
 			switch p.Type {
 			case "text":
 				textLines = append(textLines, p.Text)
@@ -520,7 +560,7 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 	return formatContentJSON(raw), nil
 }
 
-func isValidContentPartArray(parts []protocol.ContentPart) bool {
+func isValidIncomingContentParts(parts []incomingContentPart) bool {
 	for _, p := range parts {
 		switch p.Type {
 		case "text", "image", "file":

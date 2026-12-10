@@ -840,7 +840,11 @@ func (s *ActorService) UpsertActorMCP(ctx context.Context, p protocol.Principal,
 	if rec.Description != nil && *rec.Description != "" {
 		desc = ": " + *rec.Description
 	}
-	_ = s.enqueueQuietNotice(ctx, actor.ID, fmt.Sprintf("MCP server %q attached%s. Use searchTools() / listServers() to discover its tools.", name, desc))
+	hint := "Use searchTools() / listServers() to discover its tools."
+	if dep.Definition.Machine {
+		hint = "Use `tools servers` / `tools search <q>` to discover its tools."
+	}
+	_ = s.enqueueQuietNotice(ctx, actor.ID, fmt.Sprintf("MCP server %q attached%s. %s", name, desc, hint))
 	return toMCPDTO(rec), nil
 }
 
