@@ -14,10 +14,28 @@ import (
 )
 
 const (
-	defaultExaURL    = "https://api.exa.ai/search"
-	defaultTavilyURL = "https://api.tavily.com/search"
-	defaultBraveURL  = "https://api.search.brave.com/res/v1/web/search"
+	defaultExaURL          = "https://api.exa.ai/search"
+	defaultTavilyURL       = "https://api.tavily.com/search"
+	defaultBraveURL        = "https://api.search.brave.com/res/v1/web/search"
+	maxSearchResponseBytes = 4 << 20
+	maxErrorBodyBytes      = 512
 )
+
+type exaRequest struct {
+	Query      string      `json:"query"`
+	NumResults int         `json:"numResults"`
+	Contents   exaContents `json:"contents"`
+}
+
+type exaContents struct {
+	Text bool `json:"text"`
+}
+
+type tavilyRequest struct {
+	APIKey     string `json:"api_key"`
+	Query      string `json:"query"`
+	MaxResults int    `json:"max_results"`
+}
 
 // HTTPClient implements Client across Exa, Tavily, and Brave.
 type HTTPClient struct {
@@ -56,7 +74,10 @@ func (c *HTTPClient) Search(ctx context.Context, provider, apiKey, query string)
 }
 
 func (c *HTTPClient) searchExa(ctx context.Context, apiKey, query string) ([]Result, error) {
-	body, _ := json.Marshal(map[string]any{"query": query, "numResults": 5, "contents": map[string]any{"text": true}})
+	body, err := json.Marshal(exaRequest{Query: query, NumResults: 5, Contents: exaContents{Text: true}})
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.exaURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -85,7 +106,10 @@ func (c *HTTPClient) searchExa(ctx context.Context, apiKey, query string) ([]Res
 }
 
 func (c *HTTPClient) searchTavily(ctx context.Context, apiKey, query string) ([]Result, error) {
-	body, _ := json.Marshal(map[string]any{"api_key": apiKey, "query": query, "max_results": 5})
+	body, err := json.Marshal(tavilyRequest{APIKey: apiKey, Query: query, MaxResults: 5})
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tavilyURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -149,15 +173,25 @@ func (c *HTTPClient) do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
+	if len(raw) > maxSearchResponseBytes {
+		return nil, fmt.Errorf("search response exceeded %d bytes", maxSearchResponseBytes)
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: search HTTP %d: %s", kit.ErrSearchKeyRejected, resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("%w: search HTTP %d: %s", kit.ErrSearchKeyRejected, resp.StatusCode, truncateErrorBody(raw))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("search HTTP %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("search HTTP %d: %s", resp.StatusCode, truncateErrorBody(raw))
 	}
 	return raw, nil
+}
+
+func truncateErrorBody(b []byte) string {
+	if len(b) <= maxErrorBodyBytes {
+		return string(b)
+	}
+	return string(b[:maxErrorBodyBytes]) + "...(truncated)"
 }

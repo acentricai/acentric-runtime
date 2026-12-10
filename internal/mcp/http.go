@@ -56,11 +56,19 @@ func NewClientWithOptions(opts Options) *HTTPClient {
 						return nil, fmt.Errorf("egress blocked: %s resolves to restricted address %s", host, ip.String())
 					}
 				}
-				// Dial the first validated IP directly to prevent DNS rebinding.
 				if len(ips) == 0 {
 					return nil, fmt.Errorf("egress blocked: %s resolved to no addresses", host)
 				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+				// Dial validated IPs directly in order (fallback across IPv6/IPv4) to prevent DNS rebinding.
+				var lastErr error
+				for _, ip := range ips {
+					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+				}
+				return nil, lastErr
 			}
 		}
 		hc = &http.Client{Timeout: 30 * time.Second, Transport: transport}
@@ -92,19 +100,51 @@ func inAny(ip netip.Addr, prefixes []netip.Prefix) bool {
 	return false
 }
 
+var restrictedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),     // "this network" (routes to localhost on Linux)
+	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT / Tailscale / Alibaba Cloud IMDS
+	netip.MustParsePrefix("240.0.0.0/4"),   // reserved / broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),  // NAT64 well-known prefix
+}
+
 func isPrivateOrRestrictedIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return !ip.IsValid() ||
+	if !ip.IsValid() ||
 		ip.IsLoopback() ||
 		ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
 		ip.IsMulticast() ||
-		ip.IsUnspecified()
+		ip.IsUnspecified() {
+		return true
+	}
+	for _, p := range restrictedPrefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
+type rpcRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int    `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type callToolParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+const (
+	maxMCPResponseBytes = 8 << 20
+	maxErrorBodyBytes   = 512
+)
+
 func (c *HTTPClient) ListTools(ctx context.Context, endpoint string, headers map[string]string) ([]Tool, error) {
-	raw, err := c.rpc(ctx, endpoint, headers, "tools/list", map[string]any{})
+	raw, err := c.rpc(ctx, endpoint, headers, "tools/list", struct{}{})
 	if err != nil {
 		return nil, err
 	}
@@ -126,22 +166,24 @@ func (c *HTTPClient) ListTools(ctx context.Context, endpoint string, headers map
 }
 
 func (c *HTTPClient) CallTool(ctx context.Context, endpoint string, headers map[string]string, toolName string, args json.RawMessage) (json.RawMessage, error) {
-	var parsedArgs any = map[string]any{}
-	if len(args) > 0 {
-		_ = json.Unmarshal(args, &parsedArgs)
+	trimmed := bytes.TrimSpace(args)
+	if len(trimmed) == 0 {
+		trimmed = json.RawMessage("{}")
+	} else if !json.Valid(trimmed) {
+		return nil, fmt.Errorf("invalid mcp tool arguments JSON for %q", toolName)
 	}
-	return c.rpc(ctx, endpoint, headers, "tools/call", map[string]any{
-		"name":      toolName,
-		"arguments": parsedArgs,
+	return c.rpc(ctx, endpoint, headers, "tools/call", callToolParams{
+		Name:      toolName,
+		Arguments: trimmed,
 	})
 }
 
 func (c *HTTPClient) rpc(ctx context.Context, endpoint string, headers map[string]string, method string, params any) (json.RawMessage, error) {
-	body, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  method,
-		"params":  params,
+	body, err := json.Marshal(rpcRequest{
+		JSONRPC: "2.0",
+		ID:      1,
+		Method:  method,
+		Params:  params,
 	})
 	if err != nil {
 		return nil, err
@@ -161,12 +203,15 @@ func (c *HTTPClient) rpc(ctx context.Context, endpoint string, headers map[strin
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
+	if len(respBytes) > maxMCPResponseBytes {
+		return nil, fmt.Errorf("mcp response exceeded %d bytes", maxMCPResponseBytes)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp HTTP %d: %s", resp.StatusCode, string(respBytes))
+		return nil, fmt.Errorf("mcp HTTP %d: %s", resp.StatusCode, truncateErrorBody(respBytes))
 	}
 	var rpcResp struct {
 		Result json.RawMessage `json:"result"`
@@ -182,4 +227,11 @@ func (c *HTTPClient) rpc(ctx context.Context, endpoint string, headers map[strin
 		return nil, fmt.Errorf("mcp error (%d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 	return rpcResp.Result, nil
+}
+
+func truncateErrorBody(b []byte) string {
+	if len(b) <= maxErrorBodyBytes {
+		return string(b)
+	}
+	return string(b[:maxErrorBodyBytes]) + "...(truncated)"
 }

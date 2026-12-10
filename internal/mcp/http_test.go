@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -114,5 +115,69 @@ func TestHTTPClientPrivateNetworkBlockingAndAllowlist(t *testing.T) {
 	})
 	if tools, err := allowed.ListTools(ctx, srv.URL, nil); err != nil || len(tools) != 0 {
 		t.Fatalf("allowlisted ListTools = (%+v, %v), want empty slice + nil error", tools, err)
+	}
+}
+
+func TestHardeningRestrictedIPsPrecisionAndErrors(t *testing.T) {
+	// 1. SSRF restricted IP ranges (including CGNAT, 0.0.0.0/8, IMDS, NAT64, IPv4-mapped IPv6).
+	cases := []struct {
+		ip         string
+		restricted bool
+	}{
+		{"127.0.0.1", true},
+		{"::1", true},
+		{"10.0.0.1", true},
+		{"169.254.169.254", true},
+		{"100.64.0.1", true},
+		{"100.100.100.200", true},
+		{"0.0.0.0", true},
+		{"0.1.2.3", true},
+		{"240.0.0.1", true},
+		{"64:ff9b::10.0.0.1", true},
+		{"::ffff:127.0.0.1", true},
+		{"8.8.8.8", false},
+		{"2606:4700:4700::1111", false},
+	}
+	for _, tc := range cases {
+		addr := netip.MustParseAddr(tc.ip)
+		if got := isPrivateOrRestrictedIP(addr); got != tc.restricted {
+			t.Fatalf("isPrivateOrRestrictedIP(%s) = %v, want %v", tc.ip, got, tc.restricted)
+		}
+	}
+
+	// 2. CallTool preserves exact 64-bit integers and rejects malformed JSON args.
+	var receivedRaw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/err" {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(strings.Repeat("x", 2048)))
+			return
+		}
+		var body struct {
+			Params struct {
+				Arguments json.RawMessage `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		receivedRaw = string(body.Params.Arguments)
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"ok": true}})
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.Client())
+	if _, err := client.CallTool(context.Background(), srv.URL, nil, "id_tool", json.RawMessage(`{"id":9007199254740993}`)); err != nil {
+		t.Fatalf("CallTool int64: %v", err)
+	}
+	if !strings.Contains(receivedRaw, "9007199254740993") {
+		t.Fatalf("int64 precision lost in CallTool arguments: %s", receivedRaw)
+	}
+	if _, err := client.CallTool(context.Background(), srv.URL, nil, "bad", json.RawMessage(`{invalid`)); err == nil {
+		t.Fatal("expected error for malformed CallTool JSON args")
+	}
+
+	// 3. Non-2xx error body is truncated.
+	_, err := client.ListTools(context.Background(), srv.URL+"/err", nil)
+	if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), "...(truncated)") {
+		t.Fatalf("expected truncated 502 error, got %v", err)
 	}
 }

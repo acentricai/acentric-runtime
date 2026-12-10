@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/acentricai/acentric-runtime/internal/kit"
@@ -99,5 +100,17 @@ func TestHTTPClientProvidersAndKeyRejection(t *testing.T) {
 	// Unsupported provider fails cleanly.
 	if _, err := client.Search(ctx, "unknown", "k", "q"); err == nil {
 		t.Fatal("expected error for unsupported search provider")
+	}
+
+	// Upstream 5xx must not wrap ErrSearchKeyRejected and must truncate huge error bodies.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(strings.Repeat("e", 2048)))
+	}))
+	defer errSrv.Close()
+	errClient := &HTTPClient{httpClient: errSrv.Client(), exaURL: errSrv.URL}
+	_, err := errClient.Search(ctx, "exa", "k", "q")
+	if err == nil || errors.Is(err, kit.ErrSearchKeyRejected) || !strings.Contains(err.Error(), "...(truncated)") {
+		t.Fatalf("unexpected 503 error: %v", err)
 	}
 }
