@@ -43,7 +43,10 @@ func TestMemoryBusFanOutAndUnsubscribe(t *testing.T) {
 		t.Fatal("expected ch1 to be closed after unsubscribe")
 	}
 
-	// Remaining subscriber still receives subsequent events.
+	// Remaining subscriber still receives subsequent events; other topics stay isolated.
+	if err := b.Publish(ctx, "actor:other", []byte("wrong-topic")); err != nil {
+		t.Fatalf("Publish other: %v", err)
+	}
 	if err := b.Publish(ctx, "actor:1", []byte("event-2")); err != nil {
 		t.Fatalf("Publish #2: %v", err)
 	}
@@ -54,6 +57,13 @@ func TestMemoryBusFanOutAndUnsubscribe(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("sub #2 timed out waiting for event-2")
+	}
+
+	// Slow consumer (unread buffer > 64) must never block Publish.
+	for i := 0; i < 100; i++ {
+		if err := b.Publish(ctx, "actor:1", []byte("burst")); err != nil {
+			t.Fatalf("Publish burst %d: %v", i, err)
+		}
 	}
 }
 
