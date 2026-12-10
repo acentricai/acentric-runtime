@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 )
@@ -54,4 +55,40 @@ func TestMemoryBusFanOutAndUnsubscribe(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("sub #2 timed out waiting for event-2")
 	}
+}
+
+func TestMemoryBusConcurrentPublishAndUnsubscribe(t *testing.T) {
+	ctx := context.Background()
+	b := NewMemory()
+
+	var wg sync.WaitGroup
+	// Concurrent publishers hammering the same topic while subscribers rapidly connect & disconnect.
+	for p := 0; p < 4; p++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				_ = b.Publish(ctx, "actor:hot", []byte("tick"))
+			}
+		}()
+	}
+	for s := 0; s < 8; s++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				ch, unsub, err := b.Subscribe(ctx, "actor:hot")
+				if err != nil {
+					t.Errorf("Subscribe: %v", err)
+					return
+				}
+				select {
+				case <-ch:
+				default:
+				}
+				unsub()
+			}
+		}()
+	}
+	wg.Wait()
 }

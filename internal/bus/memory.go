@@ -24,15 +24,16 @@ func NewMemory() *MemoryBus {
 
 func (b *MemoryBus) Publish(_ context.Context, topic string, payload []byte) error {
 	b.mu.RLock()
-	topicSubs := b.subs[topic]
-	chans := make([]chan []byte, 0, len(topicSubs))
-	for _, ch := range topicSubs {
-		chans = append(chans, ch)
-	}
-	b.mu.RUnlock()
+	defer b.mu.RUnlock()
 
-	for _, ch := range chans {
-		cp := append([]byte(nil), payload...)
+	topicSubs := b.subs[topic]
+	if len(topicSubs) == 0 {
+		return nil
+	}
+	// Copy once so caller mutations after Publish cannot race with readers
+	// (subscribers treat delivered payloads as read-only).
+	cp := append([]byte(nil), payload...)
+	for _, ch := range topicSubs {
 		select {
 		case ch <- cp:
 		default:
@@ -63,8 +64,8 @@ func (b *MemoryBus) Subscribe(_ context.Context, topic string) (<-chan []byte, f
 					delete(b.subs, topic)
 				}
 			}
-			b.mu.Unlock()
 			close(ch)
+			b.mu.Unlock()
 		})
 	}
 	return ch, unsub, nil

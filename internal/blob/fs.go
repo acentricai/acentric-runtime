@@ -9,12 +9,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 
 	"github.com/acentricai/acentric-runtime/internal/kit"
 )
 
-var hexDigestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+func isHexDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 
 // FSStore implements kit.BlobStore over a local directory using atomic temp-file writes.
 type FSStore struct {
@@ -52,6 +62,11 @@ func (s *FSStore) Put(_ context.Context, data []byte) (string, error) {
 		_ = os.Remove(tmpName)
 		return "", err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", err
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return "", err
@@ -64,7 +79,7 @@ func (s *FSStore) Put(_ context.Context, data []byte) (string, error) {
 }
 
 func (s *FSStore) Get(_ context.Context, digest string) ([]byte, error) {
-	if !hexDigestRe.MatchString(digest) {
+	if !isHexDigest(digest) {
 		return nil, kit.ErrNotFound
 	}
 	data, err := os.ReadFile(s.pathFor(digest))
@@ -75,7 +90,7 @@ func (s *FSStore) Get(_ context.Context, digest string) ([]byte, error) {
 }
 
 func (s *FSStore) Delete(_ context.Context, digest string) error {
-	if !hexDigestRe.MatchString(digest) {
+	if !isHexDigest(digest) {
 		return nil
 	}
 	err := os.Remove(s.pathFor(digest))
