@@ -11,6 +11,7 @@ package backups
 // folder and could not be copied is one that failed.
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
@@ -276,7 +277,9 @@ func (b *Backups) Start(ctx context.Context) {
 	// Said at the start, and not only at the first backup: a bucket it cannot reach.
 	if bucket := b.o.Bucket; bucket != nil {
 		go func() {
-			if _, err := bucket.List(context.WithoutCancel(ctx)); err != nil {
+			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			if err := bucket.ProbeList(probeCtx); err != nil {
 				b.o.Log.Warn(fmt.Sprintf("backups are not copied to %s: %v", bucket.URL(), err))
 				return
 			}
@@ -384,7 +387,11 @@ func WriteFile(ctx context.Context, path string, opts MakeOptions) (Manifest, er
 	if err != nil {
 		return Manifest{}, err
 	}
-	m, err := Make(ctx, f, opts)
+	bw := bufio.NewWriterSize(f, 256<<10)
+	m, err := Make(ctx, bw, opts)
+	if err == nil {
+		err = bw.Flush()
+	}
 	if err == nil {
 		err = f.Sync()
 	}

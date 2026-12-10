@@ -133,6 +133,16 @@ func OpenBucket(ctx context.Context, place Place, creds *Credentials) (*Bucket, 
 	return &Bucket{place: place, client: client}, nil
 }
 
+// ProbeList verifies read/list permission on the bucket with a single 1-key request.
+func (b *Bucket) ProbeList(ctx context.Context) error {
+	_, err := b.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:  aws.String(b.place.Bucket),
+		Prefix:  aws.String(b.place.Prefix),
+		MaxKeys: aws.Int32(1),
+	})
+	return said(err)
+}
+
 // List is what is in the bucket's folder, by name in it.
 func (b *Bucket) List(ctx context.Context) ([]Object, error) {
 	var out []Object

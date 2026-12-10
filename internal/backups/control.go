@@ -297,11 +297,15 @@ func (c *Control) Configure(ctx context.Context, req protocol.SetBackupSettingsR
 	// The backups taken so from now on: those there were finish the one they are taking.
 	c.mu.Lock()
 	c.stored = &rec
+	settings := c.settings()
+	if c.closed {
+		c.mu.Unlock()
+		return settings, nil
+	}
 	old := c.current
 	effective := c.effective()
 	c.current = c.make(ctx, effective)
 	current, started := c.current, c.started
-	settings := c.settings()
 	c.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -382,7 +386,7 @@ func reach(ctx context.Context, place Place, creds *Credentials) error {
 	if err := os.WriteFile(path, []byte("This is written to check that backups can be copied here.\n"), 0o600); err != nil {
 		return err
 	}
-	if _, err := bucket.List(ctx); err != nil {
+	if err := bucket.ProbeList(ctx); err != nil {
 		return err
 	}
 	if err := bucket.Put(ctx, path, name); err != nil {

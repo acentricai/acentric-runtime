@@ -25,7 +25,6 @@ package backups
 import (
 	"archive/tar"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -97,9 +96,8 @@ func blobPath(digest string) string {
 var blobEntry = regexp.MustCompile(`^blobs/[0-9a-f]{2}/[0-9a-f]{2}/([0-9a-f]{64})$`)
 
 func randomHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	s, _ := kit.RandomHex(n)
+	return s
 }
 
 // referenced is what the database db refers to of the blobs.
@@ -285,6 +283,9 @@ func column(ctx context.Context, db *sql.DB, query string) ([]string, error) {
 
 // keysOf is the IDs of those of keys that sealed what the database db has sealed in it.
 func keysOf(ctx context.Context, db *sql.DB, keys []Key) ([]string, error) {
+	if len(keys) == 0 {
+		return []string{}, nil
+	}
 	sealers := make([]*kit.AESGCMSealer, len(keys))
 	for i, k := range keys {
 		s, err := kit.NewAESGCMSealer(k.Key)
@@ -295,6 +296,9 @@ func keysOf(ctx context.Context, db *sql.DB, keys []Key) ([]string, error) {
 	}
 	used := map[string]bool{}
 	for _, tc := range sqlstore.SealedColumns {
+		if len(used) == len(keys) {
+			break
+		}
 		table, col, _ := strings.Cut(tc, ".")
 		// A database of a version before this one may not have it yet.
 		var there int
@@ -322,6 +326,9 @@ func keysOf(ctx context.Context, db *sql.DB, keys []Key) ([]string, error) {
 					used[keys[i].ID] = true
 					break
 				}
+			}
+			if len(used) == len(keys) {
+				break
 			}
 		}
 		err = rows.Err()
@@ -379,7 +386,7 @@ func Unpack(ctx context.Context, input io.Reader, folder string) (Manifest, erro
 			continue
 		}
 		digest := ""
-		if match := blobEntry.FindStringSubmatch(hdr.Name); match != nil {
+		if match := blobEntry.FindStringSubmatch(hdr.Name); match != nil && hdr.Name == blobPath(match[1]) {
 			digest = match[1]
 		}
 		switch {
