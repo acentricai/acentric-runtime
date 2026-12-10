@@ -17,10 +17,12 @@ import (
 
 // memoryStore is a minimal in-memory auth.Store for fast, isolated module tests.
 type memoryStore struct {
-	mu       sync.Mutex
-	owner    *OwnerRecord
-	sessions map[string]SessionRecord
-	keys     map[string]APIKeyRecord
+	mu           sync.Mutex
+	owner        *OwnerRecord
+	sessions     map[string]SessionRecord
+	keys         map[string]APIKeyRecord
+	sessionTouch int
+	keyTouch     int
 }
 
 func newMemoryStore() *memoryStore {
@@ -83,6 +85,7 @@ func (m *memoryStore) GetSessionByTokenHash(_ context.Context, tokenHash string)
 func (m *memoryStore) TouchSession(_ context.Context, id string, usedAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.sessionTouch++
 	if s, ok := m.sessions[id]; ok {
 		v := usedAt
 		s.LastUsedAt = &v
@@ -166,6 +169,7 @@ func (m *memoryStore) GetAPIKeyByTokenHash(_ context.Context, tokenHash string) 
 func (m *memoryStore) TouchAPIKey(_ context.Context, id string, usedAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.keyTouch++
 	if k, ok := m.keys[id]; ok {
 		v := usedAt
 		k.LastUsedAt = &v
@@ -406,5 +410,93 @@ func TestAPIKeysAdminKeyAndFirstKey(t *testing.T) {
 
 	if len(audit.actions) != 3 || audit.actions[0] != "key.create" || audit.actions[2] != "key.delete" {
 		t.Fatalf("unexpected audit actions: %v", audit.actions)
+	}
+}
+
+func TestHardeningInvariants(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	store := newMemoryStore()
+	svc, setupTok, err := NewService(store, "tok", func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	_, sessTok, err := svc.Setup(ctx, protocol.SetupRequest{
+		Token: setupTok, Email: "owner@example.com", Password: "password123",
+	})
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	// 1. TouchSession debounce: first auth touches, immediate repeat skips, +31s touches again.
+	if _, err := svc.AuthenticateSession(ctx, sessTok); err != nil {
+		t.Fatalf("AuthenticateSession #1: %v", err)
+	}
+	if _, err := svc.AuthenticateSession(ctx, sessTok); err != nil {
+		t.Fatalf("AuthenticateSession #2: %v", err)
+	}
+	if store.sessionTouch != 1 {
+		t.Fatalf("sessionTouch = %d, want 1 (debounced)", store.sessionTouch)
+	}
+	now = now.Add(31 * time.Second)
+	if _, err := svc.AuthenticateSession(ctx, sessTok); err != nil {
+		t.Fatalf("AuthenticateSession #3: %v", err)
+	}
+	if store.sessionTouch != 2 {
+		t.Fatalf("sessionTouch after 31s = %d, want 2", store.sessionTouch)
+	}
+
+	// 2. TouchAPIKey debounce & API key expiry rejection.
+	exp := now.Add(2 * time.Minute).UnixMilli()
+	created, err := svc.CreateAPIKey(ctx, protocol.Principal{Kind: protocol.PrincipalOwner}, protocol.CreateKeyRequest{
+		Name:      "short-lived",
+		Scope:     protocol.KeyScope{Kind: protocol.ScopeEngine},
+		ExpiresAt: &exp,
+	})
+	if err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	if _, err := svc.AuthenticateBearer(ctx, created.Token); err != nil {
+		t.Fatalf("AuthenticateBearer #1: %v", err)
+	}
+	if _, err := svc.AuthenticateBearer(ctx, created.Token); err != nil {
+		t.Fatalf("AuthenticateBearer #2: %v", err)
+	}
+	if store.keyTouch != 1 {
+		t.Fatalf("keyTouch = %d, want 1 (debounced)", store.keyTouch)
+	}
+	now = now.Add(31 * time.Second)
+	if _, err := svc.AuthenticateBearer(ctx, created.Token); err != nil {
+		t.Fatalf("AuthenticateBearer #3: %v", err)
+	}
+	if store.keyTouch != 2 {
+		t.Fatalf("keyTouch after 31s = %d, want 2", store.keyTouch)
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err := svc.AuthenticateBearer(ctx, created.Token); !errors.Is(err, kit.ErrUnauthorized) {
+		t.Fatalf("expired API key err = %v, want ErrUnauthorized", err)
+	}
+
+	// 3. Malformed Argon2id parameters return false without panicking.
+	for _, bad := range []string{
+		"argon2id$0$32768$2$c2FsdA$a2V5",
+		"argon2id$1$0$2$c2FsdA$a2V5",
+		"argon2id$1$32768$0$c2FsdA$a2V5",
+		"argon2id$1$32768$2$c2FsdA$",
+	} {
+		if verifyPassword("password123", bad) {
+			t.Fatalf("verifyPassword(%q) = true, want false", bad)
+		}
+	}
+
+	// 4. Failed sign-in map stays strictly bounded under email flooding.
+	for i := 0; i < maxFailedEmails+50; i++ {
+		svc.signInFailed("u"+strconv.Itoa(i)+"@example.com", now.Add(time.Duration(i)*time.Millisecond))
+	}
+	svc.mu.Lock()
+	n := len(svc.failed)
+	svc.mu.Unlock()
+	if n > maxFailedEmails {
+		t.Fatalf("len(failed) = %d, want <= %d", n, maxFailedEmails)
 	}
 }

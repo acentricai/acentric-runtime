@@ -33,10 +33,12 @@ const (
 // ([SRV-038]): after the fifth failure 30 s, doubling with each one after, at most 15 min.
 // Failures a day apart are no try at a password: the count starts again.
 const (
-	signInAttempts   = 5
-	signInFirstWait  = 30 * time.Second
-	signInLongest    = 15 * time.Minute
-	signInForgetting = 24 * time.Hour
+	signInAttempts     = 5
+	signInFirstWait    = 30 * time.Second
+	signInLongest      = 15 * time.Minute
+	signInForgetting   = 24 * time.Hour
+	maxFailedEmails    = 4096
+	touchMinIntervalMs = int64(30 * time.Second / time.Millisecond)
 )
 
 // AdminKeyID is the ID of the key a server is started with, ACENTRIC_ADMIN_KEY ([SRV-037]).
@@ -96,17 +98,22 @@ func NewService(store Store, setupToken string, now func() time.Time) (*Service,
 
 // SetAdminKey is the key the server was started with, which may do everything.
 func (a *Service) SetAdminKey(token string) {
-	if token == "" {
-		a.adminKeyHash = ""
-		return
+	var hash string
+	if token != "" {
+		hash = kit.HashToken(token)
 	}
-	a.adminKeyHash = kit.HashToken(token)
+	a.mu.Lock()
+	a.adminKeyHash = hash
+	a.mu.Unlock()
 }
 
 // FirstKey makes the first key of a server that nothing can call yet: one started with no
 // admin key, which has none. It is the key, to be shown once, or "" when there is a way in.
 func (a *Service) FirstKey(ctx context.Context) (string, error) {
-	if a.adminKeyHash != "" {
+	a.mu.Lock()
+	hasAdmin := a.adminKeyHash != ""
+	a.mu.Unlock()
+	if hasAdmin {
 		return "", nil
 	}
 	keys, _, err := a.store.ListAPIKeys(ctx, 1, "")
@@ -140,16 +147,33 @@ func (a *Service) throttled(email string, now time.Time) error {
 	return nil
 }
 
-// signInFailed counts a failed sign-in as email, and forgets those of a day ago.
+// signInFailed counts a failed sign-in as email, and bounds map growth.
 func (a *Service) signInFailed(email string, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failed == nil {
 		a.failed = map[string]failedSignIns{}
 	}
-	failed := a.failed[email]
-	if now.Sub(failed.at) > signInForgetting {
+	failed, exists := a.failed[email]
+	if exists && now.Sub(failed.at) > signInForgetting {
 		failed = failedSignIns{}
+	}
+	if !exists && len(a.failed) >= maxFailedEmails {
+		var oldestKey string
+		var oldestAt time.Time
+		for other, f := range a.failed {
+			if now.Sub(f.at) > signInForgetting {
+				delete(a.failed, other)
+				continue
+			}
+			if oldestKey == "" || f.at.Before(oldestAt) {
+				oldestKey = other
+				oldestAt = f.at
+			}
+		}
+		if len(a.failed) >= maxFailedEmails && oldestKey != "" {
+			delete(a.failed, oldestKey)
+		}
 	}
 	count := failed.count + 1
 	var wait time.Duration
@@ -160,11 +184,6 @@ func (a *Service) signInFailed(email string, now time.Time) {
 		}
 	}
 	a.failed[email] = failedSignIns{count: count, until: now.Add(wait), at: now}
-	for other, f := range a.failed {
-		if now.Sub(f.at) > signInForgetting {
-			delete(a.failed, other)
-		}
-	}
 }
 
 // Setup creates the single owner account using the one-time setup token and starts a session.
@@ -241,7 +260,9 @@ func (a *Service) SignIn(ctx context.Context, req protocol.SignInRequest) (proto
 		}
 		return protocol.AuthResponse{}, "", err
 	}
-	if owner.Email != email || !verifyPassword(req.Password, owner.PasswordHash) {
+	// Always run Argon2id even on email mismatch to avoid an email-enumeration timing side-channel.
+	pwOK := verifyPassword(req.Password, owner.PasswordHash)
+	if owner.Email != email || !pwOK {
 		a.signInFailed(email, now)
 		return protocol.AuthResponse{}, "", fmt.Errorf("%w: invalid credentials", kit.ErrUnauthorized)
 	}
@@ -280,7 +301,9 @@ func (a *Service) AuthenticateSession(ctx context.Context, rawToken string) (pro
 	if err != nil {
 		return protocol.Principal{}, kit.ErrUnauthorized
 	}
-	_ = a.store.TouchSession(ctx, sess.ID, nowMs)
+	if sess.LastUsedAt == nil || nowMs-*sess.LastUsedAt >= touchMinIntervalMs {
+		_ = a.store.TouchSession(ctx, sess.ID, nowMs)
+	}
 	return protocol.Principal{
 		Kind:    protocol.PrincipalOwner,
 		Email:   owner.Email,
@@ -293,12 +316,16 @@ func (a *Service) AuthenticateBearer(ctx context.Context, rawToken string) (prot
 	if rawToken == "" {
 		return protocol.Principal{}, kit.ErrUnauthorized
 	}
-	if a.adminKeyHash != "" && kit.ConstantTimeEqual(kit.HashToken(rawToken), a.adminKeyHash) {
+	tokenHash := kit.HashToken(rawToken)
+	a.mu.Lock()
+	adminHash := a.adminKeyHash
+	a.mu.Unlock()
+	if adminHash != "" && kit.ConstantTimeEqual(tokenHash, adminHash) {
 		scope := protocol.KeyScope{Kind: protocol.ScopeEngine}
 		perms, _ := protocol.ResolvePermissions(protocol.ScopeEngine, nil)
 		return protocol.Principal{Kind: protocol.PrincipalKey, ID: AdminKeyID, Name: "admin", Scope: &scope, Permissions: perms}, nil
 	}
-	rec, err := a.store.GetAPIKeyByTokenHash(ctx, kit.HashToken(rawToken))
+	rec, err := a.store.GetAPIKeyByTokenHash(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, kit.ErrNotFound) {
 			return protocol.Principal{}, kit.ErrUnauthorized
@@ -309,7 +336,9 @@ func (a *Service) AuthenticateBearer(ctx context.Context, rawToken string) (prot
 	if rec.ExpiresAt != nil && *rec.ExpiresAt <= nowMs {
 		return protocol.Principal{}, kit.ErrUnauthorized
 	}
-	_ = a.store.TouchAPIKey(ctx, rec.ID, nowMs)
+	if rec.LastUsedAt == nil || nowMs-*rec.LastUsedAt >= touchMinIntervalMs {
+		_ = a.store.TouchAPIKey(ctx, rec.ID, nowMs)
+	}
 	scope := rec.Scope
 	return protocol.Principal{
 		Kind:        protocol.PrincipalKey,
@@ -559,6 +588,9 @@ func verifyPassword(password, encoded string) bool {
 	}
 	expected, err := base64.RawStdEncoding.DecodeString(parts[5])
 	if err != nil {
+		return false
+	}
+	if t == 0 || m == 0 || p == 0 || len(expected) == 0 {
 		return false
 	}
 	actual := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(expected)))
