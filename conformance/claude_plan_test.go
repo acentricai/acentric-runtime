@@ -5,6 +5,7 @@ package conformance_test
 // back, sessions stopped and resumed where the engine's conversation is, and how failures read.
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -284,7 +285,7 @@ func TestClaudePlanFirstCallInASessionOfItsOwn(t *testing.T) {
 	// The account's own Claude Code, and nothing of the host's: no key of Anthropic's.
 	envOf, _ := o["env"].(map[string]any)
 	home := env.home(t)
-	if envOf["HOME"] != home || envOf["CLAUDE_CONFIG_DIR"] != home || envOf["TZ"] != "UTC" {
+	if envOf["HOME"] != home || envOf["CLAUDE_CONFIG_DIR"] != home || envOf["CLAUDE_SECURESTORAGE_CONFIG_DIR"] != home || envOf["TZ"] != "UTC" {
 		t.Fatalf("unexpected Claude Code environment: %v", envOf)
 	}
 	if _, ok := envOf["ANTHROPIC_API_KEY"]; ok {
@@ -853,5 +854,84 @@ func TestClaudePlanSignIn(t *testing.T) {
 	}
 	if !strings.Contains(env.fake.Log(t), "CMD:auth logout") {
 		t.Fatalf("expected Claude Code signed out, got %s", env.fake.Log(t))
+	}
+}
+
+func TestClaudePlanFileDocumentEncoding(t *testing.T) {
+	env := startClaude(t, claudeSetup{})
+	def := protocol.AgentDefinition{
+		Providers:    []protocol.AgentProviderDef{{ID: "claude"}},
+		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Be brief."},
+		Inputs:       []protocol.AgentInputDef{{Type: "msg", Schema: map[string]any{"type": "object"}}},
+	}
+	env.rt.RegisterScriptedBundle("// claude-files", def, nil, nil, nil)
+	env.rt.SetInputHandler("// claude-files", func(_ string, payload json.RawMessage) protocol.CallOutcome {
+		var p struct {
+			Parts json.RawMessage `json:"parts"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		return protocol.CallOutcome{OK: true, Value: p.Parts}
+	})
+	env.rt.DoJSON(t, env.rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
+		Agent: "cl-files", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// claude-files",
+	}, "", nil)
+	var created protocol.CreateActorResponse
+	if resp := env.rt.DoJSON(t, env.rt.Client, http.MethodPost, "/v1/agents/cl-files/actors", protocol.CreateActorRequest{
+		Model: protocol.ActorModel{Provider: "claude", ID: "claude-sonnet-5-5", Reasoning: protocol.ReasoningMedium},
+	}, "", &created); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create actor: %d", resp.StatusCode)
+	}
+	actorID := created.Actor.ID
+	env.fake.Script(t, harness.ClaudeText("Read them."))
+	txtB64 := base64.StdEncoding.EncodeToString([]byte("plain memo text"))
+	pdfB64 := base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\n"))
+	rawPayload, _ := json.Marshal(map[string]any{
+		"parts": []map[string]any{
+			{"type": "text", "text": "Read these files."},
+			{"type": "file", "filename": "notes.txt", "source": map[string]any{"type": "base64", "mediaType": "text/plain", "data": txtB64}},
+			{"type": "file", "filename": "memo.pdf", "source": map[string]any{"type": "base64", "mediaType": "application/pdf", "data": pdfB64}},
+			{"type": "file", "filename": "remote.pdf", "source": map[string]any{"type": "url", "url": "https://example.com/remote.pdf"}},
+		},
+	})
+	if resp := env.rt.DoJSON(t, env.rt.Client, http.MethodPost, "/v1/actors/"+actorID+"/inputs", protocol.SendInputRequest{
+		Type: "msg", Payload: rawPayload,
+	}, "", nil); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("send input: %d", resp.StatusCode)
+	}
+	env.rt.WaitActorIdle(t, actorID)
+	var actor protocol.Actor
+	env.rt.GetJSON(t, "/v1/actors/"+actorID, &actor)
+	ended(t, actor, "ok")
+
+	sessions := env.fake.Sessions(t)
+	if len(sessions) != 1 || len(sessions[0].Heard) != 1 {
+		t.Fatalf("expected 1 session with 1 heard message, got %+v", sessions)
+	}
+	msgObj, _ := sessions[0].Heard[0]["message"].(map[string]any)
+	blocks, _ := msgObj["content"].([]any)
+	var sawTextDoc, sawPDFDoc, sawURLDoc bool
+	for _, raw := range blocks {
+		blk, _ := raw.(map[string]any)
+		if blk["type"] != "document" {
+			continue
+		}
+		src, _ := blk["source"].(map[string]any)
+		switch blk["title"] {
+		case "notes.txt":
+			if src["type"] == "text" && src["media_type"] == "text/plain" && src["data"] == "plain memo text" {
+				sawTextDoc = true
+			}
+		case "memo.pdf":
+			if src["type"] == "base64" && src["media_type"] == "application/pdf" && src["data"] == pdfB64 {
+				sawPDFDoc = true
+			}
+		case "remote.pdf":
+			if src["type"] == "url" && src["url"] == "https://example.com/remote.pdf" {
+				sawURLDoc = true
+			}
+		}
+	}
+	if !sawTextDoc || !sawPDFDoc || !sawURLDoc {
+		t.Fatalf("unexpected document encoding (text=%v pdf=%v url=%v): %v", sawTextDoc, sawPDFDoc, sawURLDoc, blocks)
 	}
 }

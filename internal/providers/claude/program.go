@@ -78,6 +78,10 @@ func (p program) envOf(home string) (map[string]string, error) {
 	}
 	env["HOME"] = folder
 	env["CLAUDE_CONFIG_DIR"] = folder
+	// Pin Claude Code's secure-storage lookup (macOS Keychain / Windows Credential Manager) to
+	// the account's folder so resuming a session via sessionStore—which overrides CLAUDE_CONFIG_DIR
+	// to a temporary directory—still finds the account's saved sign-in.
+	env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = folder
 	return env, nil
 }
 

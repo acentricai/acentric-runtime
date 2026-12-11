@@ -34,6 +34,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -983,7 +984,10 @@ func (s *sessions) sendLocked(sess *session, tail []providers.ConversationMessag
 	sess.searching = false
 	var commands []map[string]any
 	for _, m := range told {
-		content := userContent(m)
+		content, err := userContent(m)
+		if err != nil {
+			return nil, err
+		}
 		if len(content) == 0 {
 			continue
 		}
@@ -1018,11 +1022,12 @@ func partsOf(m providers.ConversationMessage) []protocol.ContentPart {
 	return []protocol.ContentPart{{Type: "text", Text: m.Text}}
 }
 
-// userContent is a message of the user's as Anthropic's blocks.
-func userContent(m providers.ConversationMessage) []map[string]any {
+// userContent is a message of the user's as Anthropic's blocks. A file is a document, named by
+// its filename; a document of plain text goes as text, the only way Anthropic takes it.
+func userContent(m providers.ConversationMessage) ([]map[string]any, error) {
 	parts := partsOf(m)
 	blocks := make([]map[string]any, 0, len(parts))
-	for _, p := range parts {
+	for i, p := range parts {
 		switch p.Type {
 		case "text":
 			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
@@ -1033,12 +1038,30 @@ func userContent(m providers.ConversationMessage) []map[string]any {
 				blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": p.URL}})
 			}
 		case "file":
-			if p.Data != "" {
-				blocks = append(blocks, map[string]any{"type": "document", "source": map[string]any{"type": "base64", "media_type": p.MediaType, "data": p.Data}})
+			var source map[string]any
+			switch {
+			case p.Data != "" && p.MediaType == "text/plain":
+				raw, err := base64.StdEncoding.DecodeString(p.Data)
+				if err != nil || !utf8.Valid(raw) {
+					return nil, failure(protocol.FailureInvalidRequest,
+						fmt.Sprintf("part %d is said to be plain text, and is not UTF-8 text in base64", i))
+				}
+				source = map[string]any{"type": "text", "media_type": "text/plain", "data": string(raw)}
+			case p.Data != "":
+				source = map[string]any{"type": "base64", "media_type": p.MediaType, "data": p.Data}
+			case p.URL != "":
+				source = map[string]any{"type": "url", "url": p.URL}
+			default:
+				continue
 			}
+			block := map[string]any{"type": "document", "source": source}
+			if p.Filename != "" {
+				block["title"] = p.Filename
+			}
+			blocks = append(blocks, block)
 		}
 	}
-	return blocks
+	return blocks, nil
 }
 
 // resultOf is a tool's result as MCP's: text and images. Anything else is said in text.
