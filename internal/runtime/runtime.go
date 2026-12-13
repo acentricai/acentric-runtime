@@ -30,6 +30,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/engine"
 	"github.com/acentricai/acentric-runtime/internal/executors"
 	"github.com/acentricai/acentric-runtime/internal/executors/quickjs"
+	"github.com/acentricai/acentric-runtime/internal/executors/video"
 	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/machines"
 	"github.com/acentricai/acentric-runtime/internal/machines/hub"
@@ -191,6 +192,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	agentSvc := agents.NewService(cfg.Store, cfg.Blobs, sealer, cfg.Executor, cfg.Now)
 	actorSvc := engine.NewActorService(cfg.Store, cfg.Blobs, eventBus, sealer, cfg.Executor, registry, cfg.Now)
 	settingsSvc := ops.NewSettingsService(cfg.Store, sealer, getenv, cfg.Now)
+	if cfg.HarnessOptions.VideoDecoder == nil {
+		cfg.HarnessOptions.VideoDecoder = video.Decoder{}
+	}
 	harnessSvc := engine.NewHarness(
 		cfg.Store, cfg.Blobs, eventBus, sealer, cfg.Executor, registry, actorSvc, settingsSvc,
 		codeRunner, mcpClient, searchClient,

@@ -132,7 +132,7 @@ return [
 ```
 
 - **Content-addressed Blobs:** Recordings, images and files (including screenshots captured via `show <file>` on a machine) are stored as content-addressed blobs linked to the actor and served via `GET /v1/actors/{actor}/blobs/{digest}`. An actor can only access blobs linked to it (`404 not_found` for any other digest).
-- **Model changes** preserve stored attachments. Acentric sends each part in the model's native format when supported, including `input_audio` on OpenAI's `gpt-6.3-astra`. When the selected model cannot read a part, it receives a text placeholder for that part.
+- **Model changes** preserve stored attachments. Acentric sends each part in the model's native format when supported, including `input_audio` and `input_video_reference` on OpenAI's `gpt-6.3-astra`. When the selected model cannot read a part, it receives a text placeholder for that part.
 
 ---
 

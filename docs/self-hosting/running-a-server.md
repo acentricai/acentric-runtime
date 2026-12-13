@@ -41,6 +41,11 @@ A server is one process, not a cluster. One that outgrows its machine is given a
 - **A disk** for its data (`ACENTRIC_DATA`, `/var/lib/acentric` in the image): the database, and
   the images and files of conversations beside it. A local disk or a block volume, never a
   network file system.
+- **Video decoding** uses `ffmpeg` and `ffprobe` on the server. The image includes both.
+  For a standalone binary, install FFmpeg on the service's `PATH` to enable video reads.
+  The server writes a temporary private copy of the recording during each read and removes
+  it when the read finishes. Keep the decoder updated and allow room for temporary files.
+  When decoding is unavailable the model receives a diagnostic.
 - **workerd**, which agents' code runs in: the image has it, and a server without it does not
   start.
 

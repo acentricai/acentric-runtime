@@ -21,6 +21,10 @@ fail() {
 echo "==> workerd in $image"
 docker run --rm --entrypoint workerd "$image" --version || fail "the image has no workerd that runs"
 
+for decoder in ffmpeg ffprobe; do
+  docker run --rm --entrypoint "$decoder" "$image" -version >/dev/null || fail "missing $decoder"
+done
+
 echo "==> starting $image"
 docker run -d --name "$name" -p "127.0.0.1:${port}:4000" "$image" >/dev/null
 base="http://127.0.0.1:${port}"

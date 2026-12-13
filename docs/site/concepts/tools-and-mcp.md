@@ -56,7 +56,7 @@ export const lookupOrder = tool({
 | --- | --- |
 | `description` | Shown to the model (or returned by `describeTool` / `tools describe`). Be clear and concrete. |
 | `schema` | A Standard Schema describing an object of arguments (must emit JSON Schema, as Zod does). Validated before `execute` runs. |
-| `execute(args, ctx)` | Runs inside a `workerd` V8 isolate. Returns a string or `ContentPart[]` (text, images, files, audio). Throwing an error returns that error as the tool result so the model can recover. |
+| `execute(args, ctx)` | Runs inside a `workerd` V8 isolate. Returns a string or `ContentPart[]` (text, images, files, audio, video). Throwing an error returns that error as the tool result so the model can recover. |
 | `retrySafe` | Default `false`. Set `true` only for reads and idempotent writes so Acentric can safely re-run the tool if the server restarts mid-call. |
 | `codemode` | Default `false`. Set `true` to hide the tool from the model's top-level tool schema and expose it programmatically via `code` or the `tools` CLI instead. |
 

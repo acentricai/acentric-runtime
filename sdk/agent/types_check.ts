@@ -51,6 +51,10 @@ export const _createCheck: CreateBody = {
 };
 
 export const _clips: ContentPart[] = [
+  { type: 'video', source: { type: 'base64', mediaType: 'video/mp4', data: 'AAAA' } },
+  { type: 'video', source: { type: 'blob', mediaType: 'video/webm', digest: 'abc', size: 3 } },
+  // @ts-expect-error video is decoded locally
+  { type: 'video', source: { type: 'file_id', id: 'file-abc' } },
   { type: 'audio', source: { type: 'base64', mediaType: 'audio/pcm', sampleRate: 16000, data: 'AAA=' } },
   { type: 'audio', source: { type: 'blob', mediaType: 'audio/wav', digest: 'abc', size: 1024 } },
   // @ts-expect-error PCM requires a sample rate

@@ -51,11 +51,11 @@ func TestAstraCatalogAndActorSelection(t *testing.T) {
 			m := p.Models[0]
 			inputs := []protocol.InputKind{"text", "image", "file"}
 			if provider == "openai" {
-				inputs = append(inputs, "audio")
+				inputs = append(inputs, "audio", "video")
 			}
 			for _, other := range p.Models[1:] {
-				if other.Takes("audio") {
-					t.Fatalf("%s unexpectedly takes audio", other.ID)
+				if other.Takes("audio") || other.Takes("video") {
+					t.Fatalf("%s unexpectedly takes audio or video", other.ID)
 				}
 			}
 			if m.Name != "GPT-6.3 Astra" || m.ContextWindow != 1_050_000 || m.MaxInput != 922_000 || m.MaxOutput != 128_000 ||

@@ -50,7 +50,7 @@ RUN set -eu; \
 
 FROM node:22-bookworm-slim
 # ca-certificates: what workerd and the server check the sites they call against.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg && rm -rf /var/lib/apt/lists/*
 # /backups is where the recipes put the server's own backups, on a volume apart from the data's:
 # it is the server's user's, as a volume made on it is too.
 RUN useradd -m -u 10001 acentric && mkdir -p /var/lib/acentric /backups && chown acentric:acentric /var/lib/acentric /backups

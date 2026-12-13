@@ -25,7 +25,7 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.3-astra` | GPT-6.3 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file, audio | low, medium, high, xhigh, max |
+| `gpt-6.3-astra` | GPT-6.3 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file, audio, video | low, medium, high, xhigh, max |
 | `gpt-6.2-sol` | GPT-6.2 Sol | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6.1-terra` | GPT-6.1 Terra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6-luna` | GPT-6 Luna | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
@@ -79,6 +79,20 @@ A complete data URL may be at most 50 MiB. A clip may run for 20 minutes and a r
 carry 64 MiB of decoded audio, including replay. Acentric checks PCM length and the total
 PCM bytes before sending. OpenAI checks container decoding and duration. `audio_too_large`
 is a non-retryable `invalid_request`. The runtime estimates PCM context at 600 tokens per minute and charges the provider's reported token counts once.
+
+### Client-side video on GPT-6.3 Astra
+
+The [video understanding tool](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+is available on API keys only. A conversation with a video reference offers one
+`video_read` tool with `execution: "client"`. Each user `input_video_reference` uses
+the same execution mode and an actor-linked digest as its `video_id`. Recordings from
+tools follow the same labeling and ordering rules as audio. No original is uploaded.
+
+Stateless replay preserves metadata and completed read calls, their IDs, compression
+and reasoning. The matching `video_metadata_call_output` or `video_read_call_output`
+contains metadata, timestamped inline JPEG frames and/or WAV audio, or a brief diagnostic.
+Include earlier results in inline and audio limits. Usage is charged as reported, with
+no per-read fee. Models without video receive neither calls nor outputs.
 
 ### Reasoning comes back sealed
 

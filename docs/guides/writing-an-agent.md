@@ -161,6 +161,35 @@ results. If you hit this limit, start a new actor with fewer or shorter clips.
 Switching to a model without audio support, including Astra on the ChatGPT plan,
 replaces each clip with a text placeholder for that model. The stored clip stays available.
 
+### Review a video
+
+Use `openai` with `gpt-6.3-astra` and an API key. An input handler or tool can return
+the result of this helper. Pass plain MP4 bytes encoded as base64.
+
+```ts
+import type { ContentPart } from '@acentric/agent';
+
+function reviewDemo(data: string): ContentPart[] {
+  return [
+    { type: 'text', text: 'When does the checkout button first become clickable?' },
+    { type: 'video', filename: 'checkout.mp4',
+      source: { type: 'base64', mediaType: 'video/mp4', data } },
+  ];
+}
+```
+
+For WebM, use `video/webm`. To reuse a video already linked to this actor, supply
+`{ type: 'blob', digest, size, mediaType: 'video/mp4' }` as the source. Keep the
+base64 payload within 50 MiB and the entire actor input within 51 MiB. Video URLs,
+local paths and OpenAI file IDs are unsupported.
+
+Acentric keeps the original as an actor blob. Astra receives a reference and can request
+metadata or intervals with the native [video tool](https://developers.openai.com/api/docs/guides/tools-video-understanding).
+The server decodes the requested frames and audio locally. **Those samples are sent to
+OpenAI** and can be replayed on later turns. Use a new actor when you want a separate
+conversation. Switching to a model without video support, including the ChatGPT plan,
+leaves a text placeholder in that model's view.
+
 ## Secrets
 
 Code reads secrets from its context, never from the code itself:

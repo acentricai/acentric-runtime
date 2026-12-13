@@ -490,13 +490,13 @@ type incomingContentPart struct {
 	Source *incomingMediaSource `json:"source,omitempty"`
 }
 
-// storeAudio accepts flat bundle parts and the SDK's nested source. Persist only
+// storeRecording accepts flat bundle parts and the SDK's nested source. Persist only
 // the link and playback metadata. Never fall back to showing base64 as text.
-func (h *Harness) storeAudio(ctx context.Context, actorID string, rp incomingContentPart) (protocol.ContentPart, error) {
+func (h *Harness) storeRecording(ctx context.Context, actorID string, rp incomingContentPart) (protocol.ContentPart, error) {
 	p := rp.ContentPart
 	if src := rp.Source; src != nil {
 		if p.Data != "" || p.Blob != "" || p.MediaType != "" || p.SampleRate != 0 || src.URL != "" {
-			return protocol.ContentPart{}, fmt.Errorf("expected a single audio source")
+			return protocol.ContentPart{}, fmt.Errorf("expected a single recording source")
 		}
 		p.MediaType, p.SampleRate = src.MediaType, src.SampleRate
 		switch {
@@ -505,34 +505,38 @@ func (h *Harness) storeAudio(ctx context.Context, actorID string, rp incomingCon
 		case src.Type == "blob" && src.Data == "":
 			p.Blob = src.Digest
 		default:
-			return protocol.ContentPart{}, fmt.Errorf("audio requires base64 data or an actor blob")
+			return protocol.ContentPart{}, fmt.Errorf("recording requires base64 data or an actor blob")
 		}
 	}
 	if p.URL != "" || (p.Blob == "") == (p.Data == "") {
-		return protocol.ContentPart{}, fmt.Errorf("audio requires exactly one of base64 data or an actor blob")
+		return protocol.ContentPart{}, fmt.Errorf("recording requires exactly one of base64 data or an actor blob")
+	}
+	validate, decode := kit.ValidateAudio, kit.DecodeAudio
+	if p.Type == "video" {
+		validate, decode = kit.ValidateVideo, kit.DecodeVideo
 	}
 	if p.Blob != "" {
 		if h.blobs == nil || !h.actorOwnsBlob(ctx, actorID, p.Blob) {
-			return protocol.ContentPart{}, fmt.Errorf("audio blob unavailable")
+			return protocol.ContentPart{}, fmt.Errorf("recording blob unavailable")
 		}
 		raw, err := h.blobs.Get(ctx, p.Blob)
 		if err != nil {
-			return protocol.ContentPart{}, fmt.Errorf("audio blob unavailable")
+			return protocol.ContentPart{}, fmt.Errorf("recording blob unavailable")
 		}
-		if err := kit.ValidateAudio(p.MediaType, p.SampleRate, len(raw)); err != nil {
+		if err := validate(p.MediaType, p.SampleRate, len(raw)); err != nil {
 			return protocol.ContentPart{}, err
 		}
 	} else {
-		raw, err := kit.DecodeAudio(p.MediaType, p.SampleRate, p.Data)
+		raw, err := decode(p.MediaType, p.SampleRate, p.Data)
 		if err != nil {
 			return protocol.ContentPart{}, err
 		}
 		p.Blob, err = h.actors.PutActorBlob(ctx, actorID, p.MediaType, raw)
 		if err != nil {
-			return protocol.ContentPart{}, fmt.Errorf("could not store audio: %w", kit.ErrUnavailable)
+			return protocol.ContentPart{}, fmt.Errorf("could not store recording: %w", kit.ErrUnavailable)
 		}
 	}
-	return protocol.ContentPart{Type: "audio", Blob: p.Blob, MediaType: p.MediaType, SampleRate: p.SampleRate, Filename: p.Filename}, nil
+	return protocol.ContentPart{Type: p.Type, Blob: p.Blob, MediaType: p.MediaType, SampleRate: p.SampleRate, Filename: p.Filename}, nil
 }
 
 func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw json.RawMessage) (string, []protocol.ContentPart, error) {
@@ -542,13 +546,13 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 		stored := make([]protocol.ContentPart, 0, len(rawParts))
 		for _, rp := range rawParts {
 			p := rp.ContentPart
-			if p.Type == "audio" {
-				clip, err := h.storeAudio(ctx, actorID, rp)
+			if p.Type == "audio" || p.Type == "video" {
+				clip, err := h.storeRecording(ctx, actorID, rp)
 				if err != nil {
 					return "", nil, err
 				}
 				stored = append(stored, clip)
-				textLines = append(textLines, fmt.Sprintf("[audio: %s blob=%s]", clip.MediaType, clip.Blob))
+				textLines = append(textLines, fmt.Sprintf("[%s: %s blob=%s]", clip.Type, clip.MediaType, clip.Blob))
 				continue
 			}
 			// Unpack SDK MediaSource ({ type: 'image'|'file', source: { type: 'base64'|'url'|'blob', ... } }).
@@ -613,11 +617,11 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 		}
 		return strings.Join(textLines, "\n"), stored, nil
 	}
-	// Even if a malformed field prevented decoding the part, an audio array
+	// Even if a malformed field prevented decoding the part, a recording array
 	// must never become a plain JSON message containing the recording.
 	for _, p := range rawParts {
-		if p.Type == "audio" {
-			return "", nil, fmt.Errorf("malformed audio content")
+		if p.Type == "audio" || p.Type == "video" {
+			return "", nil, fmt.Errorf("malformed recording content")
 		}
 	}
 	return formatContentJSON(raw), nil, nil
@@ -626,7 +630,7 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 func isValidIncomingContentParts(parts []incomingContentPart) bool {
 	for _, p := range parts {
 		switch p.Type {
-		case "text", "image", "file", "audio":
+		case "text", "image", "file", "audio", "video":
 		default:
 			return false
 		}
@@ -643,13 +647,21 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, actorID string, p
 		switch p.Type {
 		case "text":
 			out = append(out, p)
-		case "image", "file", "audio":
+		case "image", "file", "audio", "video":
 			if !modelTakes(target, model, protocol.InputKind(p.Type)) {
 				kind := p.Type + "s"
-				if p.Type == "audio" {
-					kind = "audio"
+				if p.Type == "audio" || p.Type == "video" {
+					kind = p.Type
 				}
 				out = append(out, protocol.ContentPart{Type: "text", Text: fmt.Sprintf("[%s omitted: %s does not support %s]", strings.TrimSpace(p.Type+" "+p.Filename), model, kind)})
+				continue
+			}
+			// A video is a reference. Only a requested segment is ever hydrated.
+			if p.Type == "video" {
+				if p.Blob == "" || !h.actorOwnsBlob(ctx, actorID, p.Blob) {
+					p = protocol.ContentPart{Type: "text", Text: "[video omitted: blob unavailable]"}
+				}
+				out = append(out, p)
 				continue
 			}
 			if p.Data == "" && p.Blob != "" && h.blobs != nil && h.actorOwnsBlob(ctx, actorID, p.Blob) {
@@ -677,17 +689,19 @@ func (h *Harness) actorOwnsBlob(ctx context.Context, actorID, digest string) boo
 // --- Reasoning-Binding Prompt Fingerprint ([HAR-023]) ---
 
 // computePromptFingerprint names what a call sends besides its conversation: the
-// instructions, the offered tools, and the provider's own web search when it is asked for. The
+// instructions, offered functions and native search or video tools. The
 // same for the same ones, and another when anything of them differs.
-func computePromptFingerprint(systemPrompt string, tools []providers.ToolSpec, webSearch bool) string {
+func computePromptFingerprint(systemPrompt string, tools []providers.ToolSpec, webSearch, video bool) string {
 	payload, _ := json.Marshal(struct {
 		System    string               `json:"system"`
 		Tools     []providers.ToolSpec `json:"tools"`
 		WebSearch bool                 `json:"webSearch,omitempty"`
+		Video     bool                 `json:"video,omitempty"`
 	}{
 		System:    systemPrompt,
 		Tools:     tools,
 		WebSearch: webSearch,
+		Video:     video,
 	})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:16])

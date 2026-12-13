@@ -19,6 +19,7 @@ import (
 )
 
 type toolExecResult struct {
+	video   *protocol.VideoResult
 	text    string
 	isError bool
 	parts   []protocol.ContentPart
@@ -78,6 +79,9 @@ func (h *Harness) executeSingleTool(ctx context.Context, actor *ActorRecord, age
 }
 
 func (h *Harness) runTool(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code string, call protocol.ToolCall) toolExecResult {
+	if call.NativeVideo {
+		return h.videoCall(ctx, actor.ID, call)
+	}
 	switch call.Name {
 	case "spawn_agent":
 		return h.toolSpawnAgent(ctx, actor, agent, dep, code, call.ID, call.Arguments)
