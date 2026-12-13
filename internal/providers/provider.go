@@ -180,6 +180,12 @@ type NativeCompactor interface {
 	Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool)
 }
 
+// PersistentTurnStarter supplies the native settings update for a fresh turn
+// after manual compaction of a completed persistent turn ([HAR-035]).
+type PersistentTurnStarter interface {
+	PersistentTurnUpdate() map[string]any
+}
+
 // SummaryReader is implemented by a provider whose own compaction leaves what can be read as
 // text (Compaction.Readable), so that another provider can be sent it as a summary.
 type SummaryReader interface {

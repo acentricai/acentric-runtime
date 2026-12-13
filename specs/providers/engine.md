@@ -17,7 +17,7 @@ left out once is never sent again. It moves when:
 - the provider refuses reasoning with `stale_reasoning`. The call is sent once more, and a
   second refusal fails the turn.
 
-A switch of model within a provider moves nothing: the model reads what its `readableFrom` says.
+A switch of model within a provider leaves the mark in place. The OpenAI API adapter uses `readableFrom` to filter individual answers before replay.
 A provider's own compaction moves nothing.
 
 ### In place, a call keeps what it was sent with

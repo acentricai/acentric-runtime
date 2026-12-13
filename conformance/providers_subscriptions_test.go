@@ -44,6 +44,12 @@ func TestAstraCatalogAndActorSelection(t *testing.T) {
 			var ids []string
 			for _, m := range p.Models {
 				ids = append(ids, m.ID)
+				if provider == "openai" && !slices.Equal(m.Reasoning.ReadableFrom, []string{m.ID}) {
+					t.Errorf("%s reads %v, want only itself", m.ID, m.Reasoning.ReadableFrom)
+				}
+				if provider == "chatgpt" && m.ID == "gpt-6.3-astra" && !m.Reads("gpt-6.2-sol") {
+					t.Error("API compatibility rules leaked into ChatGPT")
+				}
 				if m.Reasoning.Persistent != (provider == "openai" && m.ID == "gpt-6.3-astra") {
 					t.Fatalf("wrong persistent capability on %s/%s", provider, m.ID)
 				}

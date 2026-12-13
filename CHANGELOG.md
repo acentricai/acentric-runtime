@@ -21,6 +21,9 @@ on new data.
 - **Persistent reasoning** is opt-in on OpenAI's `gpt-6.3-astra` with an API key. Set
   `model.reasoningMode` to `"persistent"` and omit `model.reasoning`. The 24-hour window
   includes tool time and survives restarts. After expiry, send a new input.
+- **OpenAI replay fixes** keep each model's encrypted reasoning separate while preserving
+  messages and tool results. A new task after manual compaction of a completed persistent
+  turn gets a fresh deadline. An API key spend limit stops retries immediately.
 - **Audio input** is available on OpenAI's `gpt-6.3-astra` with an API key. Input handlers
   and tools can return recordings. The ChatGPT provider and other models receive a text
   placeholder for each recording. Actor input requests now accept up to 51 MiB of JSON.

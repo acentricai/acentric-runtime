@@ -70,7 +70,7 @@ For long tasks on the OpenAI API, create the actor with this model or send the s
 
 Omit `reasoning` when you set `reasoningMode`. To return to fixed effort, patch the actor with `{"model":{"reasoning":"high"}}`. Choose a fixed effort when switching to ChatGPT or another model.
 
-The runtime sends the [hosted clock and persistent reasoning settings](https://developers.openai.com/api/docs/guides/persistent-reasoning) with `store: false`. It saves the replay history locally. Tools, retries, compaction and restarts share the turn's 24-hour window. The actor can finish earlier. A step already underway can finish after the cutoff.
+The runtime sends the [hosted clock and persistent reasoning settings](https://developers.openai.com/api/docs/guides/persistent-reasoning) with `store: false`. It saves the replay history locally. Tools, retries, compaction and restarts share the turn's 24-hour window. Manual compaction after a completed turn preserves a fresh window for the next task. The actor can finish earlier. A step already underway can finish after the cutoff.
 
 You can interrupt the turn as usual. If time runs out, `lastTurn.end` is `failed` and `lastTurn.reason` is `reasoning_deadline_exceeded`. Inspect prior tool results before sending a new input, especially if a tool could have made an external change. The runtime keeps expired work in the message log and leaves it out of future model requests.
 
@@ -85,6 +85,11 @@ Acentric is engineered to keep prompt caches hot on long-running actors:
 - **Reasoning watermark:** Every assistant message records a SHA-256 fingerprint of `(systemPrompt, offeredTools, webSearch, video availability, reasoning mode)`. For models whose reasoning signatures are cryptographically bound to prior prompts/tools (`bindsReasoning`), changing instructions, tools, or accounts automatically advances the watermark so older reasoning is stripped cleanly (`WithoutReasoning`) without causing provider errors — and if a provider still rejects stale reasoning, Acentric retries once with the watermark advanced.
 
 ---
+
+## Switching OpenAI API models
+
+Each model reuses only its own encrypted reasoning. Switching models keeps visible answers,
+tool calls and results. The original reasoning remains in the stored conversation.
 
 ## Cross-provider handoff
 

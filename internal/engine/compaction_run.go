@@ -437,6 +437,19 @@ func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov 
 		return nil, err
 	}
 	items = retainVideoReferences(st.view.entries, items, keepFromSeq)
+	// Manual compaction can hide a completed turn's final answer inside the
+	// replacement. Persist its boundary once, before the notice and new input.
+	// Automatic compactions and retries must keep the existing deadline.
+	betweenTurns := st.turn == nil && actor.LastTurn != nil && actor.LastTurn.End == "ok"
+	if betweenTurns && kind == protocol.CompactionAll && actor.Model.ReasoningMode == protocol.ReasoningPersistent {
+		if starter, ok := prov.(providers.PersistentTurnStarter); ok {
+			data, err := json.Marshal(map[string]any{"provider": prov.Describe().ID, "message": starter.PersistentTurnUpdate()})
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, storedItem{Role: itemNative, Data: data})
+		}
+	}
 	rec := CompactionRecord{
 		ID:          "cmp_" + idHex,
 		ActorID:     actor.ID,

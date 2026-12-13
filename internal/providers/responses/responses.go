@@ -277,6 +277,7 @@ var quotaCodes = map[string]bool{
 	"insufficient_quota":                true,
 	"credit_balance_exhausted":          true,
 	"organization_spend_limit_exceeded": true,
+	"api_key_spend_limit_exceeded":      true,
 	"project_spend_limit_exceeded":      true,
 	"organization_usage_limit_exceeded": true,
 }
