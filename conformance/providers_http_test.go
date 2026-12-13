@@ -184,6 +184,55 @@ func responseJSON(extra string) string {
 	return `{"id":"resp_9","object":"response","status":"completed","model":"gpt-6.2-sol-2026-10-01",` + extra + `}`
 }
 
+func TestAstraResponsesRequests(t *testing.T) {
+	api := newStandIn(t)
+	rt := harness.StartWithOptions(t, harness.RuntimeOptions{
+		ChatGPT: &harness.ChatGPTOptions{Issuer: api.server.URL, APIBaseURL: api.server.URL},
+	})
+	api.answers(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		const reply = `{"object":"response","model":"gpt-6.3-astra","status":"completed","output":[` +
+			`{"type":"web_search_call","id":"ws_1"},` +
+			`{"type":"function_call","name":"lookup","call_id":"call_1","arguments":"{}"}],` +
+			`"usage":{"input_tokens":1000,"output_tokens":100}}`
+		if body["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: " + `{"type":"response.completed","response":` + reply + "}\n\n"))
+			return
+		}
+		writeStatus(w, http.StatusOK, nil, reply)
+	})
+	for _, provider := range []string{"openai", "chatgpt"} {
+		t.Run(provider, func(t *testing.T) {
+			for _, effort := range []protocol.Reasoning{"low", "medium", "high", "xhigh", "max"} {
+				result, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+					Provider: provider, APIKey: "k", BaseURL: api.server.URL, Model: "gpt-6.3-astra", Reasoning: effort,
+					Messages: []harness.TurnMessage{{Role: "user", Text: "hello"}}, WebSearch: true,
+					Tools: []harness.ToolDef{{Name: "lookup", Schema: map[string]any{"type": "object"}}},
+				})
+				if pe != nil || result.StopReason != "tool_use" || result.Message.Model != "gpt-6.3-astra" {
+					t.Fatalf("%s: unexpected result %+v, error %+v", effort, result, pe)
+				}
+				const wantUSD = (1000*8+100*40)/1e6 + 0.01 // One web search.
+				if cost := result.Usage.Cost; cost == nil || math.Abs(cost.USD-wantUSD) > 1e-12 {
+					t.Fatalf("Astra with one search: expected $0.022, got %+v", cost)
+				}
+				body, _ := api.last()
+				reasoning, _ := body["reasoning"].(map[string]any)
+				if body["model"] != "gpt-6.3-astra" || body["store"] != false || (body["stream"] == true) != (provider == "chatgpt") || body["service_tier"] != nil {
+					t.Fatalf("%s: unexpected request %+v", effort, body)
+				}
+				if reasoning["mode"] != nil || reasoning["effort"] != string(effort) || reasoning["context"] != "all_turns" || reasoning["summary"] != "auto" {
+					t.Fatalf("%s: unexpected reasoning %+v", effort, reasoning)
+				}
+				tools, _ := body["tools"].([]any)
+				if len(tools) != 2 || tools[0].(map[string]any)["name"] != "lookup" || tools[1].(map[string]any)["type"] != "web_search" {
+					t.Fatalf("unexpected tools: %v", tools)
+				}
+			}
+		})
+	}
+}
+
 func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 
 	api := newStandIn(t)

@@ -1,7 +1,9 @@
 # ChatGPT
 
 A ChatGPT plan, signed in to in a browser, calling OpenAI's Responses API with the plan's access
-token. Its models are OpenAI's, at OpenAI's prices.
+token. Its catalog lists the models Acentric supports at OpenAI's prices. The
+[models available to a signed-in account](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+depend on its plan and workspace. Acentric sends the selected ID without falling back to another model.
 
 ## Values
 
@@ -25,22 +27,22 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.2-astra` | GPT-6.2 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.3-astra` | GPT-6.3 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6.2-sol` | GPT-6.2 Sol | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6.1-terra` | GPT-6.1 Terra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6-luna` | GPT-6 Luna | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 
 | Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.2-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-luna` | no | no |
+| `gpt-6.3-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-luna` | no | no |
 | `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol`, `gpt-6-luna` | no | no |
 | `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | no | no |
 | `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | no | no |
 
 | Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
 | --- | --- | --- | --- | --- | --- |
-| `gpt-6.2-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
-| `gpt-6.2-astra` | over 272,000 | $16 | $60 | $0.8 | `30m` $20, `12h` $40 |
+| `gpt-6.3-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
+| `gpt-6.3-astra` | over 272,000 | $16 | $60 | $0.8 | `30m` $20, `12h` $40 |
 | `gpt-6.2-sol` | up to 272,000 | $2 | $10 | $0.1 | `30m` $2.5, `12h` $5 |
 | `gpt-6.2-sol` | over 272,000 | $4 | $15 | $0.2 | `30m` $5, `12h` $10 |
 | `gpt-6.1-terra` | up to 272,000 | $1 | $5 | $0.05 | `30m` $1.25, `12h` $2.5 |
@@ -50,7 +52,8 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Models | `multipliers` |
 | --- | --- |
-| `gpt-6.2-astra`, `gpt-6.2-sol` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `ultrafast` 3×; `service_tier` `ultrafast` 6× from 2027-03-01 08:00 UTC |
+| `gpt-6.3-astra` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2× |
+| `gpt-6.2-sol` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `ultrafast` 3×; `service_tier` `ultrafast` 6× from 2027-03-01 08:00 UTC |
 | `gpt-6.1-terra`, `gpt-6-luna` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `flex` 0.5× |
 <!-- /values -->
 
@@ -58,8 +61,11 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 ### Calls are OpenAI's, with fewer fields
 
-A call is streamed and `store: false`. It sends no `max_output_tokens`, `metadata` or
-`temperature`. Reasoning and instructions are sent as for [OpenAI](openai.md).
+The [plan preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+requires `stream: true`, `store: false` and the conversation in `input`. A call sends no
+`max_output_tokens`, `metadata` or `temperature`. Reasoning and instructions are sent as for
+[OpenAI](openai.md). The plan accepts text, images and documents on GPT-6.3 Astra. It does
+not accept audio or video.
 
 ### A level does not change in place
 
@@ -92,7 +98,10 @@ As for [OpenAI](openai.md), and:
 
 | ChatGPT says                       | The engine's failure | Tried again |
 | ---------------------------------- | -------------------- | ----------- |
-| `subscription_sharing_*`           | `auth` or `rate_limit` | no        |
+| `subscription_sharing_unsupported_capability`, `subscription_sharing_route_not_supported` | `invalid_request` | no |
+| `subscription_sharing_usage_unavailable`, `subscription_sharing_user_unavailable` | `overloaded` | yes |
+| `subscription_sharing_user_not_eligible`, `subscription_sharing_usage_limit_exceeded` | `rate_limit` | no |
+| `subscription_sharing_invalid_user` | `auth` | no |
 | `chatpass_v2_*`                    | `auth` or `rate_limit` | no        |
 | 429 `usage_limit_reached`          | `rate_limit`, with when it resets | no |
 | 429 `usage_not_included`           | `rate_limit`         | no          |
@@ -104,14 +113,9 @@ seconds. The failure is not tried again, and its message says when the limit res
 
 ## Differs from the docs
 
-- **No public source for the sign-in.** The flow we use has no public documentation:
-  `dynamic_agent_client`, the scope `chatgpt.tokens.use.direct`, calls to `api.openai.com`, and
-  the `subscription_sharing_*` codes. The flow that Codex uses is public. It signs in as the client
-  `app_EMoamEEZ73f0CkXaXp7hrann` and calls `chatgpt.com/backend-api/codex`, with the headers
-  `chatgpt-account-id`, `originator` and `x-codex-turn-state`.
-- **The plan's usage is not read.** The `x-codex-primary-*` and `x-codex-secondary-*` headers,
-  and the `codex.rate_limits` event, say how much of the plan is used and when it resets. We
-  ignore them.
+- **Account-specific availability.** Acentric describes a fixed catalog. It does not query
+  `GET /v1/models` for each account. An unsupported model reported as
+  `subscription_sharing_unsupported_capability` is `invalid_request` and is not retried.
 
 ## Checked with real calls
 
@@ -124,4 +128,4 @@ On 2026-12-09, with Codex's sign-in, on a plan whose weekly limit was used up:
 - Codex's token is refused by `api.openai.com`, for want of the `api.responses.write` scope. Our
   flow needs its own sign-in.
 
-Nothing else could be called until the limit resets, on 2026-12-12 at 23:43.
+These calls predate GPT-6.3 Astra. They did not verify its availability through Sign in with ChatGPT.

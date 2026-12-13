@@ -392,6 +392,7 @@ func TestPersonsMessageMovesTaskToBackground(t *testing.T) {
 // spawn_agent checks its call, gives its child its parent's machine, and finds the child it
 // made when it is made again.
 func TestSpawnAgentChecksItsCall(t *testing.T) {
+	harness.Spec(t, "ACT-004")
 	harness.Spec(t, "HAR-007")
 
 	rt := setupHarnessRuntime(t)
@@ -410,7 +411,7 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 	}
 	childDef := func(text string, machine bool, configured bool) protocol.AgentDefinition {
 		def := protocol.AgentDefinition{
-			Providers:    []protocol.AgentProviderDef{{ID: "fake-alt"}},
+			Providers:    []protocol.AgentProviderDef{{ID: "fake-alt"}, {ID: "openai"}},
 			Machine:      machine,
 			Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: text},
 		}
@@ -419,7 +420,11 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 		}
 		return def
 	}
-	rt.RegisterScriptedBundle("// parent", parentDef, nil, func(alias string, _ json.RawMessage) protocol.CallOutcome {
+	rt.RegisterScriptedBundle("// parent", parentDef, nil, func(alias string, params json.RawMessage) protocol.CallOutcome {
+		var options struct{ Model *protocol.ActorModel }
+		if json.Unmarshal(params, &options) == nil && options.Model != nil {
+			return protocol.CallOutcome{OK: true, Value: params}
+		}
 		switch alias {
 		case "strict":
 			return protocol.CallOutcome{OK: true, Value: json.RawMessage(`{"model":{"provider":"fake-alt","id":"fake-alt-default"},"configuration":{"level":"bad"}}`)}
@@ -464,6 +469,7 @@ func TestSpawnAgentChecksItsCall(t *testing.T) {
 		{"x6", `{"agent":"ghost","name":"g"}`, "The agent ghost is not deployed, so none can be created"},
 		{"x7", `{"agent":"strict","name":"s"}`, "strict could not be created: its configuration is not valid"},
 		{"x7b", `{"agent":"bare","name":"n"}`, "bare could not be created: subagent.create has to give it a model, with provider and id"},
+		{"x7c", `{"agent":"worker","name":"old","params":{"model":{"provider":"openai","id":"gpt-6.2-astra"}}}`, `"gpt-6.2-astra" is not one of openai's models`},
 		{"x8", `{"agent":"worker","name":"a"}`, "Created a, one of worker"},
 		{"x9", `{"agent":"worker","name":"a"}`, "You have a subagent a already. Send it a message with message_agent."},
 		{"x10", `{"agent":"builder","name":"b"}`, "Created b, one of builder"},
