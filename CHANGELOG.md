@@ -18,6 +18,9 @@ on new data.
   sign-in, each turned on by its setting (`ACENTRIC_CHATGPT=on`, `ACENTRIC_CLAUDE=on`).
   OpenAI and ChatGPT use `gpt-6.3-astra` for Astra. Update any configuration that still names
   `gpt-6.2-astra`. The server rejects the old ID.
+- **Audio input** is available on OpenAI's `gpt-6.3-astra` with an API key. Input handlers
+  and tools can return recordings. The ChatGPT provider and other models receive a text
+  placeholder for each recording. Actor input requests now accept up to 51 MiB of JSON.
 - **Machines** run the Go machine program, which connects out to the server. Sandboxes are made
   at Boat.
 - **Backups:** every day and before a new version changes the database, into their folder and

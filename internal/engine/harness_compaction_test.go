@@ -54,7 +54,10 @@ func TestParseAndHydrateContentPartsSecurityAndFallback(t *testing.T) {
 
 	// 1. Non-ContentPart JSON array with a "type" field must NOT be silently dropped.
 	rawEvents := json.RawMessage(`[{"type":"event","id":1},{"type":"metric","v":2}]`)
-	txt, parts := h.parseContentParts(ctx, "act_a", rawEvents)
+	txt, parts, err := h.parseContentParts(ctx, "act_a", rawEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(parts) != 0 || !strings.Contains(txt, `"event"`) {
 		t.Fatalf("parseContentParts dropped non-ContentPart array: txt=%q parts=%+v", txt, parts)
 	}
@@ -64,7 +67,10 @@ func TestParseAndHydrateContentPartsSecurityAndFallback(t *testing.T) {
 		{Type: "image", Blob: foreignDigest, MediaType: "image/png"},
 		{Type: "image", Blob: ownedDigest, MediaType: "image/png"},
 	})
-	_, parsed := h.parseContentParts(ctx, "act_a", rawAttempt)
+	_, parsed, err := h.parseContentParts(ctx, "act_a", rawAttempt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(parsed) != 2 || parsed[0].Blob != "" || parsed[1].Blob != ownedDigest {
 		t.Fatalf("parseContentParts blob isolation failed: %+v", parsed)
 	}
@@ -90,7 +96,10 @@ func TestParseAndHydrateContentPartsSecurityAndFallback(t *testing.T) {
 		`{"type":"image","source":{"type":"blob","digest":"` + foreignDigest + `","mediaType":"image/png"}},` +
 		`{"type":"image","source":{"type":"blob","digest":"` + ownedDigest + `","mediaType":"image/png"}}` +
 		`]`)
-	sdkText, sdkParts := h.parseContentParts(ctx, "act_a", rawSDK)
+	sdkText, sdkParts, err := h.parseContentParts(ctx, "act_a", rawSDK)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(sdkParts) != 5 {
 		t.Fatalf("expected 5 SDK parts, got %+v", sdkParts)
 	}
@@ -326,5 +335,12 @@ func TestCompactionUTF8SummaryInSplitFoldingProjectorAndScaffold(t *testing.T) {
 	}
 	if strings.Contains(s, "Working directory ``") {
 		t.Fatalf("BuildScaffold rendered empty Working directory backticks: %s", s)
+	}
+}
+
+func TestPCMContextEstimate(t *testing.T) {
+	clip := protocol.ContentPart{Type: "audio", MediaType: "audio/pcm", SampleRate: 8000, Data: base64.StdEncoding.EncodeToString(make([]byte, 8000*2*60))}
+	if n := estimateMessageTokens(providers.ConversationMessage{Role: "user", Parts: []protocol.ContentPart{clip}}); n != 600 {
+		t.Fatalf("estimated %d context tokens for one minute of PCM", n)
 	}
 }

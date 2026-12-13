@@ -36,6 +36,7 @@ const (
 	InputText  InputKind = "text"
 	InputImage InputKind = "image"
 	InputFile  InputKind = "file"
+	InputAudio InputKind = "audio"
 )
 
 // ModelPrice is a model's prices, in US dollars a million tokens.

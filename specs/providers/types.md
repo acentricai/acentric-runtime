@@ -35,7 +35,7 @@ name           string                                     To show
 contextWindow  number                                     Tokens
 maxInput       number                                     The most tokens it reads, when less than `contextWindow`; 0 when it reads the whole window
 maxOutput      number                                     The most tokens it writes in one answer; 0 when its provider does not say. A call may write as much, unless it asks for less
-input          ("text" | "image" | "file")[]              An image or file goes only to a model that takes it; to another it is a line saying it was left out
+input          ("text" | "image" | "file" | "audio")[]    An image, file or recording goes only to a model that takes it; to another it is a line saying it was left out
 price          ModelPrice | null                          Null when not known: its calls then have no cost
 levels         { low, medium, high, xhigh, max: string }  What each of the engine's reasoning levels is sent as
 reasoning      ModelReasoning                             What keeps its reasoning good

@@ -616,16 +616,16 @@ func (p *process) readLoop() {
 		switch envelope.T {
 		case "part":
 			partBytes += len(envelope.D)
-			if partBytes > maxWorkerdMessageBytes {
-				p.markDead(fmt.Errorf("workerd chunked message exceeded %d bytes", maxWorkerdMessageBytes))
+			if partBytes > protocol.MediaEnvelopeBytes {
+				p.markDead(fmt.Errorf("workerd chunked message exceeded %d bytes", protocol.MediaEnvelopeBytes))
 				return
 			}
 			parts = append(parts, envelope.D)
 			continue
 		case "last":
 			partBytes += len(envelope.D)
-			if partBytes > maxWorkerdMessageBytes {
-				p.markDead(fmt.Errorf("workerd chunked message exceeded %d bytes", maxWorkerdMessageBytes))
+			if partBytes > protocol.MediaEnvelopeBytes {
+				p.markDead(fmt.Errorf("workerd chunked message exceeded %d bytes", protocol.MediaEnvelopeBytes))
 				return
 			}
 			parts = append(parts, envelope.D)

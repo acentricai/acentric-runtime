@@ -172,6 +172,35 @@ const bareRes = await entry.call({ op: 'subagent.create', alias: 'bare', params:
 assert.equal(bareRes.ok, false);
 assert.match(bareRes.error.message, /must return a model with provider and id/);
 
+// The same audio sources work in handlers and tool results.
+let source;
+const clip = () => [{ type: 'audio', source }];
+const audioAgent = new Agent({
+  providers: [{ id: 'openai' }], instructions: 'Listen',
+  inputs: { clip: { schema: objSchema({}, {}), handler: clip } },
+  tools: { listen: { description: 'Listen', schema: objSchema({}, {}), execute: clip } },
+})[ENTRY];
+for (const op of [{op:'input.handle', type:'clip', payload:{}}, {op:'tool.execute', name:'listen', args:{}}]) {
+  for (source of [
+    { type:'base64', mediaType:'audio/pcm', sampleRate:16000, data:'AAA=' },
+    { type:'blob', mediaType:'audio/mpeg', digest:'a'.repeat(64), size:2 },
+  ]) {
+    const result = await audioAgent.call(op, ctx, host, new AbortController().signal);
+    assert.deepEqual(result.value, clip());
+  }
+  for (source of [
+    { type:'url', url:'https://example.org/a.mp3' },
+    { type:'file_id', id:'hidden' },
+    { type:'base64', mediaType:'audio/pcm', data:'AAA=' },
+    { type:'base64', mediaType:'audio/pcm', sampleRate:48001, data:'AAA=' },
+    { type:'base64', mediaType:'audio/flac', data:'AAA=' },
+    { type:'base64', mediaType:'audio/mpeg', sampleRate:16000, data:'AAA=' },
+  ]) {
+    const result = await audioAgent.call(op, ctx, host, new AbortController().signal);
+    assert.equal(result.ok, false);
+  }
+}
+
 // SecretNotSet when declared secret is unset
 const unsetAgent = new Agent({
   providers: [{ id: 'anthropic' }],

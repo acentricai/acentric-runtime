@@ -37,7 +37,8 @@ give it more when turns wait.
 
 | What                                | Limit                    |
 | ----------------------------------- | ------------------------ |
-| A request's JSON body, a deployment's code in it | 25 MiB  |
+| Actor input JSON, including inline recordings | 51 MiB |
+| Other JSON requests, including deployments | 25 MiB |
 | A chunk of a file to or from a machine | 8 MiB                 |
 | A script of `code`                  | 64 MiB of memory, 10,000 calls, 16 at once |
 | A command's output kept             | 256 MiB, then it is stopped |

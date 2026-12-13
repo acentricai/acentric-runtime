@@ -1,6 +1,6 @@
 // Compile-time type check verifying [SDK-006]: tool() helper and type extractors.
 import { Agent, tool } from './index.js';
-import type { ConfigurationOf, CreateActorOf, InputsOf, StandardSchema } from './index.js';
+import type { ContentPart, ConfigurationOf, CreateActorOf, InputsOf, StandardSchema } from './index.js';
 
 declare const configSchema: StandardSchema<{ shop: string; tone: 'formal' | 'friendly' }, { shop: string; tone?: 'formal' | 'friendly' }>;
 declare const orderSchema: StandardSchema<{ id: string }>;
@@ -27,7 +27,10 @@ const supportAgent = new Agent({
   inputs: {
     ticket: {
       schema: ticketSchema,
-      handler: (t) => `${t.from}: ${t.body}`,
+      handler: (ticket) => [
+        { type: 'text', text: JSON.stringify(ticket) },
+        { type: 'audio', source: { type: 'base64', mediaType: 'audio/pcm', sampleRate: 16000, data: 'AAA=' } },
+      ],
     },
   },
 });
@@ -38,9 +41,20 @@ type CreateBody = CreateActorOf<typeof supportAgent>;
 
 export const _cfgCheck: Cfg = { shop: 'Acme', tone: 'friendly' };
 export const _inpCheck: Inp = { ticket: { from: 'a@b.com', body: 'hi' } };
+// @ts-expect-error The input schema still requires a string body when the handler returns audio.
+export const _wrongTicket: Inp = { ticket: { from: 'a@b.com', body: 123 } };
 export const _createCheck: CreateBody = {
   model: { provider: 'anthropic', id: 'claude-sonnet-4-6', reasoning: 'medium' },
   configuration: { shop: 'Acme' },
   machine: { id: 'mch_1', cwd: '/workspace' },
   secrets: { SHOP_KEY: 'secret' },
 };
+
+export const _clips: ContentPart[] = [
+  { type: 'audio', source: { type: 'base64', mediaType: 'audio/pcm', sampleRate: 16000, data: 'AAA=' } },
+  { type: 'audio', source: { type: 'blob', mediaType: 'audio/wav', digest: 'abc', size: 1024 } },
+  // @ts-expect-error PCM requires a sample rate
+  { type: 'audio', source: { type: 'base64', mediaType: 'audio/pcm', data: 'AAA=' } },
+  // @ts-expect-error remote audio URLs are unsupported
+  { type: 'audio', source: { type: 'url', url: 'https://example.org/clip.wav' } },
+];

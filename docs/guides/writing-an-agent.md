@@ -127,8 +127,39 @@ curl -sS "$URL/v1/actors/$ACTOR/inputs" -H "Authorization: Bearer $KEY" -H 'cont
 
 A type the actor's version does not declare is answered `400 unknown_input`. This is how another
 system feeds an agent: send structured data, and let the agent decide how the model sees it. A
-handler may return text or parts (images, files). The model reads it as
+handler may return text or parts (images, files, recordings). The model reads it as
 `<input type="ticket" at="...">...</input>`.
+
+### Send a recording
+
+For an actor using `openai` and `gpt-6.3-astra`, return an audio part from an input handler
+or a tool. For example, add this input to the agent's `inputs` object and pass the MP3
+bytes as plain base64 in `payload.data`.
+
+```ts
+voicemail: {
+  schema: z.object({ data: z.string() }),
+  handler: ({ data }) => [
+    { type: 'text', text: 'What did the caller request?' },
+    { type: 'audio', filename: 'message.mp3',
+      source: { type: 'base64', mediaType: 'audio/mpeg', data } },
+  ],
+},
+```
+
+WAV, MP3, M4A, WebM and Ogg use `audio/wav`, `audio/mpeg`, `audio/mp4`, `audio/webm`
+and `audio/ogg` respectively. For raw PCM, use `mediaType: 'audio/pcm'` and set
+`sampleRate` in the source to the rate in Hz (8,000 to 48,000). Samples must be mono
+signed 16-bit little-endian. To reuse an actor's own recording, use a source like
+`{ type: 'blob', digest, size, mediaType: 'audio/mpeg' }`. URLs and provider file IDs
+are unsupported.
+
+Keep each recording within 20 minutes and 50 MiB including the data URL prefix and
+base64 encoding. The [OpenAI audio limit](https://developers.openai.com/api/docs/guides/audio-understanding)
+is 64 MiB after decoding across the whole request, including earlier recordings and tool
+results. If you hit this limit, start a new actor with fewer or shorter clips.
+Switching to a model without audio support, including Astra on the ChatGPT plan,
+replaces each clip with a text placeholder for that model. The stored clip stays available.
 
 ## Secrets
 

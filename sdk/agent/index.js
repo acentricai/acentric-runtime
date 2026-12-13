@@ -522,12 +522,32 @@ function isJsonObject(v) {
   return isPlainObject(v) && Object.values(v).every(isJsonValue);
 }
 
+function isAudioSource(source) {
+  if (!isPlainObject(source) || source.url !== undefined || source.id !== undefined) return false;
+  if (source.type === 'base64') {
+    if (source.digest !== undefined || typeof source.data !== 'string' || !source.data.length) return false;
+  } else if (source.type === 'blob') {
+    if (source.data !== undefined || typeof source.digest !== 'string' || !source.digest.length ||
+        !Number.isSafeInteger(source.size) || source.size <= 0) return false;
+  } else {
+    return false;
+  }
+  if (source.mediaType === 'audio/pcm') {
+    return Number.isInteger(source.sampleRate) && source.sampleRate >= 8000 && source.sampleRate <= 48000;
+  }
+  return source.sampleRate === undefined &&
+    ['audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/webm', 'audio/ogg'].includes(source.mediaType);
+}
+
 function isValidContent(v) {
   if (typeof v === 'string') return true;
   if (!Array.isArray(v)) return false;
   return v.every((part) => {
     if (!isPlainObject(part)) return false;
     if (part.type === 'text') return typeof part.text === 'string';
+    if (part.type === 'audio') {
+      return (part.filename === undefined || typeof part.filename === 'string') && isAudioSource(part.source);
+    }
     if (part.type === 'image' || part.type === 'file') return isPlainObject(part.source) && typeof part.source.type === 'string';
     return false;
   });

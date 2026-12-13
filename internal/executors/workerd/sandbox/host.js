@@ -108,8 +108,14 @@ class Connection {
     if (message.t === 'part') return void this.#parts.push(message.d);
     if (message.t === 'last') {
       this.#parts.push(message.d);
-      message = JSON.parse(this.#parts.join(''));
+      const text = this.#parts.join('');
       this.#parts = [];
+      message = JSON.parse(text);
+      // RPC can serialize at most 32 MiB. A Response transfers its body as a
+      // stream, leaving room for clips up to the inline audio limit.
+      if (message.t === 'call' && message.op?.op === 'input.handle' && text.length >= 16 * 1024 * 1024) {
+        message.op = Response.json(message.op);
+      }
     }
     switch (message.t) {
       case 'ping':
@@ -205,7 +211,7 @@ class Connection {
         t === 'inspect'
           ? await entrypoint.describe()
           : await entrypoint.call(op, context, new CallHost(this, id, cancelPromise));
-      this.send({ t: 'result', id, result });
+      this.send({ t: 'result', id, result: result instanceof Response ? await result.json() : result });
     } catch (error) {
       if ((generations.get(key) ?? 0) !== generation) return this.send({ t: 'needCode', id });
       const unloadable =

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 )
@@ -476,11 +477,12 @@ func compactAtFor(prov providers.ModelProvider, threshold int) int {
 // --- Multimodal ContentPart Persistence & Hydration ([HAR-022]) ---
 
 type incomingMediaSource struct {
-	Type      string `json:"type"`
-	URL       string `json:"url,omitempty"`
-	MediaType string `json:"mediaType,omitempty"`
-	Data      string `json:"data,omitempty"`
-	Digest    string `json:"digest,omitempty"`
+	SampleRate int    `json:"sampleRate,omitempty"`
+	Type       string `json:"type"`
+	URL        string `json:"url,omitempty"`
+	MediaType  string `json:"mediaType,omitempty"`
+	Data       string `json:"data,omitempty"`
+	Digest     string `json:"digest,omitempty"`
 }
 
 type incomingContentPart struct {
@@ -488,13 +490,67 @@ type incomingContentPart struct {
 	Source *incomingMediaSource `json:"source,omitempty"`
 }
 
-func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw json.RawMessage) (string, []protocol.ContentPart) {
+// storeAudio accepts flat bundle parts and the SDK's nested source. Persist only
+// the link and playback metadata. Never fall back to showing base64 as text.
+func (h *Harness) storeAudio(ctx context.Context, actorID string, rp incomingContentPart) (protocol.ContentPart, error) {
+	p := rp.ContentPart
+	if src := rp.Source; src != nil {
+		if p.Data != "" || p.Blob != "" || p.MediaType != "" || p.SampleRate != 0 || src.URL != "" {
+			return protocol.ContentPart{}, fmt.Errorf("expected a single audio source")
+		}
+		p.MediaType, p.SampleRate = src.MediaType, src.SampleRate
+		switch {
+		case src.Type == "base64" && src.Digest == "":
+			p.Data = src.Data
+		case src.Type == "blob" && src.Data == "":
+			p.Blob = src.Digest
+		default:
+			return protocol.ContentPart{}, fmt.Errorf("audio requires base64 data or an actor blob")
+		}
+	}
+	if p.URL != "" || (p.Blob == "") == (p.Data == "") {
+		return protocol.ContentPart{}, fmt.Errorf("audio requires exactly one of base64 data or an actor blob")
+	}
+	if p.Blob != "" {
+		if h.blobs == nil || !h.actorOwnsBlob(ctx, actorID, p.Blob) {
+			return protocol.ContentPart{}, fmt.Errorf("audio blob unavailable")
+		}
+		raw, err := h.blobs.Get(ctx, p.Blob)
+		if err != nil {
+			return protocol.ContentPart{}, fmt.Errorf("audio blob unavailable")
+		}
+		if err := kit.ValidateAudio(p.MediaType, p.SampleRate, len(raw)); err != nil {
+			return protocol.ContentPart{}, err
+		}
+	} else {
+		raw, err := kit.DecodeAudio(p.MediaType, p.SampleRate, p.Data)
+		if err != nil {
+			return protocol.ContentPart{}, err
+		}
+		p.Blob, err = h.actors.PutActorBlob(ctx, actorID, p.MediaType, raw)
+		if err != nil {
+			return protocol.ContentPart{}, fmt.Errorf("could not store audio: %w", kit.ErrUnavailable)
+		}
+	}
+	return protocol.ContentPart{Type: "audio", Blob: p.Blob, MediaType: p.MediaType, SampleRate: p.SampleRate, Filename: p.Filename}, nil
+}
+
+func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw json.RawMessage) (string, []protocol.ContentPart, error) {
 	var rawParts []incomingContentPart
 	if err := json.Unmarshal(raw, &rawParts); err == nil && len(rawParts) > 0 && isValidIncomingContentParts(rawParts) {
 		var textLines []string
 		stored := make([]protocol.ContentPart, 0, len(rawParts))
 		for _, rp := range rawParts {
 			p := rp.ContentPart
+			if p.Type == "audio" {
+				clip, err := h.storeAudio(ctx, actorID, rp)
+				if err != nil {
+					return "", nil, err
+				}
+				stored = append(stored, clip)
+				textLines = append(textLines, fmt.Sprintf("[audio: %s blob=%s]", clip.MediaType, clip.Blob))
+				continue
+			}
 			// Unpack SDK MediaSource ({ type: 'image'|'file', source: { type: 'base64'|'url'|'blob', ... } }).
 			if rp.Source != nil {
 				switch rp.Source.Type {
@@ -555,15 +611,22 @@ func (h *Harness) parseContentParts(ctx context.Context, actorID string, raw jso
 				textLines = append(textLines, fmt.Sprintf("[%s: %s blob=%s]", cp.Type, label, cp.Blob))
 			}
 		}
-		return strings.Join(textLines, "\n"), stored
+		return strings.Join(textLines, "\n"), stored, nil
 	}
-	return formatContentJSON(raw), nil
+	// Even if a malformed field prevented decoding the part, an audio array
+	// must never become a plain JSON message containing the recording.
+	for _, p := range rawParts {
+		if p.Type == "audio" {
+			return "", nil, fmt.Errorf("malformed audio content")
+		}
+	}
+	return formatContentJSON(raw), nil, nil
 }
 
 func isValidIncomingContentParts(parts []incomingContentPart) bool {
 	for _, p := range parts {
 		switch p.Type {
-		case "text", "image", "file":
+		case "text", "image", "file", "audio":
 		default:
 			return false
 		}
@@ -580,36 +643,24 @@ func (h *Harness) hydratePartsForProvider(ctx context.Context, actorID string, p
 		switch p.Type {
 		case "text":
 			out = append(out, p)
-		case "image":
-			if !modelTakes(target, model, protocol.InputImage) {
-				out = append(out, protocol.ContentPart{
-					Type: "text",
-					Text: fmt.Sprintf("[image %s omitted: %s does not support images]", p.Filename, model),
-				})
+		case "image", "file", "audio":
+			if !modelTakes(target, model, protocol.InputKind(p.Type)) {
+				kind := p.Type + "s"
+				if p.Type == "audio" {
+					kind = "audio"
+				}
+				out = append(out, protocol.ContentPart{Type: "text", Text: fmt.Sprintf("[%s omitted: %s does not support %s]", strings.TrimSpace(p.Type+" "+p.Filename), model, kind)})
 				continue
 			}
-			hydrated := p
-			if hydrated.Data == "" && hydrated.Blob != "" && h.blobs != nil && h.actorOwnsBlob(ctx, actorID, hydrated.Blob) {
-				if raw, err := h.blobs.Get(ctx, hydrated.Blob); err == nil {
-					hydrated.Data = base64.StdEncoding.EncodeToString(raw)
+			if p.Data == "" && p.Blob != "" && h.blobs != nil && h.actorOwnsBlob(ctx, actorID, p.Blob) {
+				if raw, err := h.blobs.Get(ctx, p.Blob); err == nil {
+					p.Data = base64.StdEncoding.EncodeToString(raw)
 				}
 			}
-			out = append(out, hydrated)
-		case "file":
-			if !modelTakes(target, model, protocol.InputFile) {
-				out = append(out, protocol.ContentPart{
-					Type: "text",
-					Text: fmt.Sprintf("[file %s omitted: %s does not support files]", p.Filename, model),
-				})
-				continue
+			if p.Type == "audio" && p.Data == "" {
+				p = protocol.ContentPart{Type: "text", Text: "[audio omitted: blob unavailable]"}
 			}
-			hydrated := p
-			if hydrated.Data == "" && hydrated.Blob != "" && h.blobs != nil && h.actorOwnsBlob(ctx, actorID, hydrated.Blob) {
-				if raw, err := h.blobs.Get(ctx, hydrated.Blob); err == nil {
-					hydrated.Data = base64.StdEncoding.EncodeToString(raw)
-				}
-			}
-			out = append(out, hydrated)
+			out = append(out, p)
 		}
 	}
 	return out

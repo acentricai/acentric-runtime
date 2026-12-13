@@ -147,7 +147,7 @@ interface Machine {
 
 ---
 
-### `Content`, `ContentPart` & `MediaSource`
+### `Content`, `ContentPart`, `MediaSource` & `AudioSource`
 
 ```ts
 type Reasoning = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -158,13 +158,29 @@ type MediaSource =
   | { readonly type: 'blob'; readonly digest: string; readonly mediaType: string; readonly size: number }
   | { readonly type: 'file_id'; readonly id: string };
 
+type AudioSource =
+  (
+    | { readonly type: 'base64'; readonly data: string }
+    | { readonly type: 'blob'; readonly digest: string; readonly size: number }
+  ) &
+  (
+    | { readonly mediaType: 'audio/wav' | 'audio/mpeg' | 'audio/mp4' | 'audio/webm' | 'audio/ogg'; readonly sampleRate?: never }
+    | { readonly mediaType: 'audio/pcm'; readonly sampleRate: number }
+  );
+
 type ContentPart =
+  | { readonly type: 'audio'; readonly source: AudioSource; readonly filename?: string }
   | { readonly type: 'text'; readonly text: string }
   | { readonly type: 'image'; readonly source: MediaSource }
   | { readonly type: 'file'; readonly source: MediaSource; readonly filename?: string };
 
 type Content = string | readonly ContentPart[];
 ```
+
+Use plain base64 without a data URL prefix, or reference a blob already linked to the actor.
+Raw PCM requires mono signed 16-bit little-endian samples and an integer `sampleRate` from
+8,000 to 48,000 Hz. Only `openai` with `gpt-6.3-astra` receives recordings. Other models
+receive a text placeholder.
 
 ---
 

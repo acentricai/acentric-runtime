@@ -113,7 +113,10 @@ func (h *Harness) drainMailboxToMessages(ctx context.Context, actor *ActorRecord
 			})
 			var parts []protocol.ContentPart
 			if callErr == nil && outcome.OK {
-				text, parts = h.parseContentParts(ctx, actor.ID, outcome.Value)
+				text, parts, err = h.parseContentParts(ctx, actor.ID, outcome.Value)
+				if err != nil {
+					return err
+				}
 			}
 			wrapped := fmt.Sprintf("<input type=%q at=%q>\n%s\n</input>", in.Type, ts, text)
 			payload := map[string]any{"type": in.Type, "text": wrapped}
@@ -170,7 +173,13 @@ func (h *Harness) handleInput(ctx context.Context, actor *ActorRecord, agent *ag
 		}
 		return nil, fmt.Errorf("%w: %s", kit.ErrInvalidInput, msg)
 	}
-	text, parts := h.parseContentParts(ctx, actor.ID, outcome.Value)
+	text, parts, err := h.parseContentParts(ctx, actor.ID, outcome.Value)
+	if err != nil {
+		if errors.Is(err, kit.ErrUnavailable) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", kit.ErrInvalidInput, err)
+	}
 	return json.Marshal(map[string]any{"text": text, "parts": parts})
 }
 func (h *Harness) generateWithRetry(ctx context.Context, prov providers.ModelProvider, req providers.GenerateRequest) (providers.GenerateResult, error) {

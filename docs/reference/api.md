@@ -15,7 +15,8 @@ one actor) and what it may do in it; one that may not is answered `403 forbidden
 curl -sS "$URL/v1/agents" -H "Authorization: Bearer $KEY"
 ```
 
-A request's body is JSON, with `content-type: application/json`, of at most 25 MiB. Times are
+Send JSON with `content-type: application/json`. The body limit is 51 MiB for
+`POST /v1/actors/{actor}/inputs` and 25 MiB for other JSON requests. Times are
 milliseconds since 1970 (`createdAt`), and lengths of time are given in milliseconds too
 (`everyMs`) unless a field says otherwise.
 

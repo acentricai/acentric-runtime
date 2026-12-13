@@ -18,7 +18,7 @@ Pass either an API key or an owner session cookie:
 
 ## Conventions
 
-- **Content-Type:** `application/json` (max request body: `25 MiB`; machine file upload chunks: `8 MiB`).
+- **Content-Type:** `application/json` with a `51 MiB` limit for actor inputs and `25 MiB` for other JSON bodies. Machine file upload chunks allow `8 MiB`.
 - **Timestamps & durations:** Unix milliseconds (`int64`, e.g. `createdAt`, `expiresAt`, `everyMs`, `durationMs`) unless a parameter explicitly specifies seconds (e.g. `wait`, `timeout`, `idleTimeoutSeconds`).
 - **Unknown JSON fields:** Rejected with `400 invalid_request`.
 - **Request ID:** Every response includes `X-Request-Id`, matching `error.requestId` on failures.

@@ -430,9 +430,13 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 	// ChatGPT plan preview constraints: stream:true, store:false, no max_output_tokens/metadata/temperature.
 	// A plan's calls take neither a compaction_trigger item nor a configuration_update: its
 	// conversations are compacted on the server, at the least threshold, when asked.
+	input, err := openai.BuildInput(req, m, true)
+	if err != nil {
+		return providers.GenerateResult{}, err
+	}
 	payload := map[string]any{
 		"model":  model,
-		"input":  openai.BuildInput(req, true),
+		"input":  input,
 		"stream": true,
 	}
 	for k, v := range openai.ReasoningOptions(req, m) {
