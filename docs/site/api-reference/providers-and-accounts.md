@@ -52,6 +52,8 @@ description: Endpoints for listing enabled model providers, managing API-key acc
 }
 ```
 
+A model with `reasoning.persistent: true` accepts `reasoningMode: "persistent"`. Only OpenAI GPT-6.3 Astra advertises this capability.
+
 ### `Account`
 
 ```json

@@ -14,6 +14,7 @@ import (
 
 // stepContext is what one model call of an actor is made with ([HAR-023]).
 type stepContext struct {
+	turn         *ActorTurnRecord
 	rc           resolvedCredential
 	systemPrompt string
 	// tools is what the model may call now. sendTools is the call's own tools: tools, or those
@@ -82,11 +83,11 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *agen
 		st.toolsInPlace = changer
 		var sent []providers.ToolSpec
 		if state.Provider == desc.ID && state.Tools != "" && json.Unmarshal([]byte(state.Tools), &sent) == nil &&
-			computePromptFingerprint(st.systemPrompt, sent, st.webSearch, video) == state.Fingerprint {
+			computePromptFingerprint(st.systemPrompt, sent, st.webSearch, video, actor.Model.ReasoningMode) == state.Fingerprint {
 			st.sendTools = sent
 		}
 	}
-	fingerprint := computePromptFingerprint(st.systemPrompt, st.sendTools, st.webSearch, video)
+	fingerprint := computePromptFingerprint(st.systemPrompt, st.sendTools, st.webSearch, video, actor.Model.ReasoningMode)
 	nextSeq := st.view.nextSeq
 	from := state.ReasoningFrom
 	if state.Provider != "" && state.Provider != desc.ID {
@@ -108,7 +109,9 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *agen
 	}
 	// Where its level was changed in its conversation, the call's own stays what it was until
 	// a compaction or a switch of provider ([HAR-033]).
-	st.reasoning.Sent = state.Sent
+	if actor.Model.ReasoningMode == "" {
+		st.reasoning.Sent = state.Sent
+	}
 	if st.toolsInPlace != nil {
 		sent, err := json.Marshal(st.sendTools)
 		if err != nil {
@@ -404,9 +407,23 @@ func (h *Harness) askCompaction(ctx context.Context, actor *ActorRecord, prov pr
 	req.BaseURL = st.rc.BaseURL
 	req.Model = actor.Model.ID
 	req.Reasoning = st.level(actor)
+	if st.turn != nil {
+		req.DeadlineMs = st.turn.DeadlineMs
+	}
+	// Only native compaction continues the conversation. A standalone summary
+	// still observes the local cutoff, but cannot open a new reasoning window.
+	if req.Compact {
+		req.ReasoningMode = actor.Model.ReasoningMode
+	}
 	start := h.now()
 	res, err := h.generateWithRetry(ctx, prov, req)
 	h.recordModelUsage(context.Background(), actor, st.rc, "compaction", res, err, h.now().Sub(start).Milliseconds())
+	if res.StopReason == providers.StopDeadline {
+		return res, deadlineError()
+	}
+	if err == nil && st.turn != nil && st.turn.tightenDeadline(res.DeadlineMs) {
+		err = h.store.PutActorTurn(context.Background(), *st.turn)
+	}
 	return res, err
 }
 

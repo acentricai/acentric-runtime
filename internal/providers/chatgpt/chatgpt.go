@@ -417,6 +417,9 @@ func (p *Provider) EndAccount(ctx context.Context, credBytes []byte) error {
 }
 
 func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) (providers.GenerateResult, error) {
+	if req.ReasoningMode != "" {
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "ChatGPT does not support persistent reasoning"}
+	}
 	if req.CacheRetention != "" {
 		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "ChatGPT cannot be asked how long to keep its cache"}
 	}

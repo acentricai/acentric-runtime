@@ -672,7 +672,7 @@ func buildBundleContext(agent *agents.AgentRecord, actor *ActorRecord) protocol.
 	return protocol.BundleContext{
 		Agent:         protocol.BundleAgentRef{ID: agent.ID, Name: agent.Name},
 		Actor:         protocol.BundleActorRef{ID: actor.ID, Name: actor.Name, ExternalID: actor.ExternalID},
-		Model:         protocol.BundleModelRef{Provider: actor.Model.Provider, ID: actor.Model.ID, Reasoning: actor.Model.Reasoning},
+		Model:         protocol.BundleModelRef{Provider: actor.Model.Provider, ID: actor.Model.ID, Reasoning: actor.Model.Reasoning, ReasoningMode: actor.Model.ReasoningMode},
 		Configuration: actor.Configuration,
 		Machine:       mach,
 	}

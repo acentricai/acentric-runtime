@@ -37,6 +37,8 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 | `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | yes | yes |
 | `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | yes | yes |
 
+`gpt-6.3-astra` supports `reasoning.persistent`.
+
 | Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
 | --- | --- | --- | --- | --- | --- |
 | `gpt-6.3-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
@@ -96,7 +98,15 @@ no per-read fee. Models without video receive neither calls nor outputs.
 
 ### Reasoning comes back sealed
 
-Every call sends `reasoning: {effort, summary: "auto", context: "all_turns"}` and asks for
+[Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+is available on GPT-6.3 Astra with an API key. With `reasoningMode: "persistent"`,
+send `reasoning: {experimental: {persistent: {deadline: "24h"}}}` and the hosted
+`clock` tool on each turn request and native compaction. Keep stateless HTTP and encrypted reasoning. Replay
+`reasoning_deadline`, `current_time_reminder`, `clock_call` and `clock_call_output`
+in order. The returned UTC cutoff survives compaction and tool work under [HAR-035].
+Do not send a configuration update to extend it.
+
+Each fixed-level call sends `reasoning: {effort, summary: "auto", context: "all_turns"}` and asks for
 `reasoning.encrypted_content`. A reasoning item is sent back as it came, with the call that
 followed it.
 

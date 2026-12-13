@@ -7,6 +7,24 @@ export type Json = JsonPrimitive | readonly Json[] | JsonObject;
 export type JsonObject = { readonly [key: string]: Json };
 
 export type Reasoning = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+type PersistentModel = {
+  readonly provider: 'openai';
+  readonly id: 'gpt-6.3-astra';
+  readonly reasoningMode: 'persistent';
+  readonly reasoning?: never;
+};
+type ActorModel = PersistentModel | {
+  readonly provider: string;
+  readonly id: string;
+  readonly reasoning: Reasoning;
+  readonly reasoningMode?: never;
+};
+type SpawnModel<P extends string> = ('openai' extends P ? PersistentModel : never) | {
+  readonly provider: P;
+  readonly id: string;
+  readonly reasoning?: Reasoning;
+  readonly reasoningMode?: never;
+};
 
 export interface StandardSchemaIssue {
   readonly message: string;
@@ -107,7 +125,7 @@ export interface Context<
 > {
   readonly agent: { readonly id: string; readonly name: string };
   readonly actor: { readonly id: string; readonly name: string | null; readonly externalId: string | null };
-  readonly model: { readonly provider: string; readonly id: string; readonly reasoning: Reasoning };
+  readonly model: ActorModel;
   readonly configuration: TConfig;
   readonly machine: TMachine;
   readonly secrets: { get(name: TSecrets): Promise<string> };
@@ -117,7 +135,7 @@ export interface Context<
 export interface InstructionsContext<TConfig = undefined, M extends boolean = false> {
   readonly agent: { readonly id: string; readonly name: string };
   readonly actor: { readonly id: string; readonly name: string | null; readonly externalId: string | null };
-  readonly model: { readonly provider: string; readonly id: string; readonly reasoning: Reasoning };
+  readonly model: ActorModel;
   readonly configuration: TConfig;
   readonly machine: M extends true ? { readonly id: string; readonly cwd: string } : null;
 }
@@ -150,11 +168,7 @@ export interface Input<
 }
 
 export interface SpawnedActor {
-  readonly model: {
-    readonly provider: string;
-    readonly id: string;
-    readonly reasoning?: Reasoning;
-  };
+  readonly model: SpawnModel<string>;
   readonly configuration?: JsonObject;
   readonly machine?: ActorMachine | null;
   readonly secrets?: { readonly [name: string]: string };
@@ -267,7 +281,7 @@ export type CreateActorOf<A> = A extends Agent<infer P, infer M, infer TSecrets,
       readonly name?: string;
       readonly externalId?: string;
       readonly version?: number;
-      readonly model: { readonly provider: P; readonly id: string; readonly reasoning?: Reasoning };
+      readonly model: SpawnModel<P>;
       readonly accounts?: { readonly [provider: string]: string };
       readonly configuration?: TConfigSchema extends StandardSchema<any, infer CI> ? CI : never;
       readonly machine?: M extends true ? ActorMachine : never;

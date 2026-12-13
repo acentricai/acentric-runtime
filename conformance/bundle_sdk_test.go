@@ -106,6 +106,10 @@ const agent = new Agent({
       schema: objSchema({ topic: { type: 'string' } }, { topic: { type: 'string' } }),
       create: async ({ topic }) => ({ model: { provider: 'anthropic', id: 'claude-sonnet-5-5' }, configuration: { topic } }),
     },
+    inherit_model: {
+      description: 'Reuse the actor model',
+      create: (_, context) => ({ model: context.model }),
+    },
     bare: {
       description: 'Given no model',
       create: () => ({ configuration: {} }),
@@ -168,6 +172,11 @@ assert.deepEqual(inputRes, { ok: true, value: 'Ticket from sam@example.com' });
 
 const subRes = await entry.call({ op: 'subagent.create', alias: 'researcher', params: { topic: 'billing' } }, ctx, host, new AbortController().signal);
 assert.deepEqual(subRes, { ok: true, value: { model: { provider: 'anthropic', id: 'claude-sonnet-5-5' }, configuration: { topic: 'billing' } } });
+const persistent = { provider: 'openai', id: 'gpt-6.3-astra', reasoningMode: 'persistent' };
+const inheritModel = (model) => entry.call({ op: 'subagent.create', alias: 'inherit_model', params: {} }, { ...ctx, model }, host, new AbortController().signal);
+assert.deepEqual(await inheritModel(persistent), { ok: true, value: { model: persistent } });
+assert.equal((await inheritModel({ ...persistent, reasoning: 'max' })).ok, false);
+assert.equal((await inheritModel({ ...persistent, reasoningMode: 'unknown' })).ok, false);
 const bareRes = await entry.call({ op: 'subagent.create', alias: 'bare', params: {} }, ctx, host, new AbortController().signal);
 assert.equal(bareRes.ok, false);
 assert.match(bareRes.error.message, /must return a model with provider and id/);

@@ -689,19 +689,21 @@ func (h *Harness) actorOwnsBlob(ctx context.Context, actorID, digest string) boo
 // --- Reasoning-Binding Prompt Fingerprint ([HAR-023]) ---
 
 // computePromptFingerprint names what a call sends besides its conversation: the
-// instructions, offered functions and native search or video tools. The
+// instructions, offered functions, native tools and reasoning mode. The
 // same for the same ones, and another when anything of them differs.
-func computePromptFingerprint(systemPrompt string, tools []providers.ToolSpec, webSearch, video bool) string {
+func computePromptFingerprint(systemPrompt string, tools []providers.ToolSpec, webSearch, video bool, mode protocol.ReasoningMode) string {
 	payload, _ := json.Marshal(struct {
-		System    string               `json:"system"`
-		Tools     []providers.ToolSpec `json:"tools"`
-		WebSearch bool                 `json:"webSearch,omitempty"`
-		Video     bool                 `json:"video,omitempty"`
+		System    string                 `json:"system"`
+		Tools     []providers.ToolSpec   `json:"tools"`
+		WebSearch bool                   `json:"webSearch,omitempty"`
+		Video     bool                   `json:"video,omitempty"`
+		Mode      protocol.ReasoningMode `json:"reasoningMode,omitempty"`
 	}{
 		System:    systemPrompt,
 		Tools:     tools,
 		WebSearch: webSearch,
 		Video:     video,
+		Mode:      mode,
 	})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:16])

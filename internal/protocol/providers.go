@@ -148,6 +148,7 @@ func EachLevel() LevelMap {
 
 // ModelReasoning is what a model does with its reasoning, and what keeps it good.
 type ModelReasoning struct {
+	Persistent bool `json:"persistent,omitempty"`
 	// Kept says its reasoning is sent back to it with each of its answers, and it reasons on
 	// from it.
 	Kept bool `json:"kept"`
@@ -433,6 +434,10 @@ type CompleteSignInRequest struct {
 	Code string `json:"code,omitempty"`
 }
 
+type ReasoningMode string
+
+const ReasoningPersistent ReasoningMode = "persistent"
+
 // Reasoning specifies the abstract reasoning effort requested for a model turn.
 type Reasoning string
 
@@ -456,8 +461,9 @@ const (
 	FailureNetwork        FailureKind = "network"
 	// FailureStaleReasoning: the provider refused reasoning sent back to it, because what came
 	// before it is no longer what it was produced after.
-	FailureStaleReasoning FailureKind = "stale_reasoning"
-	FailureOther          FailureKind = "other"
+	FailureStaleReasoning    FailureKind = "stale_reasoning"
+	FailureReasoningDeadline FailureKind = "reasoning_deadline_exceeded"
+	FailureOther             FailureKind = "other"
 )
 
 // CostSource indicates whether a call's cost was reported by the provider or estimated.

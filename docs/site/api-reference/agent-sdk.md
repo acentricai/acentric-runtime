@@ -89,11 +89,19 @@ interface Subagent<S, TConfig, TMachine, TSecrets> {
   ) => SpawnedActor | Promise<SpawnedActor>;
 }
 
+type PersistentModel = {
+  readonly provider: 'openai';
+  readonly id: 'gpt-6.3-astra';
+  readonly reasoningMode: 'persistent';
+  readonly reasoning?: never;
+};
+
 interface SpawnedActor {
-  readonly model: {
+  readonly model: PersistentModel | {
     readonly provider: string;
     readonly id: string;
     readonly reasoning?: Reasoning; // default 'medium'
+    readonly reasoningMode?: never;
   };
   readonly configuration?: JsonObject;
   readonly machine?: ActorMachine | null; // omit to inherit parent's machine; null for none
@@ -113,7 +121,7 @@ Passed to `tool.execute`, `input.handle`, and `subagent.create`:
 interface Context<TConfig, TMachine extends Machine | null, TSecrets extends string> {
   readonly agent: { readonly id: string; readonly name: string };
   readonly actor: { readonly id: string; readonly name: string | null; readonly externalId: string | null };
-  readonly model: { readonly provider: string; readonly id: string; readonly reasoning: Reasoning };
+  readonly model: PersistentModel | { readonly provider: string; readonly id: string; readonly reasoning: Reasoning; readonly reasoningMode?: never };
   readonly configuration: TConfig;
   readonly machine: TMachine;
   readonly secrets: { get(name: TSecrets): Promise<string> };
@@ -127,7 +135,7 @@ Passed to synchronous `instructions(ctx)` (no `secrets`, `signal`, or file I/O):
 interface InstructionsContext<TConfig, M extends boolean> {
   readonly agent: { readonly id: string; readonly name: string };
   readonly actor: { readonly id: string; readonly name: string | null; readonly externalId: string | null };
-  readonly model: { readonly provider: string; readonly id: string; readonly reasoning: Reasoning };
+  readonly model: PersistentModel | { readonly provider: string; readonly id: string; readonly reasoning: Reasoning; readonly reasoningMode?: never };
   readonly configuration: TConfig;
   readonly machine: M extends true ? { readonly id: string; readonly cwd: string } : null;
 }

@@ -41,7 +41,7 @@ A **model account** (`acc_...`) is either an API key added via `POST /v1/account
 
 ## Reasoning efforts & mid-conversation changes
 
-Every actor specifies a normalized reasoning effort in `model.reasoning`:
+For fixed reasoning effort, set `model.reasoning` to one of these levels.
 
 `low` · `medium` · `high` · `xhigh` · `max`
 
@@ -54,13 +54,35 @@ When you change an actor's reasoning effort while `idle` (`PATCH /v1/actors/{act
 
 ---
 
+## Persistent reasoning on GPT-6.3 Astra
+
+For long tasks on the OpenAI API, create the actor with this model or send the same body to `PATCH /v1/actors/{actor}` while it is idle.
+
+```json
+{
+  "model": {
+    "provider": "openai",
+    "id": "gpt-6.3-astra",
+    "reasoningMode": "persistent"
+  }
+}
+```
+
+Omit `reasoning` when you set `reasoningMode`. To return to fixed effort, patch the actor with `{"model":{"reasoning":"high"}}`. Choose a fixed effort when switching to ChatGPT or another model.
+
+The runtime sends the [hosted clock and persistent reasoning settings](https://developers.openai.com/api/docs/guides/persistent-reasoning) with `store: false`. It saves the replay history locally. Tools, retries, compaction and restarts share the turn's 24-hour window. The actor can finish earlier. A step already underway can finish after the cutoff.
+
+You can interrupt the turn as usual. If time runs out, `lastTurn.end` is `failed` and `lastTurn.reason` is `reasoning_deadline_exceeded`. Inspect prior tool results before sending a new input, especially if a tool could have made an external change. The runtime keeps expired work in the message log and leaves it out of future model requests.
+
+---
+
 ## Prompt caching & reasoning continuity
 
 Acentric is engineered to keep prompt caches hot on long-running actors:
 
 - **Cache-stable scaffold:** System instructions never embed ticking clocks, live task lists, or mutable MCP schemas.
 - **Reasoning preservation:** Model reasoning blocks (including Anthropic adaptive thinking signatures and OpenAI encrypted reasoning items) are persisted and sent back across turns and native compactions.
-- **Reasoning watermark:** Every assistant message records a SHA-256 fingerprint of `(systemPrompt, offeredTools, webSearch)`. For models whose reasoning signatures are cryptographically bound to prior prompts/tools (`bindsReasoning`), changing instructions, tools, or accounts automatically advances the watermark so older reasoning is stripped cleanly (`WithoutReasoning`) without causing provider errors — and if a provider still rejects stale reasoning, Acentric retries once with the watermark advanced.
+- **Reasoning watermark:** Every assistant message records a SHA-256 fingerprint of `(systemPrompt, offeredTools, webSearch, video availability, reasoning mode)`. For models whose reasoning signatures are cryptographically bound to prior prompts/tools (`bindsReasoning`), changing instructions, tools, or accounts automatically advances the watermark so older reasoning is stripped cleanly (`WithoutReasoning`) without causing provider errors — and if a provider still rejects stale reasoning, Acentric retries once with the watermark advanced.
 
 ---
 

@@ -93,15 +93,17 @@ type ToolsChanger interface {
 
 // GenerateRequest carries a normalized model invocation to a ModelProvider.
 type GenerateRequest struct {
-	Credential   protocol.Secret
-	BaseURL      string
-	Model        string
-	SessionID    string
-	SystemPrompt string
-	Messages     []ConversationMessage
-	Tools        []ToolSpec
-	Reasoning    protocol.Reasoning
-	WebSearch    bool
+	Credential    protocol.Secret
+	BaseURL       string
+	Model         string
+	SessionID     string
+	SystemPrompt  string
+	Messages      []ConversationMessage
+	Tools         []ToolSpec
+	Reasoning     protocol.Reasoning
+	ReasoningMode protocol.ReasoningMode
+	DeadlineMs    int64 // Guard each attempt against the durable turn cutoff.
+	WebSearch     bool
 	// AllowedTools, when not nil, names the only tools the model may call, of Tools and those
 	// added in the conversation: none when it is empty. Web search stays as WebSearch says.
 	AllowedTools []string
@@ -153,6 +155,7 @@ type StopReason string
 const (
 	StopEnd       StopReason = "stop"
 	StopLength    StopReason = "length"
+	StopDeadline  StopReason = "reasoning_deadline_exceeded"
 	StopToolUse   StopReason = "tool_use"
 	StopPauseTurn StopReason = "pause_turn"
 	StopRefusal   StopReason = "refusal"
@@ -162,6 +165,7 @@ const (
 
 // GenerateResult returns the provider-native AssistantMessage plus normalized usage/cost.
 type GenerateResult struct {
+	DeadlineMs int64 // Absolute provider cutoff, zero when no timing update was returned.
 	Message    protocol.AssistantMessage
 	Usage      protocol.Usage
 	StopReason StopReason

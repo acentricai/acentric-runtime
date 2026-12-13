@@ -2,7 +2,7 @@
 // the answer is read whole. A provider that answers as a stream of events is read to the end of
 // the stream; nothing is given of it meanwhile.
 //
-// A call has no fixed timeout of the client's: it may take MaxCall when read whole, MaxStream
+// A call may take a full day for persistent reasoning, otherwise MaxCall when read whole, MaxStream
 // when it comes as a stream, and a stream is given up when it sends nothing for StreamIdle.
 package httpcall
 
@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	// MaxCall is the longest a call read whole may take.
+	// MaxCall limits ordinary requests read whole.
 	MaxCall = 15 * time.Minute
 	// MaxStream is the longest a call that comes as a stream may take.
 	MaxStream = 60 * time.Minute
@@ -59,6 +59,8 @@ type Request struct {
 	Body    any
 	// Streamed says the answer comes as a stream of events.
 	Streamed bool
+	// Persistent requests may run for a full reasoning window.
+	Persistent bool
 }
 
 // Answer is what a provider answered, read whole.
@@ -103,7 +105,9 @@ func Post(ctx context.Context, client *http.Client, req Request) (Answer, error)
 	call, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	limit := MaxCall
-	if req.Streamed {
+	if req.Persistent {
+		limit = 24 * time.Hour
+	} else if req.Streamed {
 		limit = MaxStream
 	}
 	longest := time.AfterFunc(limit, func() { stop(errLong) })

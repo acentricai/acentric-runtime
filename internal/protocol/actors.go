@@ -111,9 +111,10 @@ type TurnEnd struct {
 
 // ActorModel specifies an actor's active provider, model ID, and reasoning level.
 type ActorModel struct {
-	Provider  string    `json:"provider"`
-	ID        string    `json:"id"`
-	Reasoning Reasoning `json:"reasoning"`
+	Provider      string        `json:"provider"`
+	ID            string        `json:"id"`
+	Reasoning     Reasoning     `json:"reasoning,omitempty"`
+	ReasoningMode ReasoningMode `json:"reasoningMode,omitempty"`
 }
 
 // ActorMachine is the public machine metadata on an Actor (env contains variable names only).
@@ -213,9 +214,10 @@ type CreateActorResponse struct {
 
 // UpdateActorModel specifies partial model updates on PATCH /v1/actors/{actor}.
 type UpdateActorModel struct {
-	Provider  *string    `json:"provider,omitempty"`
-	ID        *string    `json:"id,omitempty"`
-	Reasoning *Reasoning `json:"reasoning,omitempty"`
+	Provider      *string        `json:"provider,omitempty"`
+	ID            *string        `json:"id,omitempty"`
+	Reasoning     *Reasoning     `json:"reasoning,omitempty"`
+	ReasoningMode *ReasoningMode `json:"reasoningMode,omitempty"`
 }
 
 // UpdateActorRequest is the body of PATCH /v1/actors/{actor}.

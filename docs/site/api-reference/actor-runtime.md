@@ -202,7 +202,7 @@ Re-runs a turn that ended with `lastTurn.end === "failed"`. **Auth:** `actors:se
 
 **Response `200`** — `Actor`.
 
-**Errors:** `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict` (last turn did not fail), `409 actor_busy`, `409 actor_archived`.
+**Errors:** `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict` (last turn did not fail or ended with `reasoning_deadline_exceeded`, which requires new input), `409 actor_busy`, `409 actor_archived`.
 
 ---
 

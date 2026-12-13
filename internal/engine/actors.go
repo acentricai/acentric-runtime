@@ -451,6 +451,14 @@ func (s *ActorService) UpdateActor(ctx context.Context, p protocol.Principal, ac
 			}
 			if req.Model.Reasoning != nil {
 				m.Reasoning = *req.Model.Reasoning
+				m.ReasoningMode = ""
+			}
+			if req.Model.ReasoningMode != nil {
+				if req.Model.Reasoning != nil || *req.Model.ReasoningMode != protocol.ReasoningPersistent {
+					return protocol.Actor{}, fmt.Errorf("%w: set reasoning or reasoningMode persistent", kit.ErrInvalidRequest)
+				}
+				m.ReasoningMode = *req.Model.ReasoningMode
+				m.Reasoning = ""
 			}
 			updated.Model = m
 		}
@@ -550,7 +558,7 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 		_, err = s.AppendMessage(ctx, after.ID, itemNative, data)
 		return err
 	}
-	if before.Model.Provider != after.Model.Provider {
+	if before.Model.Provider != after.Model.Provider || before.Model.ReasoningMode != after.Model.ReasoningMode {
 		// Its calls are sent with its own level again: what was kept is lost with the switch.
 		if rec, err := s.store.GetActorReasoning(ctx, after.ID); err == nil && rec.Sent != "" {
 			rec.Sent = ""
@@ -560,7 +568,7 @@ func (s *ActorService) changeLevel(ctx context.Context, before, after ActorRecor
 		} else if err != nil && !errors.Is(err, kit.ErrNotFound) {
 			return err
 		}
-		if changer == nil {
+		if changer == nil || after.Model.ReasoningMode != "" {
 			return nil
 		}
 		said, err := s.hasNative(ctx, after.ID, after.Model.Provider)
@@ -1079,7 +1087,14 @@ func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protoc
 		return fmt.Errorf("%w: model.provider and model.id are required", kit.ErrInvalidRequest)
 	}
 	switch m.Reasoning {
+	case "":
+		if m.ReasoningMode != protocol.ReasoningPersistent {
+			return fmt.Errorf("%w: choose a reasoning level or persistent reasoning", kit.ErrInvalidRequest)
+		}
 	case protocol.ReasoningLow, protocol.ReasoningMedium, protocol.ReasoningHigh, protocol.ReasoningXHigh, protocol.ReasoningMax:
+		if m.ReasoningMode != "" {
+			return fmt.Errorf("%w: cannot combine reasoning and reasoningMode", kit.ErrInvalidRequest)
+		}
 	default:
 		return fmt.Errorf("%w: invalid reasoning level %q", kit.ErrInvalidRequest, m.Reasoning)
 	}
@@ -1095,10 +1110,17 @@ func (s *ActorService) validateActorModel(def protocol.AgentDefinition, m protoc
 	}
 	if s.registry != nil {
 		if prov, ok := s.registry.Get(m.Provider); ok {
-			if _, ok := prov.Describe().Model(m.ID); !ok {
+			model, ok := prov.Describe().Model(m.ID)
+			if !ok {
 				return fmt.Errorf("%w: %q is not one of %s's models", kit.ErrInvalidRequest, m.ID, m.Provider)
 			}
+			if m.ReasoningMode == "" || model.Reasoning.Persistent {
+				return nil
+			}
 		}
+	}
+	if m.ReasoningMode != "" {
+		return fmt.Errorf("%w: %s/%s does not support persistent reasoning", kit.ErrInvalidRequest, m.Provider, m.ID)
 	}
 	return nil
 }
@@ -1233,9 +1255,10 @@ func (s *ActorService) evalInstructions(ctx context.Context, agent *agents.Agent
 		Agent: protocol.BundleAgentRef{ID: agent.ID, Name: agent.Name},
 		Actor: protocol.BundleActorRef{ID: actor.ID, Name: actor.Name, ExternalID: actor.ExternalID},
 		Model: protocol.BundleModelRef{
-			Provider:  actor.Model.Provider,
-			ID:        actor.Model.ID,
-			Reasoning: actor.Model.Reasoning,
+			Provider:      actor.Model.Provider,
+			ID:            actor.Model.ID,
+			Reasoning:     actor.Model.Reasoning,
+			ReasoningMode: actor.Model.ReasoningMode,
 		},
 		Configuration: actor.Configuration,
 		Machine:       mach,
