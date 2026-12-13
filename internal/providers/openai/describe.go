@@ -34,9 +34,8 @@ var description = Description()
 // prefix. Terra and Luna keep reasoning when the instructions or tools change. Each model
 // reads compatible reasoning after a switch (specs/providers/openai.md).
 //
-// inPlace says a level and tools change by an item in the conversation: a plan's calls take
-// neither.
-func Models(inPlace bool) []protocol.ProviderModel {
+// Only API keys support in-place changes to reasoning and tools, and audio on Astra.
+func Models(apiKey bool) []protocol.ProviderModel {
 	model := func(id, name string, price *protocol.ModelPrice, bound []protocol.Binding, reads ...string) protocol.ProviderModel {
 		m := protocol.ProviderModel{
 			ID: id, Name: name,
@@ -48,8 +47,8 @@ func Models(inPlace bool) []protocol.ProviderModel {
 				Kept:         true,
 				BoundTo:      bound,
 				ReadableFrom: reads,
-				LevelInPlace: inPlace,
-				ToolsInPlace: inPlace,
+				LevelInPlace: apiKey,
+				ToolsInPlace: apiKey,
 			},
 		}
 		if len(bound) > 0 {
@@ -57,8 +56,12 @@ func Models(inPlace bool) []protocol.ProviderModel {
 		}
 		return m
 	}
+	astra := model("gpt-6.3-astra", "GPT-6.3 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), standardTiers), protocol.BoundToAll, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna")
+	if apiKey {
+		astra.Input = append(astra.Input, protocol.InputAudio)
+	}
 	return []protocol.ProviderModel{
-		model("gpt-6.3-astra", "GPT-6.3 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), standardTiers), protocol.BoundToAll, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"),
+		astra,
 		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), ultrafastTiers), protocol.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
 		model("gpt-6.1-terra", "GPT-6.1 Terra", price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers), nil, "gpt-6.1-terra", "gpt-6-luna"),
 		model("gpt-6-luna", "GPT-6 Luna", price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers), nil, "gpt-6-luna"),

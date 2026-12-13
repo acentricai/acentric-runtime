@@ -349,7 +349,7 @@ func (s *Server) handleDeleteActorEnv(w http.ResponseWriter, r *http.Request, p 
 
 func (s *Server) handleSendInput(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	var req protocol.SendInputRequest
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSONLimit(w, r, &req, protocol.MediaEnvelopeBytes) {
 		return
 	}
 	res, err := s.deps.Actors.SendInput(r.Context(), p, r.PathValue("actor"), req)

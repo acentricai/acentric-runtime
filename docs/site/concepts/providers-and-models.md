@@ -79,7 +79,7 @@ When projecting history to the new provider, Acentric automatically:
 
 1. Translates foreign assistant messages (text + tool calls) into the target provider's native format while stripping foreign reasoning blocks.
 2. Normalizes tool-call IDs to a universal safe alphabet (`1–64` `[A-Za-z0-9_-]`) accepted by every provider.
-3. Hydrates multimodal images/files when supported, or safely downgrades them to text placeholders on text-only models.
+3. Sends images, files and audio according to the model’s `input` list. Unsupported parts become text placeholders. Audio is available on `openai` with `gpt-6.3-astra` and an API key.
 4. Projects readable native compactions (`older`) as portable `<summary>` blocks, or falls back past opaque compactions (`all`) to an earlier checkpoint or raw history.
 5. Filters provider-specific `native` control items so they are only ever sent to the provider that created them.
 

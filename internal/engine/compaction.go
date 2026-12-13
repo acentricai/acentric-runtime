@@ -37,7 +37,7 @@ const (
 	// maxCompactionTries is how many times a compaction is asked for, with a summary of less
 	// each time it is refused, before it is given up.
 	maxCompactionTries = 3
-	// mediaTokens is what a part that is not text counts as, in tokens.
+	// mediaTokens estimates a media part when its duration or dimensions are unknown.
 	mediaTokens = 1000
 	// summaryToolResultChars is how much of a tool's result the summarizer is shown.
 	summaryToolResultChars = 2000
@@ -167,6 +167,10 @@ func estimateMessageTokens(m providers.ConversationMessage) int {
 	for _, p := range m.Parts {
 		if p.Type == "text" {
 			tokens += ceilDiv(len(p.Text), 4)
+		} else if p.Type == "audio" && p.MediaType == "audio/pcm" && p.SampleRate > 0 && p.Data != "" {
+			// Mono 16-bit PCM occupies 10 context tokens per second.
+			size := len(strings.TrimRight(p.Data, "=")) * 3 / 4
+			tokens += ceilDiv(size*5, p.SampleRate)
 		} else {
 			tokens += mediaTokens
 		}

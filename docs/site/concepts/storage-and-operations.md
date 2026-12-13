@@ -90,7 +90,8 @@ A single `acentric-server` process scales vertically cleanly — idle actors con
 
 | Resource | Limit |
 | --- | --- |
-| HTTP JSON request body (including agent bundle code) | `25 MiB` |
+| Actor input JSON with all attachments | `51 MiB` |
+| Other HTTP JSON requests (including agent bundle code) | `25 MiB` |
 | Machine file read/write chunk | `8 MiB` |
 | `code` QuickJS script | `64 MiB` RAM, `10,000` tool calls total, `16` concurrent |
 | `bash` command output | `256 MiB` (terminated cleanly if exceeded) |

@@ -127,7 +127,10 @@ func (h *Harness) executeAgentBundleTool(ctx context.Context, actor *ActorRecord
 		}
 		return toolExecResult{text: "tool failed", isError: true}
 	}
-	text, parts := h.parseContentParts(ctx, actor.ID, outcome.Value)
+	text, parts, err := h.parseContentParts(ctx, actor.ID, outcome.Value)
+	if err != nil {
+		return toolExecResult{text: err.Error(), isError: true}
+	}
 	return toolExecResult{text: text, parts: parts}
 }
 

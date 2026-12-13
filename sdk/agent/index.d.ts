@@ -42,7 +42,18 @@ export type MediaSource =
   | { readonly type: 'blob'; readonly digest: string; readonly mediaType: string; readonly size: number }
   | { readonly type: 'file_id'; readonly id: string };
 
+export type AudioSource =
+  (
+    | { readonly type: 'base64'; readonly data: string }
+    | { readonly type: 'blob'; readonly digest: string; readonly size: number }
+  ) &
+  (
+    | { readonly mediaType: 'audio/wav' | 'audio/mpeg' | 'audio/mp4' | 'audio/webm' | 'audio/ogg'; readonly sampleRate?: never }
+    | { readonly mediaType: 'audio/pcm'; readonly sampleRate: number }
+  );
+
 export type ContentPart =
+  | { readonly type: 'audio'; readonly source: AudioSource; readonly filename?: string }
   | { readonly type: 'text'; readonly text: string }
   | { readonly type: 'image'; readonly source: MediaSource }
   | { readonly type: 'file'; readonly source: MediaSource; readonly filename?: string };

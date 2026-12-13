@@ -25,7 +25,7 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.3-astra` | GPT-6.3 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.3-astra` | GPT-6.3 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file, audio | low, medium, high, xhigh, max |
 | `gpt-6.2-sol` | GPT-6.2 Sol | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6.1-terra` | GPT-6.1 Terra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6-luna` | GPT-6 Luna | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
@@ -63,6 +63,22 @@ Astra and Sol bind reasoning to the instructions, tools, web search and account.
 bind it to none of these. Each model reads up to 922,000 tokens of its 1,050,000-token window.
 
 ## Requests
+
+### Audio input on GPT-6.3 Astra
+
+Only Astra on an API key takes [recordings](https://developers.openai.com/api/docs/guides/audio-understanding).
+Each becomes an `input_audio` part with a base64 data URL in `audio_url`. Raw PCM also sends
+`format: {type: "audio/pcm", sample_rate}`. No upload or remote audio URL is used.
+
+[Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)
+takes audio only in user messages. A tool result keeps its call ID and a text marker for each
+recording. The recordings follow the group of tool results in user content labeled by call ID,
+in result order and marked as untrusted data. Replaying the conversation uses the same order.
+
+A complete data URL may be at most 50 MiB. A clip may run for 20 minutes and a request may
+carry 64 MiB of decoded audio, including replay. Acentric checks PCM length and the total
+PCM bytes before sending. OpenAI checks container decoding and duration. `audio_too_large`
+is a non-retryable `invalid_request`. The runtime estimates PCM context at 600 tokens per minute and charges the provider's reported token counts once.
 
 ### Reasoning comes back sealed
 

@@ -131,8 +131,8 @@ return [
 ];
 ```
 
-- **Content-addressed Blobs:** Binary images and files (including screenshots captured via `show <file>` on a machine) are stored as content-addressed blobs linked to the actor and served via `GET /v1/actors/{actor}/blobs/{digest}`. An actor can only access blobs linked to it (`404 not_found` for any other digest).
-- **Provider capability adaptation:** When calling a model, Acentric hydrates blobs into provider-native multimodal blocks (e.g., Anthropic `image`/`document`, OpenAI `input_image`/`input_file`). If an actor later switches to a text-only model (such as Fireworks `glm-5p3`), Acentric automatically downgrades unsupported image/file parts into safe descriptive text placeholders so the conversation never breaks with a `400`.
+- **Content-addressed Blobs:** Recordings, images and files (including screenshots captured via `show <file>` on a machine) are stored as content-addressed blobs linked to the actor and served via `GET /v1/actors/{actor}/blobs/{digest}`. An actor can only access blobs linked to it (`404 not_found` for any other digest).
+- **Model changes** preserve stored attachments. Acentric sends each part in the model's native format when supported, including `input_audio` on OpenAI's `gpt-6.3-astra`. When the selected model cannot read a part, it receives a text placeholder for that part.
 
 ---
 
