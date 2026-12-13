@@ -403,55 +403,69 @@ func TestAnthropicClassifiesStaleReasoning(t *testing.T) {
 	}
 }
 
-// OpenAI is asked to compact by a trigger at the end of what it is sent, with its reasoning kept
-// out of its store and sent back encrypted.
+// Both adapters replay encrypted reasoning. OpenAI takes a trigger, ChatGPT a threshold.
 func TestOpenAICompactionTriggerKeepsEncryptedReasoning(t *testing.T) {
-
-	rt := harness.Start(t)
-	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
-	var body map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"response","model":"gpt-6.2-sol","status":"completed",
-			"output":[{"type":"compaction","id":"cmp_1","encrypted_content":"OPAQUE"}],
-			"usage":{"input_tokens":900,"output_tokens":40}}`))
-	}))
-	defer server.Close()
-
-	reasoning := protocol.AssistantMessage{Role: "assistant", Provider: "openai", Format: "openai-responses", Model: "gpt-6.2-sol",
-		Content: []map[string]any{
-			{"type": "reasoning", "id": "rs_1", "encrypted_content": "ENCRYPTED-1", "summary": []any{}},
-			{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "Done."}}},
-		}}
-	res, pErr := rt.ProviderGenerate(t, harness.GenerateParams{
-		Provider: "openai", APIKey: "oai-secret", BaseURL: server.URL, Model: "gpt-6.2-sol",
-		Reasoning: protocol.ReasoningMedium, Compact: true,
-		Messages: []harness.TurnMessage{{Role: "user", Text: "do it"}, {Role: "assistant", Assistant: &reasoning}, {Role: "user", Text: "next"}},
+	harness.Spec(t, "HAR-027")
+	api := newStandIn(t)
+	rt := harness.StartWithOptions(t, harness.RuntimeOptions{
+		ChatGPT: &harness.ChatGPTOptions{Issuer: api.server.URL, APIBaseURL: api.server.URL},
 	})
-	if pErr != nil {
-		t.Fatalf("openai compaction: %+v", pErr)
-	}
-	if body["store"] != false {
-		t.Fatalf("expected store: false, got %v", body["store"])
-	}
-	if include, _ := body["include"].([]any); len(include) != 1 || include[0] != "reasoning.encrypted_content" {
-		t.Fatalf("expected encrypted reasoning included, got %v", body["include"])
-	}
-	input, _ := body["input"].([]any)
-	if len(input) == 0 {
-		t.Fatalf("expected input, got %v", body)
-	}
-	if last, _ := input[len(input)-1].(map[string]any); last["type"] != "compaction_trigger" {
-		t.Fatalf("expected a compaction trigger last, got %v", input[len(input)-1])
-	}
-	raw, _ := json.Marshal(input)
-	if !strings.Contains(string(raw), "ENCRYPTED-1") {
-		t.Fatalf("expected the earlier reasoning sent back encrypted, got %s", raw)
-	}
-	block, ok := rt.ProviderCompacted(t, "openai", res.Message)
-	if !ok || len(block.Content) != 1 || block.Content[0]["encrypted_content"] != "OPAQUE" {
-		t.Fatalf("expected the one compaction item, got %+v %v", block, ok)
+	api.answers(func(w http.ResponseWriter, _ *http.Request, body map[string]any) {
+		fmt.Fprintf(w, `{"object":"response","model":%q,"status":"completed",
+            "output":[{"type":"compaction","id":"cmp_1","encrypted_content":"OPAQUE"}],
+            "usage":{"input_tokens":900,"output_tokens":40}}`, body["model"])
+	})
+	for _, tc := range []struct{ provider, model string }{
+		{"openai", "gpt-6.2-sol"},
+		{"openai", "gpt-6.3-astra"},
+		{"chatgpt", "gpt-6.3-astra"},
+	} {
+		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
+			provider, model := tc.provider, tc.model
+			reasoning := protocol.AssistantMessage{Role: "assistant", Provider: provider, Format: "openai-responses", Model: model,
+				Content: []map[string]any{
+					{"type": "reasoning", "id": "rs_1", "encrypted_content": "ENCRYPTED-1", "summary": []any{}},
+					{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "Done."}}},
+				}}
+			res, pErr := rt.ProviderGenerate(t, harness.GenerateParams{
+				Provider: provider, APIKey: "oai-secret", BaseURL: api.server.URL, Model: model,
+				Reasoning: protocol.ReasoningMedium, Compact: true,
+				Messages: []harness.TurnMessage{{Role: "user", Text: "do it"}, {Role: "assistant", Assistant: &reasoning}, {Role: "user", Text: "next"}},
+			})
+			if pErr != nil {
+				t.Fatalf("compaction: %+v", pErr)
+			}
+			body, _ := api.last()
+			if body["store"] != false {
+				t.Fatalf("expected store: false, got %v", body["store"])
+			}
+			if include, _ := body["include"].([]any); len(include) != 1 || include[0] != "reasoning.encrypted_content" {
+				t.Fatalf("expected encrypted reasoning included, got %v", body["include"])
+			}
+			input, _ := body["input"].([]any)
+			if len(input) == 0 {
+				t.Fatalf("expected input, got %v", body)
+			}
+			last, _ := input[len(input)-1].(map[string]any)
+			if provider == "openai" {
+				if last["type"] != "compaction_trigger" || body["context_management"] != nil {
+					t.Fatalf("expected a final compaction trigger, got %v", body)
+				}
+			} else {
+				management, _ := json.Marshal(body["context_management"])
+				if last["type"] == "compaction_trigger" || string(management) != `[{"compact_threshold":1000,"type":"compaction"}]` {
+					t.Fatalf("expected threshold compaction, got %v", body)
+				}
+			}
+			raw, _ := json.Marshal(input)
+			if !strings.Contains(string(raw), "ENCRYPTED-1") {
+				t.Fatalf("expected the earlier reasoning sent back encrypted, got %s", raw)
+			}
+			block, ok := rt.ProviderCompacted(t, provider, res.Message)
+			if !ok || len(block.Content) != 1 || block.Content[0]["encrypted_content"] != "OPAQUE" {
+				t.Fatalf("expected the one compaction item, got %+v %v", block, ok)
+			}
+		})
 	}
 }
 

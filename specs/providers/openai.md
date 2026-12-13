@@ -25,22 +25,22 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Model | Name | `contextWindow` | Reads | `maxOutput` | `input` | `levels`: low, medium, high, xhigh, max |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.2-astra` | GPT-6.2 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
+| `gpt-6.3-astra` | GPT-6.3 Astra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6.2-sol` | GPT-6.2 Sol | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6.1-terra` | GPT-6.1 Terra | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 | `gpt-6-luna` | GPT-6 Luna | 1,050,000 | 922,000 | 128,000 | text, image, file | low, medium, high, xhigh, max |
 
 | Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.2-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
+| `gpt-6.3-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
 | `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
 | `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | yes | yes |
 | `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | yes | yes |
 
 | Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
 | --- | --- | --- | --- | --- | --- |
-| `gpt-6.2-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
-| `gpt-6.2-astra` | over 272,000 | $16 | $60 | $0.8 | `30m` $20, `12h` $40 |
+| `gpt-6.3-astra` | up to 272,000 | $8 | $40 | $0.4 | `30m` $10, `12h` $20 |
+| `gpt-6.3-astra` | over 272,000 | $16 | $60 | $0.8 | `30m` $20, `12h` $40 |
 | `gpt-6.2-sol` | up to 272,000 | $2 | $10 | $0.1 | `30m` $2.5, `12h` $5 |
 | `gpt-6.2-sol` | over 272,000 | $4 | $15 | $0.2 | `30m` $5, `12h` $10 |
 | `gpt-6.1-terra` | up to 272,000 | $1 | $5 | $0.05 | `30m` $1.25, `12h` $2.5 |
@@ -50,12 +50,17 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Models | `multipliers` |
 | --- | --- |
-| `gpt-6.2-astra`, `gpt-6.2-sol` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `ultrafast` 3×; `service_tier` `ultrafast` 6× from 2027-03-01 08:00 UTC |
+| `gpt-6.3-astra` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2× |
+| `gpt-6.2-sol` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `ultrafast` 3×; `service_tier` `ultrafast` 6× from 2027-03-01 08:00 UTC |
 | `gpt-6.1-terra`, `gpt-6-luna` | `service_tier` `default` 1×; `service_tier` `priority` 2×; `service_tier` `fast` 2×; `service_tier` `flex` 0.5× |
 <!-- /values -->
 
-The 6.2 models are tied to everything a call is sent with; Terra and Luna to nothing. Of a
-context of 1,050,000 tokens, each reads at most 922,000.
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) replaces GPT-6.2 Astra
+on both OpenAI and ChatGPT. The old ID is rejected on actor creation, model changes and
+`spawn_agent` ([ACT-004](../actors.md)). There is no alias.
+
+Astra and Sol bind reasoning to the instructions, tools, web search and account. Terra and Luna
+bind it to none of these. Each model reads up to 922,000 tokens of its 1,050,000-token window.
 
 ## Requests
 
@@ -68,7 +73,7 @@ followed it.
 ### Instructions are the first developer message
 
 The system prompt goes as a `developer` message at the head of the input, not as `instructions`.
-On the 6.2 models, `instructions` would apply only to the call that sent it. A change to the
+On Astra and Sol, `instructions` would apply only to the call that sent it. A change to the
 developer message is a change to the prefix, and OpenAI drops the reasoning after it.
 
 ### A level changes in place
@@ -81,7 +86,7 @@ A tool is given with an `additional_tools` item, `role: "developer"`, at the end
 conversation. A tool is taken away with `tool_choice: {type: "allowed_tools", mode: "auto",
 tools}`, which names those the model may call, web search among them where it is on, or with
 `tool_choice: "none"` when there are none. Adding a tool to the call's own list would drop the
-reasoning on the 6.2 models.
+reasoning on Astra and Sol.
 
 ### Web search is OpenAI's own
 
@@ -96,10 +101,11 @@ stands for everything before it.
 ### An answer is priced by the tier that served it
 
 The engine asks for no tier, but an organisation can have one set for it. The answer's
-`service_tier` multiplies the price, by the model's `multipliers`. A call asked for as `priority` comes back as `fast`. Only Astra and Sol take `ultrafast`, and only
-Terra and Luna take `flex`, so each model's multipliers name only the tiers it takes, and an
-answer from another tier has no cost. A background answer says `default`, not which of its two discounts
-(0.7× and 0.6×) it had, so it is priced as `default`. The engine never asks for one.
+`service_tier` multiplies the price by the model's `multipliers`. A call asked for as `priority`
+comes back as `fast`. [Astra supports Fast](https://developers.openai.com/api/docs/guides/latest-model)
+at twice the standard rate. Only Sol takes `ultrafast`. Only Terra and Luna take `flex`. An
+answer from a tier the model does not take has no cost estimate. A background answer says
+`default` and omits its discount, so it is priced as `default`. The engine never asks for one.
 
 ## Cache
 
@@ -139,6 +145,9 @@ OpenAI never refuses reasoning: it drops what is no good without a word. So ther
 - **A missing code.** `api_key_spend_limit_exceeded` is not one of the limits we know.
 
 ## Checked with real calls
+
+These checks used the previous Astra (6.2). They do not establish which other models'
+reasoning GPT-6.3 Astra can read.
 
 On 2026-12-09, reading `input_transformations`:
 

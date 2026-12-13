@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,15 +24,71 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
+func TestAstraCatalogAndActorSelection(t *testing.T) {
+	harness.Spec(t, "ACT-004")
+	rt := harness.StartWithOptions(t, harness.RuntimeOptions{ChatGPT: &harness.ChatGPTOptions{}})
+	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
+	def := protocol.AgentDefinition{
+		Providers:    []protocol.AgentProviderDef{{ID: "openai"}, {ID: "chatgpt"}},
+		Instructions: protocol.AgentInstructionsDef{Kind: "static", Text: "Check model selection."},
+	}
+	rt.RegisterScriptedBundle("// astra", def, nil, nil, nil)
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/deployments", protocol.DeployRequest{
+		Agent: "astra", Manifest: protocol.DeploymentManifest{Protocol: 1, SDK: "0.0.1"}, Code: "// astra",
+	}, "", nil)
+
+	for _, provider := range []string{"openai", "chatgpt"} {
+		t.Run(provider, func(t *testing.T) {
+			var p protocol.Provider
+			rt.GetJSON(t, "/v1/providers/"+provider, &p)
+			var ids []string
+			for _, m := range p.Models {
+				ids = append(ids, m.ID)
+			}
+			if !slices.Equal(ids, []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}) {
+				t.Fatalf("unexpected catalog: %v", ids)
+			}
+			m := p.Models[0]
+			if m.Name != "GPT-6.3 Astra" || m.ContextWindow != 1_050_000 || m.MaxInput != 922_000 || m.MaxOutput != 128_000 ||
+				!slices.Equal(m.Input, []protocol.InputKind{"text", "image", "file"}) {
+				t.Fatalf("unexpected Astra description: %+v", m)
+			}
+			if !m.Reasoning.Kept || !m.Reads(m.ID) || m.Reads("gpt-6.2-astra") ||
+				m.Reasoning.LevelInPlace != (provider == "openai") || m.Reasoning.ToolsInPlace != (provider == "openai") {
+				t.Fatalf("unexpected reasoning: %+v", m.Reasoning)
+			}
+
+			const path = "/v1/agents/astra/actors"
+			req := protocol.CreateActorRequest{Model: protocol.ActorModel{Provider: provider, ID: "gpt-6.2-astra", Reasoning: protocol.ReasoningMedium}}
+			var env protocol.ErrorEnvelope
+			resp := rt.DoJSON(t, rt.Client, http.MethodPost, path, req, "", &env)
+			if resp.StatusCode != http.StatusBadRequest || env.Error.Code != protocol.ErrInvalidRequest {
+				t.Fatalf("create with retired model: %d %+v", resp.StatusCode, env)
+			}
+			req.Model.ID = m.ID
+			var created protocol.CreateActorResponse
+			resp = rt.DoJSON(t, rt.Client, http.MethodPost, path, req, "", &created)
+			if resp.StatusCode != http.StatusCreated || created.Actor.Model != req.Model {
+				t.Fatalf("create with Astra: %d %+v", resp.StatusCode, created.Actor.Model)
+			}
+			patch := protocol.UpdateActorRequest{Model: &protocol.UpdateActorModel{ID: str("gpt-6.2-astra")}}
+			env = protocol.ErrorEnvelope{}
+			resp = rt.DoJSON(t, rt.Client, http.MethodPatch, "/v1/actors/"+created.Actor.ID, patch, "", &env)
+			if resp.StatusCode != http.StatusBadRequest || env.Error.Code != protocol.ErrInvalidRequest {
+				t.Fatalf("switch to retired model: %d %+v", resp.StatusCode, env)
+			}
+		})
+	}
+}
+
 func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 
 	rt := harness.Start(t)
 	rt.SetupOwner(t, "owner@example.com", "strong-password-1")
 
-	// 1. Verify Anthropic & OpenAI model catalogs mirror the old repo verbatim.
-	var anthProv, oaiProv protocol.Provider
+	// 1. Check the Anthropic catalog.
+	var anthProv protocol.Provider
 	rt.GetJSON(t, "/v1/providers/anthropic", &anthProv)
-	rt.GetJSON(t, "/v1/providers/openai", &oaiProv)
 
 	if len(anthProv.Models) != 4 {
 		t.Fatalf("unexpected anthropic catalog: len=%d", len(anthProv.Models))
@@ -40,16 +97,6 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 	for i, id := range wantAnth {
 		if anthProv.Models[i].ID != id {
 			t.Fatalf("anthropic model[%d]: want %s got %s", i, id, anthProv.Models[i].ID)
-		}
-	}
-
-	if len(oaiProv.Models) != 4 {
-		t.Fatalf("unexpected openai catalog: len=%d", len(oaiProv.Models))
-	}
-	wantOAI := []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}
-	for i, id := range wantOAI {
-		if oaiProv.Models[i].ID != id {
-			t.Fatalf("openai model[%d]: want %s got %s", i, id, oaiProv.Models[i].ID)
 		}
 	}
 
@@ -120,6 +167,31 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 		t.Fatalf("expected openai long-context flex + search cost=$0.2525, got %+v", oaiRes.Usage.Cost)
 	}
 
+	t.Run("Astra prices the whole prompt above 272000 tokens", func(t *testing.T) {
+		api := newStandIn(t)
+		for _, tc := range []struct {
+			input int
+			usd   float64
+		}{
+			{272000, (268000*8 + 1000*0.4 + 1000*10 + 2000*20 + 100*40) / 1e6},
+			{272001, (268001*16 + 1000*0.8 + 1000*20 + 2000*40 + 100*60) / 1e6},
+		} {
+			api.answers(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+				fmt.Fprintf(w, `{"object":"response","model":"gpt-6.3-astra","status":"completed","output":[],
+                    "usage":{"input_tokens":%d,"output_tokens":100,"input_tokens_details":{
+                        "cached_tokens":1000,"cache_write_tokens":3000,
+                        "cache_write_tokens_details":{"ttl_30m_tokens":1000,"ttl_12h_tokens":2000}}}}`, tc.input)
+			})
+			res, pe := rt.ProviderGenerate(t, harness.GenerateParams{
+				Provider: "openai", APIKey: "k", BaseURL: api.server.URL, Model: "gpt-6.3-astra",
+				Messages: []harness.TurnMessage{{Role: "user", Text: "hello"}},
+			})
+			if pe != nil || res.Usage.Cost == nil || math.Abs(res.Usage.Cost.USD-tc.usd) > 1e-12 {
+				t.Fatalf("%d tokens: want $%v, got %+v, error %+v", tc.input, tc.usd, res.Usage.Cost, pe)
+			}
+		}
+	})
+
 	t.Run("An answer is priced by the tier that served it", func(t *testing.T) {
 		var answer string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +201,7 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 		defer srv.Close()
 		// gpt-6.2-sol: in=2, out=10 -> 1,000 in and 100 out is $0.003 at the standard price.
 		const standard = (1000*2.0 + 100*10.0) / 1e6
+		const astra = (1000*8.0 + 100*40.0) / 1e6
 		const luna = (1000*0.1 + 100*0.5) / 1e6
 		before := time.Date(2027, 2, 28, 12, 0, 0, 0, time.UTC).Unix()
 		after := time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC).Unix()
@@ -137,6 +210,12 @@ func TestTieredModelCatalogAndPricingParity(t *testing.T) {
 			created     int64
 			cost        float64 // -1 is none
 		}{
+			{"gpt-6.3-astra", "default", before, astra},
+			{"gpt-6.3-astra", "priority", before, 2 * astra},
+			{"gpt-6.3-astra", "fast", before, 2 * astra},
+			{"gpt-6.3-astra", "ultrafast", before, -1},
+			{"gpt-6.3-astra", "ultrafast", after, -1},
+			{"gpt-6.3-astra", "flex", before, -1},
 			{"gpt-6.2-sol", "default", before, standard},
 			{"gpt-6.2-sol", "priority", before, 2 * standard},
 			{"gpt-6.2-sol", "fast", before, 2 * standard},

@@ -30,11 +30,9 @@ func (p *Provider) Describe() protocol.Provider { return description }
 
 var description = Description()
 
-// Models are OpenAI's models, as its API and a ChatGPT plan call them (checked with real calls
-// on 2026-12-09). The 6.2 models drop their reasoning after a change to the start of what they
-// are sent: the developer message that holds the instructions, or the tools. Terra and Luna keep
-// it. Each reads the reasoning of only some others after a switch. Of a context of 1,050,000
-// tokens, each reads at most 922,000: a call of 921,006 is read, and one of 923,006 refused.
+// Models are shared by the API and ChatGPT. Astra and Sol bind reasoning to the conversation
+// prefix. Terra and Luna keep reasoning when the instructions or tools change. Each model
+// reads compatible reasoning after a switch (specs/providers/openai.md).
 //
 // inPlace says a level and tools change by an item in the conversation: a plan's calls take
 // neither.
@@ -60,8 +58,8 @@ func Models(inPlace bool) []protocol.ProviderModel {
 		return m
 	}
 	return []protocol.ProviderModel{
-		model("gpt-6.2-astra", "GPT-6.2 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), fastTiers), protocol.BoundToAll, "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"),
-		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), fastTiers), protocol.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
+		model("gpt-6.3-astra", "GPT-6.3 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), standardTiers), protocol.BoundToAll, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"),
+		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), ultrafastTiers), protocol.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
 		model("gpt-6.1-terra", "GPT-6.1 Terra", price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers), nil, "gpt-6.1-terra", "gpt-6-luna"),
 		model("gpt-6-luna", "GPT-6 Luna", price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers), nil, "gpt-6-luna"),
 	}
@@ -84,15 +82,15 @@ func prices(input, output, read float64) protocol.Prices {
 
 // The tiers a response's `service_tier` names, and what each multiplies the standard price by.
 // A call asked for as priority comes back as "fast". A background answer says "default", and
-// not which of its two discounts it had. Astra and Sol take ultrafast, which is three times the
-// price until 2027-03-01, Pacific time, and six from then; Terra and Luna take flex, at half.
+// not which of its two discounts it had. Only Sol takes ultrafast, at three times the price
+// until 2027-03-01 Pacific time and six from then. Terra and Luna take flex at half price.
 var (
 	standardTiers = []protocol.PriceMultiplier{
 		{Field: "service_tier", Value: "default", Times: 1},
 		{Field: "service_tier", Value: "priority", Times: 2},
 		{Field: "service_tier", Value: "fast", Times: 2},
 	}
-	fastTiers = append(slices.Clone(standardTiers),
+	ultrafastTiers = append(slices.Clone(standardTiers),
 		protocol.PriceMultiplier{Field: "service_tier", Value: "ultrafast", Times: 3},
 		protocol.PriceMultiplier{Field: "service_tier", Value: "ultrafast", Times: 6, From: time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC).UnixMilli()},
 	)

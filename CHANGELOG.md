@@ -16,6 +16,8 @@ on new data.
   an agent, an actor) with the permissions each holds there.
 - **Model providers:** Anthropic, OpenAI and Fireworks by API key; ChatGPT and Claude plans by
   sign-in, each turned on by its setting (`ACENTRIC_CHATGPT=on`, `ACENTRIC_CLAUDE=on`).
+  OpenAI and ChatGPT use `gpt-6.3-astra` for Astra. Update any configuration that still names
+  `gpt-6.2-astra`. The server rejects the old ID.
 - **Machines** run the Go machine program, which connects out to the server. Sandboxes are made
   at Boat.
 - **Backups:** every day and before a new version changes the database, into their folder and
