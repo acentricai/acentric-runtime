@@ -5,6 +5,20 @@ token. Its catalog lists the models Acentric supports at OpenAI's prices. The
 [models available to a signed-in account](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 depend on its plan and workspace. Acentric sends the selected ID without falling back to another model.
 
+- [CGP-001] Before initial registration, store a UUIDv4 URN in the server data directory.
+  Reuse this host ID on restart and reauthorization. Each attempt gets fresh state, nonce
+  and PKCE challenge. See [host identity](https://developers.openai.com/siwc/token-sharing-open-source).
+- [CGP-002] Read completed SSE streams even when the Content-Type header is absent.
+  Accept JSON responses and errors as before. A truncated stream cannot complete a turn.
+- [CGP-003] Replay encrypted reasoning only for the same model. Preserve visible history,
+  tool calls and results on model changes. Send current functions in a developer
+  `additional_tools` input item and hosted web search in top-level `tools`.
+- [CGP-004] For account-specific discovery, fetch the selected account's live models with
+  its current access token. Keep listed and supported models in server order, using their
+  display names. Never add retired models or change the shared catalog.
+- [CGP-005] When deleting a ChatGPT account, retry transient revocation failures with
+  bounded backoff. Report an unconfirmed remote revocation even after local deletion.
+
 ## Values
 
 Written from the adapter's object by `go run ./tools/providers`; see [Types](types.md#a-provider).
@@ -34,9 +48,9 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.3-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-luna` | no | no |
-| `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol`, `gpt-6-luna` | no | no |
-| `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | no | no |
+| `gpt-6.3-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.3-astra` | no | no |
+| `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol` | no | no |
+| `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra` | no | no |
 | `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | no | no |
 
 | Model | Prompt | `input` | `output` | `cacheRead` | `cacheWrites` |
@@ -111,21 +125,8 @@ As for [OpenAI](openai.md), and:
 A plan whose limit is used up answers 429 `usage_limit_reached`, with `resets_at` in Unix
 seconds. The failure is not tried again, and its message says when the limit resets, in UTC.
 
-## Differs from the docs
-
-- **Account-specific availability.** Acentric describes a fixed catalog. It does not query
-  `GET /v1/models` for each account. An unsupported model reported as
-  `subscription_sharing_unsupported_capability` is `invalid_request` and is not retried.
-
 ## Checked with real calls
 
-On 2026-12-09, with Codex's sign-in, on a plan whose weekly limit was used up:
-
-- Every model answers 429 with `{"type": "usage_limit_reached", "plan_type", "resets_at",
-  "limit_window_minutes", "resets_in_seconds"}`.
-- Every answer carries `x-codex-primary-used-percent`, `x-codex-primary-reset-at` and the like.
-- A call that is not streamed is refused: "Stream must be set to true".
-- Codex's token is refused by `api.openai.com`, for want of the `api.responses.write` scope. Our
-  flow needs its own sign-in.
-
-These calls predate GPT-6.3 Astra. They did not verify its availability through Sign in with ChatGPT.
+On 2026-12-13, with a ChatGPT plan, all four models returned completed SSE streams
+without a Content-Type header. Same-model replay worked for all four. All twelve
+cross-model replays reported `model_mismatch` in `input_transformations`.

@@ -112,7 +112,11 @@ Lists all providers currently enabled on the server (`chatgpt` and `claude` appe
 
 ### `GET /v1/providers/{provider}`
 
-Returns one enabled provider and its model catalog. **Auth:** Any valid session or API key.
+Returns one enabled provider and its model catalog. Any signed-in user or API key can read the supported catalog.
+
+For a ChatGPT model picker, call `GET /v1/providers/chatgpt?account=acc_...` as the owner or with `accounts:manage` each time you select an account. The server refreshes the access token when needed and returns the listed models Acentric supports, in the plan’s order. An empty list means no supported model is listed.
+
+Account lookup can return `400 invalid_request`, `403 forbidden`, `404 not_found`, `422 provider_failed` or `503 unavailable`.
 
 **Path Parameters:** `provider` (`anthropic` | `openai` | `fireworks` | `chatgpt` | `claude`)
 
@@ -211,6 +215,8 @@ Deletes a model account (and signs out plan accounts). If the deleted account wa
 **Response `204`** — Empty body.
 
 **Errors:** `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict` (referenced by a non-archived actor).
+
+If the plan cannot confirm remote sign-out, the response is `422 provider_failed`. The local account has already been deleted. Disconnect the app in the provider’s settings.
 
 ---
 

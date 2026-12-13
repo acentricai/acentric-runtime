@@ -261,7 +261,7 @@ func BuildInput(req providers.GenerateRequest, model protocol.ProviderModel, thr
 				for _, item := range m.Assistant.Content {
 					// Drop only the incompatible reasoning. Visible output, phase, tool
 					// calls and sealed compactions are still part of the conversation.
-					if item["type"] == "reasoning" && m.Assistant.Provider == "openai" && !model.Reads(m.Assistant.Model) {
+					if item["type"] == "reasoning" && !model.Reads(m.Assistant.Model) {
 						continue
 					}
 					if isTimingItem(item) && req.ReasoningMode != protocol.ReasoningPersistent {
@@ -322,6 +322,11 @@ var _ providers.ReasoningChanger = (*Provider)(nil)
 // ToolsChange is the item that gives the model tools from where it is in a conversation on:
 // the tools the call was sent with stay as they were, and so does the reasoning bound to them.
 func (p *Provider) ToolsChange(_ string, tools []providers.ToolSpec) map[string]any {
+	return AdditionalTools(tools)
+}
+
+// AdditionalTools declares client functions in the conversation input.
+func AdditionalTools(tools []providers.ToolSpec) map[string]any {
 	return map[string]any{"type": "additional_tools", "role": "developer", "tools": functionTools(tools)}
 }
 

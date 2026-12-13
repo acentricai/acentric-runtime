@@ -3,6 +3,7 @@
 package chatgpt
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -99,6 +101,15 @@ var (
 	_ providers.CredentialRenewer    = (*Provider)(nil)
 )
 
+// NewHostID returns a UUIDv4 URN for a new installation. Servers persist it across restarts.
+func NewHostID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
 // New constructs a ChatGPT plan provider.
 func New(opts Options) *Provider {
 	client, callClient := opts.HTTPClient, opts.HTTPClient
@@ -118,7 +129,7 @@ func New(opts Options) *Provider {
 	}
 	hostID := opts.HostID
 	if hostID == "" {
-		hostID = "acentric-" + randomToken(12)
+		hostID = NewHostID()
 	}
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -394,6 +405,23 @@ func (p *Provider) EndAccount(ctx context.Context, credBytes []byte) error {
 		"token_type_hint": {"refresh_token"},
 		"client_id":       {sess.ClientID},
 	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		err := p.revoke(ctx, form)
+		var failure *providers.ProviderError
+		if attempt >= 2 || !errors.As(err, &failure) || !failure.Retryable {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond << attempt):
+		}
+	}
+}
+
+func (p *Provider) revoke(ctx context.Context, form url.Values) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.issuer+"/api/accounts/oauth/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -449,20 +477,12 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 		payload["context_management"] = openai.ThresholdCompaction()
 	}
 
-	var tools []map[string]any
-	for _, t := range req.Tools {
-		tools = append(tools, map[string]any{
-			"type":        "function",
-			"name":        t.Name,
-			"description": t.Description,
-			"parameters":  t.Schema,
-		})
+	if len(req.Tools) > 0 {
+		// A plan takes the current function set in the developer prefix on every call.
+		payload["input"] = append([]map[string]any{openai.AdditionalTools(req.Tools)}, input...)
 	}
 	if req.WebSearch {
-		tools = append(tools, map[string]any{"type": "web_search", "external_web_access": true})
-	}
-	if len(tools) > 0 {
-		payload["tools"] = tools
+		payload["tools"] = []map[string]any{{"type": "web_search", "external_web_access": true}}
 	}
 
 	apiBase := p.apiBaseURL
@@ -492,13 +512,16 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 		return providers.GenerateResult{}, responses.HTTPFailure(profile, answer)
 	}
 	// It answers as a stream of events; a server that answers as JSON is read as JSON.
-	body := answer.JSON()
-	if strings.Contains(strings.ToLower(answer.Header.Get("Content-Type")), "text/event-stream") {
-		assembled, err := responses.Assemble(profile, answer.Text)
+	var body any
+	text := bytes.TrimSpace(bytes.TrimPrefix(answer.Text, []byte("\uFEFF")))
+	if strings.Contains(strings.ToLower(answer.Header.Get("Content-Type")), "text/event-stream") || bytes.HasPrefix(text, []byte("event:")) || bytes.HasPrefix(text, []byte("data:")) || bytes.HasPrefix(text, []byte(":")) {
+		assembled, err := responses.Assemble(profile, text)
 		if err != nil {
 			return providers.GenerateResult{}, err
 		}
 		body = assembled
+	} else {
+		body = answer.JSON()
 	}
 	result, err := responses.ReadAnswer(profile, model, body)
 	if err != nil {

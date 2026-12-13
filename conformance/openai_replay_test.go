@@ -18,31 +18,36 @@ func TestOpenAIModelReasoningReplay(t *testing.T) {
 	api.answers(func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
 		writeStatus(w, 200, nil, persistentAnswer)
 	})
-	rt := harness.Start(t)
-	models := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}
-	for _, source := range models {
-		answer := protocol.AssistantMessage{Provider: "openai", Model: source, Role: "assistant", Content: []map[string]any{
-			{"type": "reasoning", "encrypted_content": "sealed-thought"},
-			{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "visible"}}},
-			{"type": "function_call", "name": "lookup", "call_id": "f", "arguments": "{}"},
-		}}
-		for _, target := range models {
-			_, err := rt.ProviderGenerate(t, harness.GenerateParams{Provider: "openai", Model: target, APIKey: "k", BaseURL: api.server.URL,
-				Messages: []harness.TurnMessage{{Role: "assistant", Assistant: &answer}, {Role: "tool", ToolCallID: "f", Text: "result-52"}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, _ := api.last()
-			raw, _ := json.Marshal(body["input"])
-			if strings.Contains(string(raw), "sealed-thought") != (source == target) {
-				t.Errorf("%s to %s: wrong reasoning in %s", source, target, raw)
-			}
-			for _, want := range []string{"visible", `"function_call"`, `"function_call_output"`, "result-52"} {
-				if !strings.Contains(string(raw), want) {
-					t.Fatalf("lost %s in %s", want, raw)
+	harness.Spec(t, "CGP-003")
+	rt := harness.StartWithOptions(t, harness.RuntimeOptions{ChatGPT: &harness.ChatGPTOptions{Issuer: api.server.URL, APIBaseURL: api.server.URL}})
+	for _, provider := range []string{"openai", "chatgpt"} {
+		t.Run(provider, func(t *testing.T) {
+			models := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}
+			for _, source := range models {
+				answer := protocol.AssistantMessage{Provider: provider, Model: source, Role: "assistant", Content: []map[string]any{
+					{"type": "reasoning", "encrypted_content": "sealed-thought"},
+					{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "visible"}}},
+					{"type": "function_call", "name": "lookup", "call_id": "f", "arguments": "{}"},
+				}}
+				for _, target := range models {
+					_, err := rt.ProviderGenerate(t, harness.GenerateParams{Provider: provider, Model: target, APIKey: "k", BaseURL: api.server.URL,
+						Messages: []harness.TurnMessage{{Role: "assistant", Assistant: &answer}, {Role: "tool", ToolCallID: "f", Text: "result-52"}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, _ := api.last()
+					raw, _ := json.Marshal(body["input"])
+					if strings.Contains(string(raw), "sealed-thought") != (source == target) {
+						t.Errorf("%s to %s: wrong reasoning in %s", source, target, raw)
+					}
+					for _, want := range []string{"visible", `"function_call"`, `"function_call_output"`, "result-52"} {
+						if !strings.Contains(string(raw), want) {
+							t.Fatalf("lost %s in %s", want, raw)
+						}
+					}
 				}
 			}
-		}
+		})
 	}
 }
 

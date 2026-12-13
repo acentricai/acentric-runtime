@@ -277,7 +277,12 @@ func runServe(logger *slog.Logger, s settings, args []string) int {
 		fireworks.New(nil),
 	}
 	if *enableChatGPT {
-		modelProviders = append(modelProviders, chatgpt.New(chatgpt.Options{}))
+		hostID, err := chatGPTHostID(*dataDir)
+		if err != nil {
+			logger.Error("load ChatGPT host ID", "error", err)
+			os.Exit(1)
+		}
+		modelProviders = append(modelProviders, chatgpt.New(chatgpt.Options{HostID: hostID}))
 		logger.Info("subscription provider enabled", "provider", "chatgpt")
 	}
 	if *enableClaude {

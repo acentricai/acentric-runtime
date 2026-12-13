@@ -282,6 +282,39 @@ func (h *Harness) resolveActorProviderCredential(ctx context.Context, actor *Act
 	if rec == nil {
 		return resolvedCredential{}, fmt.Errorf("no account configured for provider %q", actor.Model.Provider)
 	}
+	return h.resolveAccountCredential(ctx, rec)
+}
+
+// AccountModels shares renewal and rotation with model calls. Never fall back to
+// a default account when an explicit account is missing or belongs elsewhere.
+func (h *Harness) AccountModels(ctx context.Context, p protocol.Principal, provider, id string) ([]protocol.ProviderModel, error) {
+	if !p.CanEngine(protocol.PermAccountsManage) {
+		return nil, fmt.Errorf("%w: requires accounts:manage permission", kit.ErrForbidden)
+	}
+	prov, _ := h.registry.Get(provider)
+	lister, ok := prov.(providers.AccountModelLister)
+	if !ok || id == "" {
+		return nil, fmt.Errorf("%w: expected a supported provider and account", kit.ErrInvalidRequest)
+	}
+	rec, err := h.store.GetAccount(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Provider != provider {
+		return nil, fmt.Errorf("%w: account belongs to another provider", kit.ErrInvalidRequest)
+	}
+	rc, err := h.resolveAccountCredential(ctx, rec)
+	if err != nil {
+		var pe *providers.ProviderError
+		if errors.As(err, &pe) && pe.Kind == protocol.FailureAuth {
+			return nil, fmt.Errorf("%w: sign in to this account again", kit.ErrProviderFailed)
+		}
+		return nil, fmt.Errorf("%w: cannot load account credential", kit.ErrUnavailable)
+	}
+	return lister.AccountModels(ctx, rc.Secret)
+}
+
+func (h *Harness) resolveAccountCredential(ctx context.Context, rec *providers.AccountRecord) (resolvedCredential, error) {
 	if rec.SignInSignedOut != "" {
 		return resolvedCredential{}, &providers.ProviderError{
 			Kind:    protocol.FailureAuth,
