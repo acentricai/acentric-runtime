@@ -384,6 +384,8 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 		message   string
 	}{
 		{400, `{"error":{"code":"bio_policy","message":"refused"}}`, protocol.FailureInvalidRequest, false, "refused"},
+		{429, `{"error":{"code":"api_key_spend_limit_exceeded","message":"monthly cap"}}`, protocol.FailureRateLimit, false, "monthly cap"},
+		{429, `{"error":{"code":"rate_limit_exceeded","message":"slow down"}}`, protocol.FailureRateLimit, true, "slow down"},
 		{429, `{"error":{"type":"insufficient_quota","message":"quota"}}`, protocol.FailureRateLimit, false, "quota"},
 		{400, `{"error":{"code":"context_length_exceeded","message":"long"}}`, protocol.FailureContextLength, false, "long"},
 		{400, `{"error":{"message":"Your input exceeds the context window of this model."}}`, protocol.FailureContextLength, false, "exceeds the context window"},

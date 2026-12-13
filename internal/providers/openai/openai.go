@@ -247,13 +247,23 @@ func BuildInput(req providers.GenerateRequest, model protocol.ProviderModel, thr
 			})
 		case "native":
 			// The provider's own item, as it was written, such as a configuration_update.
-			if req.ReasoningMode == protocol.ReasoningPersistent && m.Native["type"] == "configuration_update" {
-				continue
+			if m.Native["type"] == "configuration_update" {
+				// A fixed effort and a persistent turn boundary must never cross modes.
+				reasoning := httpcall.Object(m.Native["reasoning"])
+				persistent := httpcall.Object(reasoning["experimental"])["persistent"] != nil
+				if persistent != (req.ReasoningMode == protocol.ReasoningPersistent) {
+					continue
+				}
 			}
 			input = append(input, m.Native)
 		case "assistant":
 			if m.Assistant != nil {
 				for _, item := range m.Assistant.Content {
+					// Drop only the incompatible reasoning. Visible output, phase, tool
+					// calls and sealed compactions are still part of the conversation.
+					if item["type"] == "reasoning" && m.Assistant.Provider == "openai" && !model.Reads(m.Assistant.Model) {
+						continue
+					}
 					if isTimingItem(item) && req.ReasoningMode != protocol.ReasoningPersistent {
 						continue
 					}
@@ -285,6 +295,15 @@ func BuildInput(req providers.GenerateRequest, model protocol.ProviderModel, thr
 		input = append(input, compactionTrigger)
 	}
 	return input, nil
+}
+
+func persistentReasoning() map[string]any {
+	return map[string]any{"experimental": map[string]any{"persistent": map[string]any{"deadline": "24h"}}}
+}
+
+// PersistentTurnUpdate starts a fresh window after a completed turn was compacted.
+func (p *Provider) PersistentTurnUpdate() map[string]any {
+	return map[string]any{"type": "configuration_update", "reasoning": persistentReasoning()}
 }
 
 // ReasoningChange is the item that changes the reasoning level from where it is in the input on
@@ -358,7 +377,7 @@ func ReasoningOptions(req providers.GenerateRequest, m protocol.ProviderModel) m
 		"parallel_tool_calls": true,
 	}
 	if req.ReasoningMode == protocol.ReasoningPersistent {
-		opts["reasoning"] = map[string]any{"experimental": map[string]any{"persistent": map[string]any{"deadline": "24h"}}}
+		opts["reasoning"] = persistentReasoning()
 	} else if effort := m.Level(req.Reasoning); effort != "" {
 		opts["reasoning"] = map[string]any{"effort": effort, "summary": "auto", "context": "all_turns"}
 	}

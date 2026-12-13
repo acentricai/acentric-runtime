@@ -32,9 +32,9 @@ Written from the adapter's object by `go run ./tools/providers`; see [Types](typ
 
 | Model | `kept` | `boundTo` | `onMismatch` | `readableFrom` | `levelInPlace` | `toolsInPlace` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `gpt-6.3-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
-| `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol`, `gpt-6-luna` | yes | yes |
-| `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra`, `gpt-6-luna` | yes | yes |
+| `gpt-6.3-astra` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.3-astra` | yes | yes |
+| `gpt-6.2-sol` | yes | instructions, tools, webSearch, account | dropped | `gpt-6.2-sol` | yes | yes |
+| `gpt-6.1-terra` | yes | nothing | — | `gpt-6.1-terra` | yes | yes |
 | `gpt-6-luna` | yes | nothing | — | `gpt-6-luna` | yes | yes |
 
 `gpt-6.3-astra` supports `reasoning.persistent`.
@@ -104,11 +104,15 @@ send `reasoning: {experimental: {persistent: {deadline: "24h"}}}` and the hosted
 `clock` tool on each turn request and native compaction. Keep stateless HTTP and encrypted reasoning. Replay
 `reasoning_deadline`, `current_time_reminder`, `clock_call` and `clock_call_output`
 in order. The returned UTC cutoff survives compaction and tool work under [HAR-035].
-Do not send a configuration update to extend it.
+After manual compaction of a completed persistent turn, keep one `configuration_update`
+with the persistent settings after the sealed replacement and before new input. A new
+task then starts its own window. Replay that item in place. Never append another
+update to extend an active turn.
 
 Each fixed-level call sends `reasoning: {effort, summary: "auto", context: "all_turns"}` and asks for
-`reasoning.encrypted_content`. A reasoning item is sent back as it came, with the call that
-followed it.
+`reasoning.encrypted_content`. A model receives its own reasoning items in their original order.
+When switching OpenAI API models omit incompatible reasoning items, keeping the messages,
+tool calls and results. The stored answers remain intact.
 
 ### Instructions are the first developer message
 
@@ -174,27 +178,28 @@ have is `invalid_request`, and nothing is sent.
 | `context_length_exceeded`, or `exceeds the context window` | `context_length` | after compacting |
 | 429, `slow_down`                                    | `rate_limit`         | yes, after `retry-after` |
 | 503 `server_is_overloaded`                          | `overloaded`         | yes         |
-| `insufficient_quota`, `credit_balance_exhausted`, a spend or usage limit | `rate_limit` | no |
+| `insufficient_quota`, `credit_balance_exhausted`, `api_key_spend_limit_exceeded`, other spend or usage limits | `rate_limit` | no |
 | 401, 403                                            | `auth`               | no          |
 
 OpenAI never refuses reasoning: it drops what is no good without a word. So there is no
 `stale_reasoning` failure.
 
-## Differs from the docs
-
-- **A missing code.** `api_key_spend_limit_exceeded` is not one of the limits we know.
-
 ## Checked with real calls
 
-These checks used the previous Astra (6.2). They do not establish which other models'
-reasoning GPT-6.3 Astra can read.
+On 2026-12-13, with GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra and GPT-6 Luna,
+all four same-model controls kept their reasoning. All twelve cross-model pairs
+reported `model_mismatch` in `input_transformations`. These were API-key tests only.
+
+After manual compaction of a completed persistent turn, a new question inherited the
+previous deadline. Repeating the persistent settings in a configuration update after
+the compaction item started a fresh window.
+
+The older checks below used the previous Astra (6.2).
 
 On 2026-12-09, reading `input_transformations`:
 
 - Astra and Sol drop reasoning after a change to the developer message, and after a tool is
   added (`prefix_mismatch`). Terra and Luna keep it after both.
-- After a switch, Astra reads Astra's, Sol's and Luna's reasoning; Sol reads Sol's and Luna's;
-  Terra reads Terra's and Luna's; Luna reads only its own (`model_mismatch` for the rest).
 - Astra and Sol take `low` to `max`. Terra and Luna take `none` too. All four refuse `minimal`,
   and default to `medium` and `all_turns`. All four take `all_turns` and `current_turn`.
 - A call of 915,000 tokens is taken, and one of 930,000 is `context_length_exceeded`: "Your

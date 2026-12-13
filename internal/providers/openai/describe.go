@@ -31,12 +31,17 @@ func (p *Provider) Describe() protocol.Provider { return description }
 var description = Description()
 
 // Models are shared by the API and ChatGPT. Astra and Sol bind reasoning to the conversation
-// prefix. Terra and Luna keep reasoning when the instructions or tools change. Each model
-// reads compatible reasoning after a switch (specs/providers/openai.md).
+// prefix. Terra and Luna keep reasoning when the instructions or tools change. Each
+// API model reads only its own sealed reasoning. The plan has its own compatibility
+// list (specs/providers/openai.md).
 //
 // Only API keys support in-place changes to reasoning and tools, plus audio, video and persistent reasoning on Astra.
 func Models(apiKey bool) []protocol.ProviderModel {
-	model := func(id, name string, price *protocol.ModelPrice, bound []protocol.Binding, reads ...string) protocol.ProviderModel {
+	model := func(id, name string, price *protocol.ModelPrice, bound []protocol.Binding, planReads ...string) protocol.ProviderModel {
+		reads := []string{id}
+		if !apiKey {
+			reads = append(reads, planReads...)
+		}
 		m := protocol.ProviderModel{
 			ID: id, Name: name,
 			ContextWindow: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
@@ -56,16 +61,16 @@ func Models(apiKey bool) []protocol.ProviderModel {
 		}
 		return m
 	}
-	astra := model("gpt-6.3-astra", "GPT-6.3 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), standardTiers), protocol.BoundToAll, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna")
+	astra := model("gpt-6.3-astra", "GPT-6.3 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), standardTiers), protocol.BoundToAll, "gpt-6.2-sol", "gpt-6-luna")
 	if apiKey {
 		astra.Reasoning.Persistent = true
 		astra.Input = append(astra.Input, protocol.InputAudio, protocol.InputVideo)
 	}
 	return []protocol.ProviderModel{
 		astra,
-		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), ultrafastTiers), protocol.BoundToAll, "gpt-6.2-sol", "gpt-6-luna"),
-		model("gpt-6.1-terra", "GPT-6.1 Terra", price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers), nil, "gpt-6.1-terra", "gpt-6-luna"),
-		model("gpt-6-luna", "GPT-6 Luna", price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers), nil, "gpt-6-luna"),
+		model("gpt-6.2-sol", "GPT-6.2 Sol", price(prices(2, 10, 0.1), prices(4, 15, 0.2), ultrafastTiers), protocol.BoundToAll, "gpt-6-luna"),
+		model("gpt-6.1-terra", "GPT-6.1 Terra", price(prices(1, 5, 0.05), prices(2, 7.5, 0.1), flexTiers), nil, "gpt-6-luna"),
+		model("gpt-6-luna", "GPT-6 Luna", price(prices(0.1, 0.5, 0.01), prices(0.2, 0.75, 0.02), flexTiers), nil),
 	}
 }
 
