@@ -174,7 +174,8 @@ assert.match(bareRes.error.message, /must return a model with provider and id/);
 
 // The same audio sources work in handlers and tool results.
 let source;
-const clip = () => [{ type: 'audio', source }];
+let mediaKind = 'audio';
+const clip = () => [{ type: mediaKind, source }];
 const audioAgent = new Agent({
   providers: [{ id: 'openai' }], instructions: 'Listen',
   inputs: { clip: { schema: objSchema({}, {}), handler: clip } },
@@ -198,6 +199,22 @@ for (const op of [{op:'input.handle', type:'clip', payload:{}}, {op:'tool.execut
   ]) {
     const result = await audioAgent.call(op, ctx, host, new AbortController().signal);
     assert.equal(result.ok, false);
+  }
+}
+
+mediaKind = 'video';
+for (const op of [{op:'input.handle',type:'clip',payload:{}}, {op:'tool.execute',name:'listen',args:{}}]) {
+  for (const [s, ok] of [
+    [{type:'base64',mediaType:'video/mp4',data:'AQID'}, true],
+    [{type:'blob',mediaType:'video/webm',digest:'b'.repeat(64),size:3}, true],
+    [{type:'url',url:'file:///etc/passwd'}, false],
+    [{type:'file_id',id:'file-x'}, false],
+    [{type:'base64',mediaType:'video/mp4',sampleRate:1,data:'AQID'}, false],
+    [{type:'base64',mediaType:'image/png',data:'AQID'}, false],
+  ]) {
+    source = s;
+    const result = await audioAgent.call(op, ctx, host, new AbortController().signal);
+    assert.equal(result.ok, ok);
   }
 }
 

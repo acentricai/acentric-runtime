@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/acentricai/acentric-runtime/internal/machines"
+	"github.com/acentricai/acentric-runtime/internal/protocol"
 )
 
 // MachineRunner is the narrow surface the central engine requires from internal/machines
@@ -28,7 +29,7 @@ func toolKind(name string) string {
 	switch name {
 	case "code", "bash", "stop":
 		return "task"
-	case "spawn_agent", "message_agent", "schedule", "web_search":
+	case protocol.VideoMetadataCall, protocol.VideoReadCall, "spawn_agent", "message_agent", "schedule", "web_search":
 		return "engine"
 	}
 	return "agent"

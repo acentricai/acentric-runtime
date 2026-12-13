@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 
 	"github.com/acentricai/acentric-runtime/internal/kit"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
@@ -270,6 +271,7 @@ type projector struct {
 	model         string
 	reasoningFrom int64
 
+	videoBytes   int64
 	entries      []sentEntry
 	foreign      bool
 	idMap        map[string]string
@@ -331,6 +333,7 @@ func (p *projector) add(seq int64, item storedItem) {
 		var m struct {
 			ToolCallID string                 `json:"toolCallId"`
 			ToolName   string                 `json:"toolName"`
+			Video      *protocol.VideoResult  `json:"video"`
 			Text       string                 `json:"text"`
 			IsError    bool                   `json:"isError"`
 			Parts      []protocol.ContentPart `json:"parts,omitempty"`
@@ -346,7 +349,14 @@ func (p *projector) add(seq int64, item storedItem) {
 		if id != "" && !p.keptCalls[id] {
 			return
 		}
+		if m.Video != nil {
+			if !modelTakes(p.target, p.model, protocol.InputVideo) {
+				return
+			}
+			p.hydrateVideo(m.Video)
+		}
 		p.push(seq, item, providers.ConversationMessage{
+			Video:      m.Video,
 			Role:       "tool",
 			ToolCallID: id,
 			ToolName:   m.ToolName,
@@ -387,6 +397,7 @@ func (p *projector) add(seq int64, item storedItem) {
 		}
 		view := source.Read(am)
 		view.Reasoning = ""
+		view.ToolCalls = slices.DeleteFunc(view.ToolCalls, func(call protocol.ToolCall) bool { return call.NativeVideo })
 		for i, c := range view.ToolCalls {
 			p.foreignCalls[c.ID] = true
 			view.ToolCalls[i].ID = p.mapCallID(c.ID)

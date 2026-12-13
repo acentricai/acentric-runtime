@@ -15,11 +15,11 @@ func TestToolsInPlace(t *testing.T) {
 	if string(raw) != `{"role":"developer","tools":[{"description":"Chimes.","name":"chime","parameters":{"type":"object"},"type":"function"}],"type":"additional_tools"}` {
 		t.Fatalf("additional_tools item: %s", raw)
 	}
-	raw, _ = json.Marshal(allowedTools([]string{"wait"}, true))
+	raw, _ = json.Marshal(allowedTools([]string{"wait"}, true, false))
 	if string(raw) != `{"mode":"auto","tools":[{"name":"wait","type":"function"},{"type":"web_search"}],"type":"allowed_tools"}` {
 		t.Fatalf("allowed tools: %s", raw)
 	}
-	if allowedTools(nil, false) != "none" {
+	if allowedTools(nil, false, false) != "none" {
 		t.Fatal("no tools allowed is a choice of none")
 	}
 }

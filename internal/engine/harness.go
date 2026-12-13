@@ -29,6 +29,7 @@ const (
 
 // HarnessOptions tunes retry timing, turn concurrency, and detached task wait behavior.
 type HarnessOptions struct {
+	VideoDecoder       executors.VideoDecoder
 	MaxRetries         int
 	InitialBackoff     time.Duration
 	MaxBackoff         time.Duration
@@ -60,7 +61,8 @@ type Harness struct {
 	now      func() time.Time
 	opts     HarnessOptions
 
-	sem chan struct{}
+	sem        chan struct{}
+	videoSlots chan struct{}
 
 	mu      sync.Mutex
 	closing bool
@@ -159,6 +161,7 @@ func NewHarness(
 		now:          now,
 		opts:         opts,
 		sem:          make(chan struct{}, opts.MaxConcurrentTurns),
+		videoSlots:   make(chan struct{}, 2),
 		running:      make(map[string]*activeTurn),
 		bgTasks:      make(map[string]*bgTaskHandle),
 		mailSubs:     make(map[string]map[chan struct{}]struct{}),
@@ -872,12 +875,19 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		if genRes.StopReason != providers.StopRefusal && len(view.ToolCalls) > 0 {
 			owed = make([]PendingToolCallRecord, len(view.ToolCalls))
 			for i, tc := range view.ToolCalls {
+				if tc.NativeVideo {
+					tc.Arguments = bindVideo(tc.Arguments, st.view.entries)
+					view.ToolCalls[i] = tc
+				} else if protocol.IsVideoCall(tc.Name) {
+					endTurn("failed", "A function cannot impersonate a video call")
+					return
+				}
 				owed[i] = PendingToolCallRecord{
 					ActorID:   actor.ID,
 					CallID:    tc.ID,
 					ToolName:  tc.Name,
 					ArgsJSON:  tc.Arguments,
-					RetrySafe: isToolRetrySafe(dep.Definition, tc.Name),
+					RetrySafe: tc.NativeVideo || isToolRetrySafe(dep.Definition, tc.Name),
 					Ordinal:   i,
 				}
 			}
@@ -975,6 +985,9 @@ func toolResultPayload(callID, name string, res toolExecResult) []byte {
 		"text":       res.text,
 		"isError":    res.isError,
 	}
+	if res.video != nil {
+		payload["video"] = res.video
+	}
 	if len(res.parts) > 0 {
 		payload["parts"] = res.parts
 	}
@@ -1001,9 +1014,10 @@ func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, a
 			res = h.recoverCodeCall(ctx, actor, agent, dep, code, pc)
 		} else if pc.RetrySafe || remadeAfterRestart(pc.ToolName) {
 			res = h.executeSingleTool(ctx, actor, agent, dep, code, protocol.ToolCall{
-				ID:        pc.CallID,
-				Name:      pc.ToolName,
-				Arguments: pc.ArgsJSON,
+				ID:          pc.CallID,
+				Name:        pc.ToolName,
+				Arguments:   pc.ArgsJSON,
+				NativeVideo: protocol.IsVideoCall(pc.ToolName),
 			})
 		} else {
 			res = toolExecResult{
@@ -1036,11 +1050,13 @@ func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, a
 			}
 		}
 	}
-	for i, pc := range pending {
-		if _, err := h.actors.AppendMessage(context.Background(), actor.ID, "tool", payloads[i]); err != nil {
-			return false
-		}
-		_ = h.store.DeletePendingToolCall(context.Background(), actor.ID, pc.CallID)
+	// Commit and clear together so a second crash cannot duplicate an output.
+	entries, err := h.store.CommitToolResults(context.Background(), actor.ID, payloads, h.now().UnixMilli())
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		h.actors.publishMessageEvent(context.Background(), actor.ID, entry)
 	}
 	return true
 }

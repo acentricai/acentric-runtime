@@ -508,7 +508,7 @@ func TestAnthropicStreamedAnswersUsageAndFailures(t *testing.T) {
 	}
 	view := rt.ProviderRead(t, "anthropic", res.Message)
 	if view.Text != "Looking it up." || view.Reasoning != "Think it through." || len(view.ToolCalls) != 1 || string(view.ToolCalls[0].Arguments) != `{"id":42,"lines":["a","b"]}` {
-		t.Fatalf("unexpected assembled answer: %+v (%s)", view, view.ToolCalls)
+		t.Fatalf("unexpected assembled answer: %+v (%v)", view, view.ToolCalls)
 	}
 	if sig := res.Message.Content[0]["signature"]; sig != "sig" {
 		t.Fatalf("expected the thinking's signature kept, got %v", sig)

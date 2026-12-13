@@ -25,9 +25,9 @@ const (
 // MediaEnvelopeBytes leaves one MiB of JSON framing around a 50 MiB inline audio URL.
 const MediaEnvelopeBytes = 51 << 20
 
-// ContentPart represents one structured text, image, file or audio part in messages and tool results.
+// ContentPart represents one structured text, image, file, audio or video part in messages and tool results.
 type ContentPart struct {
-	Type       string `json:"type"`                 // "text" | "image" | "file" | "audio"
+	Type       string `json:"type"`                 // "text" | "image" | "file" | "audio" | "video"
 	SampleRate int    `json:"sampleRate,omitempty"` // Hz for raw mono PCM
 	Text       string `json:"text,omitempty"`
 	Blob       string `json:"blob,omitempty"`      // content-addressed actor blob digest

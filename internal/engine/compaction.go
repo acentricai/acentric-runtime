@@ -160,6 +160,13 @@ func estimateMessageTokens(m providers.ConversationMessage) int {
 		raw, _ := json.Marshal(m.Native)
 		return ceilDiv(len(raw), 4)
 	}
+	if v := m.Video; v != nil && (len(v.Frames) > 0 || v.Audio != nil) {
+		tokens := len(v.Frames) * mediaTokens
+		if v.Audio != nil {
+			tokens += ceilDiv(max(0, len(v.Audio.Data)-44), 4800)
+		}
+		return tokens
+	}
 	if len(m.Parts) == 0 {
 		return ceilDiv(len(m.Text), 4)
 	}

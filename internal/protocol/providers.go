@@ -37,6 +37,7 @@ const (
 	InputImage InputKind = "image"
 	InputFile  InputKind = "file"
 	InputAudio InputKind = "audio"
+	InputVideo InputKind = "video"
 )
 
 // ModelPrice is a model's prices, in US dollars a million tokens.
@@ -488,9 +489,10 @@ type Usage struct {
 
 // ToolCall represents a normalized model-emitted tool invocation.
 type ToolCall struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
+	NativeVideo bool            `json:"-"` // Set by the provider codec only, never from a function name.
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Arguments   json.RawMessage `json:"arguments"`
 }
 
 // AssistantView is the provider-neutral projection extracted from a native AssistantMessage.

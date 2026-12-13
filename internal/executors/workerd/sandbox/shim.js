@@ -67,10 +67,10 @@ export default class Shim extends WorkerEntrypoint {
         controller.signal,
       );
       if (result instanceof Response) throw new TypeError('Expected a bundle outcome');
-      // Audio from an input handler or tool can exceed the RPC value limit.
-      if (Array.isArray(result?.value) && result.value.some((part) => part?.type === 'audio')) {
+      // Media from an input handler or tool can exceed the RPC value limit.
+      if (Array.isArray(result?.value) && result.value.some((part) => part?.type === 'audio' || part?.type === 'video')) {
         const body = new Blob([JSON.stringify(result)]);
-        if (body.size > 51 * 1024 * 1024) throw new RangeError('Audio result exceeds 51 MiB');
+        if (body.size > 51 * 1024 * 1024) throw new RangeError('Media result exceeds 51 MiB');
         return new Response(body);
       }
       return result;

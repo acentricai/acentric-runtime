@@ -21,6 +21,9 @@ on new data.
 - **Audio input** is available on OpenAI's `gpt-6.3-astra` with an API key. Input handlers
   and tools can return recordings. The ChatGPT provider and other models receive a text
   placeholder for each recording. Actor input requests now accept up to 51 MiB of JSON.
+- **Video input** on OpenAI's `gpt-6.3-astra` reads MP4 and WebM clips stored with the
+  actor. The server sends requested frames, audio and metadata to OpenAI. The container
+  includes FFmpeg. Binary deployments need `ffmpeg` and `ffprobe` on the server for this feature.
 - **Machines** run the Go machine program, which connects out to the server. Sandboxes are made
   at Boat.
 - **Backups:** every day and before a new version changes the database, into their folder and

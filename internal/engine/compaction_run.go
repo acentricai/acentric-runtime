@@ -71,20 +71,23 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *agen
 	}
 	// Where the model takes a change of tools in its conversation, its calls go on being sent
 	// with the tools they were sent with, as long as nothing else they are bound to changed.
+	// Native video availability changes the set of tools bound to reasoning.
+	st.view, err = h.projectHistory(ctx, actor.ID, prov, rc.AccountID, actor.Model.ID, state.ReasoningFrom)
+	if err != nil {
+		return nil, err
+	}
+	video := model.Takes(protocol.InputVideo) && providers.HasVideo(messagesOf(st.view.entries))
 	st.sendTools = st.tools
 	if changer, ok := prov.(providers.ToolsChanger); ok && st.model.Reasoning.ToolsInPlace {
 		st.toolsInPlace = changer
 		var sent []providers.ToolSpec
 		if state.Provider == desc.ID && state.Tools != "" && json.Unmarshal([]byte(state.Tools), &sent) == nil &&
-			computePromptFingerprint(st.systemPrompt, sent, st.webSearch) == state.Fingerprint {
+			computePromptFingerprint(st.systemPrompt, sent, st.webSearch, video) == state.Fingerprint {
 			st.sendTools = sent
 		}
 	}
-	fingerprint := computePromptFingerprint(st.systemPrompt, st.sendTools, st.webSearch)
-	nextSeq, err := h.nextSeqOf(ctx, actor.ID)
-	if err != nil {
-		return nil, err
-	}
+	fingerprint := computePromptFingerprint(st.systemPrompt, st.sendTools, st.webSearch, video)
+	nextSeq := st.view.nextSeq
 	from := state.ReasoningFrom
 	if state.Provider != "" && state.Provider != desc.ID {
 		from = nextSeq
@@ -113,8 +116,14 @@ func (h *Harness) prepareStep(ctx context.Context, actor *ActorRecord, dep *agen
 		}
 		st.reasoning.Tools = string(sent)
 	}
-	if err := h.reproject(ctx, actor, prov, st); err != nil {
-		return nil, err
+	if st.reasoning.ReasoningFrom != state.ReasoningFrom {
+		if err := h.reproject(ctx, actor, prov, st); err != nil {
+			return nil, err
+		}
+	} else if st.toolsInPlace != nil {
+		if err := h.changeToolsInPlace(ctx, actor, prov, st); err != nil {
+			return nil, err
+		}
 	}
 	return st, nil
 }
@@ -410,6 +419,7 @@ func (h *Harness) storeCompaction(ctx context.Context, actor *ActorRecord, prov 
 	if err != nil {
 		return nil, err
 	}
+	items = retainVideoReferences(st.view.entries, items, keepFromSeq)
 	rec := CompactionRecord{
 		ID:          "cmp_" + idHex,
 		ActorID:     actor.ID,

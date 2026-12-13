@@ -48,6 +48,7 @@ type ToolSpec struct {
 
 // ConversationMessage represents one turn in a GenerateRequest history.
 type ConversationMessage struct {
+	Video      *protocol.VideoResult      `json:"-"`
 	Role       string                     `json:"role"` // "user" | "assistant" | "tool" | "native"
 	Text       string                     `json:"text,omitempty"`
 	Parts      []protocol.ContentPart     `json:"parts,omitempty"`
@@ -58,6 +59,18 @@ type ConversationMessage struct {
 	// Native is a message of the provider's own, sent as it is where it is in the conversation
 	// (role "native"): only the provider that wrote it is sent it.
 	Native map[string]any `json:"native,omitempty"`
+}
+
+// HasVideo reports whether this request needs the native video tool.
+func HasVideo(messages []ConversationMessage) bool {
+	for _, m := range messages {
+		for _, part := range m.Parts {
+			if part.Type == "video" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ReasoningChanger is implemented by a provider whose reasoning level can be changed from a

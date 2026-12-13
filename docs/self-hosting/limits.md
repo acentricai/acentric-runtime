@@ -38,6 +38,10 @@ give it more when turns wait.
 | What                                | Limit                    |
 | ----------------------------------- | ------------------------ |
 | Actor input JSON, including inline recordings | 51 MiB |
+| Source video | MP4 or WebM, up to 50 MiB after base64 encoding, 24 hours, 8,192 pixels per side and 36 megapixels |
+| Video decoding per server | 2 concurrent reads, 30 seconds of processing per read |
+| One video read | 120 seconds, 60 fps, 120 frames and 24 MiB of JPEG output |
+| Each output frame | 4 megapixels, up to 4,096 pixels per side |
 | Other JSON requests, including deployments | 25 MiB |
 | A chunk of a file to or from a machine | 8 MiB                 |
 | A script of `code`                  | 64 MiB of memory, 10,000 calls, 16 at once |
