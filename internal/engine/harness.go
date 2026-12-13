@@ -367,6 +367,9 @@ func (h *Harness) Retry(ctx context.Context, p protocol.Principal, actorID strin
 	if actor.Status == protocol.ActorWorking {
 		return protocol.Actor{}, fmt.Errorf("%w: actor is already working", kit.ErrActorBusy)
 	}
+	if actor.LastTurn != nil && actor.LastTurn.Reason == string(protocol.FailureReasoningDeadline) {
+		return protocol.Actor{}, fmt.Errorf("%w: reasoning deadline expired, send new input", kit.ErrConflict)
+	}
 	if actor.LastTurn == nil || actor.LastTurn.End != "failed" {
 		return protocol.Actor{}, fmt.Errorf("%w: actor's last turn did not fail", kit.ErrConflict)
 	}
@@ -691,7 +694,9 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 	}
 
 	turn, err := h.store.GetActorTurn(ctx, actor.ID)
-	if !goesOn || errors.Is(err, kit.ErrNotFound) {
+	// Explicit retries of a failed persistent call resume its existing window.
+	retryPersistent := recovering && actor.LastTurn != nil && actor.LastTurn.End == "failed" && actor.Model.ReasoningMode == protocol.ReasoningPersistent && turn.DeadlineMs != 0
+	if (!goesOn && !retryPersistent) || errors.Is(err, kit.ErrNotFound) {
 		next, nErr := h.nextSeqOf(ctx, actor.ID)
 		if nErr != nil {
 			if goesOn {
@@ -714,6 +719,10 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		actor = &saved
 	}
 
+	if actor.Model.ReasoningMode == protocol.ReasoningPersistent && turn.DeadlineMs == 0 {
+		// Bound the very first request too, even if a restart loses its response.
+		turn.DeadlineMs = h.now().Add(24 * time.Hour).UnixMilli()
+	}
 	handleCtxErr := func(err error) {
 		if ctx.Err() != nil {
 			if h.isClosing() && !at.interrupted.Load() {
@@ -721,6 +730,15 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				return
 			}
 			endTurn("interrupted", "turn interrupted")
+			return
+		}
+		var pErr *providers.ProviderError
+		if errors.As(err, &pErr) && pErr.Kind == protocol.FailureReasoningDeadline {
+			if leaveErr := h.store.LeaveOutMessages(context.Background(), actor.ID, turn.StartSeq); leaveErr != nil {
+				endTurn("failed", leaveErr.Error())
+				return
+			}
+			endTurn("failed", string(pErr.Kind))
 			return
 		}
 		endTurn("failed", err.Error())
@@ -741,7 +759,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		return
 	}
 	if len(recoveringCalls) > 0 {
-		if !h.recoverPendingCalls(ctx, actor, agent, dep, code, at, recoveringCalls) {
+		if !h.recoverPendingCalls(ctx, actor, agent, dep, code, at, recoveringCalls, turn.DeadlineMs) {
 			return
 		}
 	}
@@ -771,12 +789,17 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			return
 		}
 
+		if turn.DeadlineMs > 0 && h.now().UnixMilli() >= turn.DeadlineMs {
+			handleCtxErr(deadlineError())
+			return
+		}
 		st, err := h.prepareStep(ctx, actor, dep, prov)
 		if err != nil {
 			handleCtxErr(err)
 			return
 		}
 
+		st.turn = &turn
 		// Proactive context-window compaction ([HAR-021]); a failed one fails the turn.
 		if err := h.compactWhenDue(ctx, actor, dep, prov, st); err != nil {
 			handleCtxErr(err)
@@ -789,18 +812,20 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		for {
 			callStart := h.now()
 			genRes, err = h.generateWithRetry(ctx, prov, providers.GenerateRequest{
-				Credential:   st.rc.Secret,
-				BaseURL:      st.rc.BaseURL,
-				Model:        actor.Model.ID,
-				SessionID:    actor.ID,
-				SystemPrompt: st.systemPrompt,
-				Messages:     messagesOf(st.view.entries),
-				Tools:        st.sendTools,
-				AllowedTools: st.allowed,
-				Reasoning:    st.level(actor),
-				WebSearch:    st.webSearch,
-				CompactAt:    compactAtFor(prov, threshold),
-				Logs:         providers.ActorSessionLog(h.store, actor.ID),
+				Credential:    st.rc.Secret,
+				BaseURL:       st.rc.BaseURL,
+				Model:         actor.Model.ID,
+				SessionID:     actor.ID,
+				SystemPrompt:  st.systemPrompt,
+				Messages:      messagesOf(st.view.entries),
+				Tools:         st.sendTools,
+				AllowedTools:  st.allowed,
+				Reasoning:     st.level(actor),
+				ReasoningMode: actor.Model.ReasoningMode,
+				DeadlineMs:    turn.DeadlineMs,
+				WebSearch:     st.webSearch,
+				CompactAt:     compactAtFor(prov, threshold),
+				Logs:          providers.ActorSessionLog(h.store, actor.ID),
 			})
 			h.recordModelUsage(context.Background(), actor, st.rc, "turn", genRes, err, h.now().Sub(callStart).Milliseconds())
 			if err == nil {
@@ -829,7 +854,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				}
 				rec, cErr := h.compactNow(ctx, actor, dep, prov, st)
 				if cErr != nil {
-					err = fmt.Errorf("%w Compacting it failed: %v", err, cErr)
+					err = fmt.Errorf("%v Compacting it failed: %w", err, cErr)
 					break
 				}
 				if rec == nil {
@@ -853,7 +878,7 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 				endTurn("interrupted", "turn interrupted")
 				return
 			}
-			endTurn("failed", err.Error())
+			handleCtxErr(err)
 			return
 		}
 		justCompacted = false
@@ -872,7 +897,14 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 
 		view := prov.Read(genRes.Message)
 		var owed []PendingToolCallRecord
-		if genRes.StopReason != providers.StopRefusal && len(view.ToolCalls) > 0 {
+		turnChanged := turn.tightenDeadline(genRes.DeadlineMs)
+		expired := genRes.StopReason == providers.StopDeadline ||
+			(len(view.ToolCalls) > 0 && turn.DeadlineMs > 0 && h.now().UnixMilli() >= turn.DeadlineMs)
+		if expired {
+			// A restart after committing the response must not resume an expired turn.
+			turnChanged = turn.tightenDeadline(h.now().UnixMilli()) || turnChanged
+		}
+		if !expired && genRes.StopReason != providers.StopRefusal && len(view.ToolCalls) > 0 {
 			owed = make([]PendingToolCallRecord, len(view.ToolCalls))
 			for i, tc := range view.ToolCalls {
 				if tc.NativeVideo {
@@ -898,12 +930,12 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 			reasoningToSave = &r
 		}
 		var resetTurn *ActorTurnRecord
-		if turn.CutOffs != 0 {
+		if turnChanged || turn.CutOffs != 0 {
 			turn.CutOffs = 0
 			t := turn
 			resetTurn = &t
 		}
-		// Atomically persist assistant message + reasoning (if changed) + owed tool calls + cutOff reset in 1 tx.
+		// Commit the answer, reasoning, owed work and deadline together for restart recovery.
 		entry, err := h.store.CommitAssistantStep(context.Background(), actor.ID, msgBytes, h.now().UnixMilli(), reasoningToSave, owed, resetTurn)
 		if err != nil {
 			endTurn("failed", err.Error())
@@ -911,6 +943,10 @@ func (h *Harness) executeSingleTurn(ctx context.Context, actor *ActorRecord, age
 		}
 		h.actors.publishMessageEvent(context.Background(), actor.ID, entry)
 
+		if expired {
+			handleCtxErr(deadlineError())
+			return
+		}
 		// The model declined: its answer is kept, and the turn, from the mail it began with, is
 		// left out of what the model is sent from now on ([HAR-029]).
 		if genRes.StopReason == providers.StopRefusal {
@@ -998,7 +1034,7 @@ func toolResultPayload(callID, name string, res toolExecResult) []byte {
 // recoverPendingCalls settles owed tool calls after a restart (Phase 1 spawn_agent before
 // Phase 2 sibling calls, appended in Ordinal order). Returns false if graceful shutdown
 // interrupted recovery and owed calls were preserved for next boot.
-func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code string, at *activeTurn, pending []PendingToolCallRecord) bool {
+func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, agent *agents.AgentRecord, dep *agents.DeploymentRecord, code string, at *activeTurn, pending []PendingToolCallRecord, deadlineMs int64) bool {
 	payloads := make([][]byte, len(pending))
 	runOne := func(i int) bool {
 		pc := pending[i]
@@ -1010,7 +1046,9 @@ func (h *Harness) recoverPendingCalls(ctx context.Context, actor *ActorRecord, a
 			return false
 		}
 		var res toolExecResult
-		if pc.ToolName == "code" && hasCodeMode(dep.Definition) {
+		if deadlineMs > 0 && h.now().UnixMilli() >= deadlineMs {
+			res = toolExecResult{text: "The reasoning deadline passed. This call was not retried.", isError: true}
+		} else if pc.ToolName == "code" && hasCodeMode(dep.Definition) {
 			res = h.recoverCodeCall(ctx, actor, agent, dep, code, pc)
 		} else if pc.RetrySafe || remadeAfterRestart(pc.ToolName) {
 			res = h.executeSingleTool(ctx, actor, agent, dep, code, protocol.ToolCall{

@@ -110,9 +110,10 @@ type BundleActorRef struct {
 
 // BundleModelRef identifies the active model in BundleContext.
 type BundleModelRef struct {
-	Provider  string    `json:"provider"`
-	ID        string    `json:"id"`
-	Reasoning Reasoning `json:"reasoning"`
+	Provider      string        `json:"provider"`
+	ID            string        `json:"id"`
+	Reasoning     Reasoning     `json:"reasoning,omitempty"`
+	ReasoningMode ReasoningMode `json:"reasoningMode,omitempty"`
 }
 
 // BundleMachineRef identifies the actor's machine in BundleContext (never includes env).

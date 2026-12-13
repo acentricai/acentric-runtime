@@ -65,7 +65,7 @@ Creates a new actor in `idle` state. If `externalId` already exists on this agen
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `model` | `object` | Yes | `{ "provider": "string", "id": "string", "reasoning"?: "low"\|"medium"\|"high"\|"xhigh"\|"max" }` (`reasoning` defaults to `"medium"`). |
+| `model` | `object` | Yes | Set `provider`, `id` and either a `reasoning` level (`low`, `medium`, `high`, `xhigh`, `max`) or `reasoningMode: "persistent"` (OpenAI `gpt-6.3-astra` only). |
 | `name` | `string` | No | Optional display name. |
 | `externalId` | `string` | No | Caller-defined idempotency key unique per agent. |
 | `version` | `integer` | No | Pin to a specific deployment version. Omit to follow `activeDeployment`. |
@@ -137,7 +137,7 @@ Updates actor properties. `accounts` can be updated anytime (even while `working
 | Field | Type | Description |
 | --- | --- | --- |
 | `name` | `string \| null` | Update or clear display name (`idle` only). |
-| `model` | `object` | Partial update `{ "provider"?, "id"?, "reasoning"? }` (`idle` only). |
+| `model` | `object` | Partial update while idle. Supply `provider` with `id` to switch providers. Setting `reasoning` or `reasoningMode` clears the other field. |
 | `configuration` | `object \| null` | Replacement configuration validated by schema (`idle` only). |
 | `version` | `integer \| "active"` | Pin to version `N` or pass `"active"` to follow active deployment (`idle` only). |
 | `accounts` | `Record<string, string \| null>` | Set `provider -> acc_...`, or `null` to revert to provider default (allowed while `working`). |

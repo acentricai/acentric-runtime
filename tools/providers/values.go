@@ -151,6 +151,11 @@ func Values(p protocol.Provider) string {
 	b.WriteString("\n")
 	table(&b, []string{"Model", "`kept`", "`boundTo`", "`onMismatch`", "`readableFrom`", "`levelInPlace`", "`toolsInPlace`"}, reasoning)
 	b.WriteString("\n")
+	for _, m := range p.Models {
+		if m.Reasoning.Persistent {
+			fmt.Fprintf(&b, "%s supports `reasoning.persistent`.\n\n", code(m.ID))
+		}
+	}
 	table(&b, []string{"Model", "Prompt", "`input`", "`output`", "`cacheRead`", "`cacheWrites`"}, prices)
 	multipliers := map[string][]string{}
 	var order []string

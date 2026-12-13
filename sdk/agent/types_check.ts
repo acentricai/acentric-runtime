@@ -62,3 +62,9 @@ export const _clips: ContentPart[] = [
   // @ts-expect-error remote audio URLs are unsupported
   { type: 'audio', source: { type: 'url', url: 'https://example.org/clip.wav' } },
 ];
+
+export const _persistent: CreateBody['model'] = { provider: 'openai', id: 'gpt-6.3-astra', reasoningMode: 'persistent' };
+// @ts-expect-error Persistent reasoning cannot be combined with fixed effort.
+export const _mixed: CreateBody['model'] = { ..._persistent, reasoning: 'high' };
+// @ts-expect-error Persistent reasoning is exclusive to Astra.
+export const _unsupported: CreateBody['model'] = { ..._persistent, id: 'gpt-6.2-sol' };

@@ -366,6 +366,9 @@ export class Agent {
     if (!isJsonObject(model) || typeof model.provider !== 'string' || !model.provider.trim() || typeof model.id !== 'string' || !model.id.trim()) {
       return errOutcome('TypeError', `subagent "${alias}".create must return a model with provider and id`);
     }
+    if (model.reasoningMode !== undefined && (model.reasoningMode !== 'persistent' || model.reasoning !== undefined)) {
+      return errOutcome('TypeError', 'Choose a reasoning level or persistent reasoning for the subagent');
+    }
     return { ok: true, value: spawned };
   }
 

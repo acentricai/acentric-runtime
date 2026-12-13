@@ -100,9 +100,20 @@ type PendingToolCallRecord struct {
 // ActorTurnRecord is what a turn keeps beyond its conversation: where it started, and how many
 // times a restart found its call of the model owed.
 type ActorTurnRecord struct {
-	ActorID  string
-	StartSeq int64
-	CutOffs  int
+	ActorID    string
+	StartSeq   int64
+	CutOffs    int
+	DeadlineMs int64 // Absolute persistent reasoning deadline, zero for fixed effort.
+}
+
+// A continuation can report the same deadline again after compaction.
+// Never extend the window when the provider repeats or omits a timing item.
+func (turn *ActorTurnRecord) tightenDeadline(ms int64) bool {
+	if ms <= 0 || ms >= turn.DeadlineMs {
+		return false
+	}
+	turn.DeadlineMs = ms
+	return true
 }
 
 // TaskRecord persists a background code/bash task or schedule (s1, b1, t1...).

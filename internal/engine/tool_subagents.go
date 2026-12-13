@@ -152,7 +152,7 @@ func (h *Harness) toolSpawnAgent(ctx context.Context, parent *ActorRecord, paren
 		return failed("%s could not be created: subagent.create has to give it a model, with provider and id", kind)
 	}
 	model := *spawned.Model
-	if model.Reasoning == "" {
+	if model.Reasoning == "" && model.ReasoningMode == "" {
 		model.Reasoning = protocol.ReasoningMedium
 	}
 	if err := h.actors.validateActorModel(def, model); err != nil {

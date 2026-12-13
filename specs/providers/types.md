@@ -44,6 +44,7 @@ reasoning      ModelReasoning                             What keeps its reasoni
 ## A model's reasoning
 
 ```shape ModelReasoning
+persistent?   boolean                           Supports persistent reasoning instead of a fixed effort
 kept          boolean                           Its reasoning is sent back to it, and it reasons on from it
 boundTo       ("instructions" | "tools" | "webSearch" | "account")[]  After one of these changes, the reasoning before is no good. Every earlier message is bound too, on a model bound at all, and the engine never edits one
 onMismatch?   "refused" | "dropped" | "stale"   What the provider does with reasoning sent after such a change: fails the call with `stale_reasoning`; throws it away; or either, or reads it as if nothing changed. Absent when it is bound to nothing

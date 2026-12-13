@@ -182,10 +182,18 @@ func (h *Harness) handleInput(ctx context.Context, actor *ActorRecord, agent *ag
 	}
 	return json.Marshal(map[string]any{"text": text, "parts": parts})
 }
+
+func deadlineError() error {
+	return &providers.ProviderError{Kind: protocol.FailureReasoningDeadline, Message: "Persistent reasoning deadline elapsed"}
+}
+
 func (h *Harness) generateWithRetry(ctx context.Context, prov providers.ModelProvider, req providers.GenerateRequest) (providers.GenerateResult, error) {
 	backoff := h.opts.InitialBackoff
 	var lastErr error
 	for attempt := 0; attempt < h.opts.MaxRetries; attempt++ {
+		if req.DeadlineMs > 0 && h.now().UnixMilli() >= req.DeadlineMs {
+			return providers.GenerateResult{}, deadlineError()
+		}
 		res, err := prov.Generate(ctx, req)
 		if err == nil {
 			return res, nil
@@ -207,6 +215,9 @@ func (h *Harness) generateWithRetry(ctx context.Context, prov providers.ModelPro
 			} else {
 				wait = time.Duration(pErr.RetryAfterMs) * time.Millisecond
 			}
+		}
+		if req.DeadlineMs > 0 && h.now().Add(wait).UnixMilli() >= req.DeadlineMs {
+			return providers.GenerateResult{}, deadlineError()
 		}
 		timer := time.NewTimer(wait)
 		select {

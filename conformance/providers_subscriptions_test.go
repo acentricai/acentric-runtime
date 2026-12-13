@@ -44,6 +44,9 @@ func TestAstraCatalogAndActorSelection(t *testing.T) {
 			var ids []string
 			for _, m := range p.Models {
 				ids = append(ids, m.ID)
+				if m.Reasoning.Persistent != (provider == "openai" && m.ID == "gpt-6.3-astra") {
+					t.Fatalf("wrong persistent capability on %s/%s", provider, m.ID)
+				}
 			}
 			if !slices.Equal(ids, []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}) {
 				t.Fatalf("unexpected catalog: %v", ids)

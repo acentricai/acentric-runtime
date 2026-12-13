@@ -67,6 +67,10 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: fmt.Sprintf("%q is not one of OpenAI's models", req.Model)}
 	}
 	model := m.ID
+	persistent := req.ReasoningMode == protocol.ReasoningPersistent
+	if req.ReasoningMode != "" && (!persistent || !m.Reasoning.Persistent || req.Reasoning != "") {
+		return providers.GenerateResult{}, &providers.ProviderError{Kind: protocol.FailureInvalidRequest, Message: "Persistent reasoning requires a supported model and no fixed effort"}
+	}
 
 	input, err := BuildInput(req, m, false)
 	if err != nil {
@@ -84,6 +88,9 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 	}
 
 	tools := functionTools(req.Tools)
+	if persistent {
+		tools = append(tools, map[string]any{"type": "clock"})
+	}
 	if req.WebSearch {
 		// It reaches the web as it is now, not only what was kept of it.
 		tools = append(tools, map[string]any{"type": "web_search", "external_web_access": true})
@@ -102,14 +109,15 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 		payload["prompt_cache_options"] = map[string]any{"ttl": req.CacheRetention}
 	}
 	if req.AllowedTools != nil {
-		payload["tool_choice"] = allowedTools(req.AllowedTools, req.WebSearch, video)
+		payload["tool_choice"] = allowedTools(req.AllowedTools, req.WebSearch, video, persistent)
 	}
 
 	answer, err := httpcall.Post(ctx, p.httpClient, httpcall.Request{
-		Label:   label,
-		URL:     resolveBase(req.BaseURL, defaultBaseURL) + "/v1/responses",
-		Headers: map[string]string{"Authorization": "Bearer " + req.Credential.Expose()},
-		Body:    payload,
+		Label:      label,
+		URL:        resolveBase(req.BaseURL, defaultBaseURL) + "/v1/responses",
+		Headers:    map[string]string{"Authorization": "Bearer " + req.Credential.Expose()},
+		Body:       payload,
+		Persistent: persistent,
 	})
 	if err != nil {
 		return providers.GenerateResult{}, err
@@ -123,6 +131,20 @@ func (p *Provider) Generate(ctx context.Context, req providers.GenerateRequest) 
 	}
 	if err := validateVideoCalls(result.Message, video); err != nil {
 		return providers.GenerateResult{}, err
+	}
+	if persistent {
+		for _, item := range result.Message.Content {
+			if item["type"] != "reasoning_deadline" {
+				continue
+			}
+			cutoff, err := time.Parse(time.RFC3339, httpcall.String(item["deadline"]))
+			if err != nil || cutoff.UnixMilli() <= 0 {
+				return providers.GenerateResult{}, httpcall.Fail(httpcall.InvalidResponse, "Invalid reasoning deadline")
+			}
+			if result.DeadlineMs == 0 || cutoff.UnixMilli() < result.DeadlineMs {
+				result.DeadlineMs = cutoff.UnixMilli()
+			}
+		}
 	}
 	result.Usage.DurationMs = time.Since(start).Milliseconds()
 	return result, nil
@@ -149,8 +171,13 @@ var Profile = responses.Profile{
 
 var tooLongMessage = regexp.MustCompile(`(?i)exceeds the context window|maximum context length`)
 
-// TooLong reads a request refused as longer than the model reads, which OpenAI says only in words.
+var expiredDeadline = regexp.MustCompile(`(?i)reasoning[_ ]deadline.{0,48}(?:exceed|expir|pass|elaps|reach)`)
+
+// TooLong reads OpenAI request limits that can be reported only in words.
 func TooLong(f responses.Failure, message string) *providers.ProviderError {
+	if f.Code == string(protocol.FailureReasoningDeadline) || (f.Status == http.StatusBadRequest && expiredDeadline.MatchString(message)) {
+		return &providers.ProviderError{Kind: protocol.FailureReasoningDeadline, Message: message}
+	}
 	if f.Code == "audio_too_large" {
 		return httpcall.Fail(httpcall.InvalidRequest, "Audio exceeds the decoded request limit. Use shorter recordings or start a new conversation.")
 	}
@@ -220,10 +247,16 @@ func BuildInput(req providers.GenerateRequest, model protocol.ProviderModel, thr
 			})
 		case "native":
 			// The provider's own item, as it was written, such as a configuration_update.
+			if req.ReasoningMode == protocol.ReasoningPersistent && m.Native["type"] == "configuration_update" {
+				continue
+			}
 			input = append(input, m.Native)
 		case "assistant":
 			if m.Assistant != nil {
 				for _, item := range m.Assistant.Content {
+					if isTimingItem(item) && req.ReasoningMode != protocol.ReasoningPersistent {
+						continue
+					}
 					if isVideoItem(item) && !media.takesVideo {
 						continue
 					}
@@ -290,8 +323,8 @@ func functionTools(specs []providers.ToolSpec) []map[string]any {
 }
 
 // allowedTools is a call's choice of tools that lets the model call only those named, and web
-// search where it is on. The tools it was sent with stay as they were.
-func allowedTools(names []string, webSearch, video bool) any {
+// search, video and the clock where enabled. The tools it was sent with stay as they were.
+func allowedTools(names []string, webSearch, video, clock bool) any {
 	allowed := make([]map[string]any, 0, len(names)+1)
 	for _, name := range names {
 		allowed = append(allowed, map[string]any{"type": "function", "name": name})
@@ -301,6 +334,9 @@ func allowedTools(names []string, webSearch, video bool) any {
 	}
 	if video {
 		allowed = append(allowed, map[string]any{"type": "video_read"})
+	}
+	if clock {
+		allowed = append(allowed, map[string]any{"type": "clock"})
 	}
 	if len(allowed) == 0 {
 		return "none"
@@ -321,7 +357,9 @@ func ReasoningOptions(req providers.GenerateRequest, m protocol.ProviderModel) m
 		"include":             []string{"reasoning.encrypted_content"},
 		"parallel_tool_calls": true,
 	}
-	if effort := m.Level(req.Reasoning); effort != "" {
+	if req.ReasoningMode == protocol.ReasoningPersistent {
+		opts["reasoning"] = map[string]any{"experimental": map[string]any{"persistent": map[string]any{"deadline": "24h"}}}
+	} else if effort := m.Level(req.Reasoning); effort != "" {
 		opts["reasoning"] = map[string]any{"effort": effort, "summary": "auto", "context": "all_turns"}
 	}
 	if req.SessionID != "" {
@@ -335,25 +373,40 @@ func ThresholdCompaction() []map[string]any {
 	return []map[string]any{{"type": "compaction", "compact_threshold": leastCompactThreshold}}
 }
 
-// CompactedItems is an answer to a compaction request with only what stands for the
-// conversation: its one compaction item. Compacted on a plan's server before it answered (first
-// is true), the first item stands for all it was sent, and any after it for that and the
-// answer, which is no part of it.
+func isTimingItem(item map[string]any) bool {
+	switch item["type"] {
+	case "reasoning_deadline", "current_time_reminder", "clock_call", "clock_call_output":
+		return true
+	}
+	return false
+}
+
+// CompactedItems keeps the sealed replacement and its timing state in response order.
+// On a plan the server compacts before answering. Only the first compaction applies.
 func CompactedItems(msg protocol.AssistantMessage, first bool) (protocol.AssistantMessage, bool) {
 	var items []map[string]any
+	found := false
 	for _, item := range msg.Content {
 		if item["type"] == "compaction" {
+			if found {
+				return protocol.AssistantMessage{}, false
+			}
+			found = true
+			items = append(items, item)
+			if first {
+				break
+			}
+		} else if !first && isTimingItem(item) {
 			items = append(items, item)
 		}
 	}
-	if len(items) == 0 || (!first && len(items) != 1) {
+	if !found {
 		return protocol.AssistantMessage{}, false
 	}
-	msg.Content = items[:1]
+	msg.Content = items
 	return msg, true
 }
 
-// Compacted is the answer to a compaction request with only its one compaction item.
 func (p *Provider) Compacted(msg protocol.AssistantMessage) (protocol.AssistantMessage, bool) {
 	return CompactedItems(msg, false)
 }

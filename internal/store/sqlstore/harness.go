@@ -160,7 +160,7 @@ func (s *Store) SetPendingToolCallResult(ctx context.Context, actorID, callID st
 
 func (s *Store) GetActorTurn(ctx context.Context, actorID string) (engine.ActorTurnRecord, error) {
 	rec := engine.ActorTurnRecord{ActorID: actorID}
-	err := s.db.QueryRowContext(ctx, `SELECT start_seq, cut_offs FROM actor_turns WHERE actor_id = ?`, actorID).Scan(&rec.StartSeq, &rec.CutOffs)
+	err := s.db.QueryRowContext(ctx, `SELECT start_seq, cut_offs, deadline_ms FROM actor_turns WHERE actor_id = ?`, actorID).Scan(&rec.StartSeq, &rec.CutOffs, &rec.DeadlineMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return engine.ActorTurnRecord{}, kit.ErrNotFound
 	}
@@ -169,16 +169,27 @@ func (s *Store) GetActorTurn(ctx context.Context, actorID string) (engine.ActorT
 
 func (s *Store) PutActorTurn(ctx context.Context, turn engine.ActorTurnRecord) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO actor_turns (actor_id, start_seq, cut_offs) VALUES (?, ?, ?)
-		 ON CONFLICT (actor_id) DO UPDATE SET start_seq = excluded.start_seq, cut_offs = excluded.cut_offs`,
-		turn.ActorID, turn.StartSeq, turn.CutOffs,
+		`INSERT INTO actor_turns (actor_id, start_seq, cut_offs, deadline_ms) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (actor_id) DO UPDATE SET start_seq = excluded.start_seq, cut_offs = excluded.cut_offs, deadline_ms = excluded.deadline_ms`,
+		turn.ActorID, turn.StartSeq, turn.CutOffs, turn.DeadlineMs,
 	)
 	return err
 }
 
 func (s *Store) LeaveOutMessages(ctx context.Context, actorID string, fromSeq int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE actor_messages SET left_out = 1 WHERE actor_id = ? AND seq >= ?`, actorID, fromSeq)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.ExecContext(ctx, `UPDATE actor_messages SET left_out = 1 WHERE actor_id = ? AND seq >= ?`, actorID, fromSeq); err != nil {
+		return err
+	}
+	// An overlay written during the excluded turn can contain the same unfinished work.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM actor_compactions WHERE actor_id = ? AND at_seq >= ?`, actorID, fromSeq); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ClearPendingToolCalls(ctx context.Context, actorID string) error {
@@ -520,9 +531,9 @@ func (s *Store) CommitAssistantStep(
 
 	if resetTurn != nil {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO actor_turns (actor_id, start_seq, cut_offs) VALUES (?, ?, ?)
-			 ON CONFLICT(actor_id) DO UPDATE SET start_seq = excluded.start_seq, cut_offs = excluded.cut_offs`,
-			resetTurn.ActorID, resetTurn.StartSeq, resetTurn.CutOffs,
+			`INSERT INTO actor_turns (actor_id, start_seq, cut_offs, deadline_ms) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(actor_id) DO UPDATE SET start_seq = excluded.start_seq, cut_offs = excluded.cut_offs, deadline_ms = excluded.deadline_ms`,
+			resetTurn.ActorID, resetTurn.StartSeq, resetTurn.CutOffs, resetTurn.DeadlineMs,
 		); err != nil {
 			return protocol.ConversationEntry{}, err
 		}

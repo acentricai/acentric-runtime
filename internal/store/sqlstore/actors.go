@@ -54,11 +54,11 @@ func (s *Store) CreateActor(ctx context.Context, actor engine.ActorRecord, secre
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO actors (
 			id, name, external_id, agent_id, deployment_id, deployment_version, pinned, behind_json,
-			model_provider, model_id, model_reasoning, accounts_json, configuration_json, cached_instructions,
+			model_provider, model_id, model_reasoning, model_reasoning_mode, accounts_json, configuration_json, cached_instructions,
 			machine_id, machine_cwd, parent_id, parent_name, parent_call, status, last_turn_json, epoch, created_at, archived_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		actor.ID, actor.Name, actor.ExternalID, actor.AgentID, actor.DeploymentID, actor.DeploymentVersion, pinned, behindJSON,
-		actor.Model.Provider, actor.Model.ID, string(actor.Model.Reasoning), accountsJSON, configJSON, actor.CachedInstructions,
+		actor.Model.Provider, actor.Model.ID, string(actor.Model.Reasoning), actor.Model.ReasoningMode, accountsJSON, configJSON, actor.CachedInstructions,
 		actor.MachineID, actor.MachineCwd, actor.ParentID, actor.ParentName, actor.ParentCall, string(actor.Status), nil, actor.Epoch, actor.CreatedAt, actor.ArchivedAt,
 	)
 	if err != nil {
@@ -229,12 +229,12 @@ func (s *Store) UpdateActor(ctx context.Context, actor engine.ActorRecord, expec
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE actors
 		 SET name = ?, deployment_id = ?, deployment_version = ?, pinned = ?, behind_json = ?,
-		     model_provider = ?, model_id = ?, model_reasoning = ?, accounts_json = ?,
+		     model_provider = ?, model_id = ?, model_reasoning = ?, model_reasoning_mode = ?, accounts_json = ?,
 		     configuration_json = ?, cached_instructions = ?, status = ?, last_turn_json = ?,
 		     archived_at = ?, epoch = ?
 		 WHERE id = ? AND epoch = ?`,
 		actor.Name, actor.DeploymentID, actor.DeploymentVersion, pinned, behindJSON,
-		actor.Model.Provider, actor.Model.ID, string(actor.Model.Reasoning), accountsJSON,
+		actor.Model.Provider, actor.Model.ID, string(actor.Model.Reasoning), actor.Model.ReasoningMode, accountsJSON,
 		configJSON, actor.CachedInstructions, string(actor.Status), lastTurnJSON,
 		actor.ArchivedAt, nextEpoch,
 		actor.ID, expectedEpoch,
@@ -689,7 +689,7 @@ func (s *Store) HasActorBlob(ctx context.Context, actorID, digest string) (strin
 
 const selectActorCols = `SELECT
 	id, name, external_id, agent_id, deployment_id, deployment_version, pinned, behind_json,
-	model_provider, model_id, model_reasoning, accounts_json, configuration_json, cached_instructions,
+	model_provider, model_id, model_reasoning, model_reasoning_mode, accounts_json, configuration_json, cached_instructions,
 	machine_id, machine_cwd, parent_id, parent_name, parent_call, status, last_turn_json, epoch, created_at, archived_at
 FROM actors`
 
@@ -714,7 +714,7 @@ func scanActor(row rowScanner) (*engine.ActorRecord, error) {
 	)
 	err := row.Scan(
 		&rec.ID, &name, &extID, &rec.AgentID, &rec.DeploymentID, &rec.DeploymentVersion, &pinned, &behindJSON,
-		&rec.Model.Provider, &rec.Model.ID, &reasoning, &accountsJSON, &configJSON, &rec.CachedInstructions,
+		&rec.Model.Provider, &rec.Model.ID, &reasoning, &rec.Model.ReasoningMode, &accountsJSON, &configJSON, &rec.CachedInstructions,
 		&machineID, &machineCwd, &parentID, &parentName, &parentCall, &status, &lastTurnJSON, &rec.Epoch, &rec.CreatedAt, &archivedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {

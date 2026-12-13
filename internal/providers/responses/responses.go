@@ -103,6 +103,9 @@ func refused(items []map[string]any) bool {
 // and the output shows the rest.
 func StopReason(status, incomplete string, items []map[string]any) providers.StopReason {
 	if status == "incomplete" {
+		if incomplete == string(providers.StopDeadline) {
+			return providers.StopDeadline
+		}
 		if incomplete == "content_filter" {
 			return providers.StopContentFilter
 		}

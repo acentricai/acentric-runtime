@@ -34,7 +34,7 @@ var description = Description()
 // prefix. Terra and Luna keep reasoning when the instructions or tools change. Each model
 // reads compatible reasoning after a switch (specs/providers/openai.md).
 //
-// Only API keys support in-place changes to reasoning and tools, and audio and video on Astra.
+// Only API keys support in-place changes to reasoning and tools, plus audio, video and persistent reasoning on Astra.
 func Models(apiKey bool) []protocol.ProviderModel {
 	model := func(id, name string, price *protocol.ModelPrice, bound []protocol.Binding, reads ...string) protocol.ProviderModel {
 		m := protocol.ProviderModel{
@@ -58,6 +58,7 @@ func Models(apiKey bool) []protocol.ProviderModel {
 	}
 	astra := model("gpt-6.3-astra", "GPT-6.3 Astra", price(prices(8, 40, 0.4), prices(16, 60, 0.8), standardTiers), protocol.BoundToAll, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna")
 	if apiKey {
+		astra.Reasoning.Persistent = true
 		astra.Input = append(astra.Input, protocol.InputAudio, protocol.InputVideo)
 	}
 	return []protocol.ProviderModel{

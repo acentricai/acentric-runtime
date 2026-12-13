@@ -27,7 +27,7 @@ func TestVideoToolProjection(t *testing.T) {
 	if _, err := BuildInput(req, sol, false); err == nil {
 		t.Fatal("unsupported request accepted")
 	}
-	choice, _ := json.Marshal(allowedTools(nil, false, true))
+	choice, _ := json.Marshal(allowedTools(nil, false, true, false))
 	if !strings.Contains(string(choice), "video_read") {
 		t.Fatal("video read disabled by allowed tools")
 	}
