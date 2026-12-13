@@ -274,3 +274,8 @@ func ValidateProviderStorage(backend kit.StorageBackend, enabled []protocol.Prov
 	return fmt.Errorf("%w: plans (%s) are for a server of one's own, on SQLite, and not on %s: a plan is for its owner's use, not for serving others",
 		kit.ErrInvalidRequest, strings.Join(plans, ", "), backend)
 }
+
+// AccountModelLister reports the subset of supported models offered by an account.
+type AccountModelLister interface {
+	AccountModels(context.Context, protocol.Secret) ([]protocol.ProviderModel, error)
+}

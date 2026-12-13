@@ -185,6 +185,7 @@ func responseJSON(extra string) string {
 }
 
 func TestAstraResponsesRequests(t *testing.T) {
+	harness.Spec(t, "CGP-003")
 	api := newStandIn(t)
 	rt := harness.StartWithOptions(t, harness.RuntimeOptions{
 		ChatGPT: &harness.ChatGPTOptions{Issuer: api.server.URL, APIBaseURL: api.server.URL},
@@ -225,7 +226,13 @@ func TestAstraResponsesRequests(t *testing.T) {
 					t.Fatalf("%s: unexpected reasoning %+v", effort, reasoning)
 				}
 				tools, _ := body["tools"].([]any)
-				if len(tools) != 2 || tools[0].(map[string]any)["name"] != "lookup" || tools[1].(map[string]any)["type"] != "web_search" {
+				if provider == "chatgpt" {
+					input := body["input"].([]any)
+					item := input[0].(map[string]any)
+					if len(tools) != 1 || tools[0].(map[string]any)["type"] != "web_search" || item["type"] != "additional_tools" || item["role"] != "developer" || item["tools"].([]any)[0].(map[string]any)["name"] != "lookup" {
+						t.Fatalf("unexpected plan tools: %+v", body)
+					}
+				} else if len(tools) != 2 || tools[0].(map[string]any)["name"] != "lookup" || tools[1].(map[string]any)["type"] != "web_search" {
 					t.Fatalf("unexpected tools: %v", tools)
 				}
 			}
@@ -407,7 +414,7 @@ func TestResponsesFormatAnswersAndFailures(t *testing.T) {
 	// ChatGPT's stream: an error in place of a response, and a stream cut short.
 	stream := func(events string) {
 		api.answers(func(w http.ResponseWriter, r *http.Request, _ map[string]any) {
-			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header()["Content-Type"] = nil
 			_, _ = w.Write([]byte(events))
 		})
 	}

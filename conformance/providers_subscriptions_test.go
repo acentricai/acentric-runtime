@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -44,11 +45,8 @@ func TestAstraCatalogAndActorSelection(t *testing.T) {
 			var ids []string
 			for _, m := range p.Models {
 				ids = append(ids, m.ID)
-				if provider == "openai" && !slices.Equal(m.Reasoning.ReadableFrom, []string{m.ID}) {
+				if !slices.Equal(m.Reasoning.ReadableFrom, []string{m.ID}) {
 					t.Errorf("%s reads %v, want only itself", m.ID, m.Reasoning.ReadableFrom)
-				}
-				if provider == "chatgpt" && m.ID == "gpt-6.3-astra" && !m.Reads("gpt-6.2-sol") {
-					t.Error("API compatibility rules leaked into ChatGPT")
 				}
 				if m.Reasoning.Persistent != (provider == "openai" && m.ID == "gpt-6.3-astra") {
 					t.Fatalf("wrong persistent capability on %s/%s", provider, m.ID)
@@ -420,6 +418,10 @@ func TestSubscriptionFeatureFlagsAndSQLiteGate(t *testing.T) {
 
 func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 
+	harness.Spec(t, "CGP-001")
+	harness.Spec(t, "CGP-002")
+	harness.Spec(t, "CGP-004")
+	harness.Spec(t, "CGP-005")
 	// Generate real RSA-2048 keypair for real RS256 OIDC ID-token signing & JWKS verification!
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -437,6 +439,7 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 		currentRefreshTok = "tok_refresh_v1"
 		refreshCount      atomic.Int32
 		revokeCount       atomic.Int32
+		catalogOffline    atomic.Bool
 		failNextRefresh   bool
 		seenSessionHeader string
 		seenStreamField   bool
@@ -527,8 +530,27 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 				})
 			}
 		case "/api/accounts/oauth/revoke":
-			revokeCount.Add(1)
+			if r.FormValue("token_type_hint") != "refresh_token" || r.FormValue("client_id") != issuedClientID || r.FormValue("token") == "" {
+				t.Error("incomplete revocation request")
+			}
+			if revokeCount.Add(1) != 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
+		case "/v1/models":
+			if catalogOffline.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			mu.Lock()
+			token := currentAccessTok
+			mu.Unlock()
+			if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+token {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"models":[{"slug":"gpt-6-luna","display_name":"Plan Luna","visibility":"list"},{"slug":"gpt-6.2-astra","visibility":"list"},{"slug":"gpt-6.1-terra","visibility":"hide"},{"slug":"gpt-6.3-astra","visibility":"list"}]}`)
 		case "/v1/responses":
 			mu.Lock()
 			wantTok := currentAccessTok
@@ -566,7 +588,8 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 			mu.Unlock()
 
 			// Stream real SSE response.completed event!
-			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header()["Content-Type"] = nil // Suppress Go’s automatic type detection.
+			_, _ = fmt.Fprint(w, ": heartbeat\r\n\r\n")
 			flusher, _ := w.(http.Flusher)
 			_, _ = fmt.Fprintf(w, "event: response.in_progress\ndata: {\"type\":\"response.in_progress\"}\n\n")
 			if flusher != nil {
@@ -605,6 +628,9 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 		t.Fatalf("parse authorize URL: %v", err)
 	}
 	q := parsedAuth.Query()
+	if !regexp.MustCompile(`^urn:uuid:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`).MatchString(q.Get("ext_agent_host_id")) {
+		t.Fatal("invalid host identifier")
+	}
 	if q.Get("client_id") != "dynamic_agent_client" || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("nonce") == "" {
 		t.Fatalf("unexpected authorize query params: %s", si.URL)
 	}
@@ -688,6 +714,24 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 		t.Fatalf("expected turn 2 ok after auto-renew, got %+v", actorAfterRenew.LastTurn)
 	}
 
+	var restricted protocol.CreateKeyResponse
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/keys", protocol.CreateKeyRequest{Name: "no-account-access", Scope: protocol.KeyScope{Kind: protocol.ScopeEngine}, Permissions: []protocol.Permission{protocol.PermActorsRead}}, "", &restricted)
+	if resp := rt.DoJSON(t, rt.NewClient(t), http.MethodGet, "/v1/providers/chatgpt?account="+acc.ID, nil, restricted.Token, nil); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unprivileged catalog query: %d", resp.StatusCode)
+	}
+	var listed protocol.Provider
+	if resp := rt.GetJSON(t, "/v1/providers/chatgpt?account="+acc.ID, &listed); resp.StatusCode != 200 || len(listed.Models) != 2 || listed.Models[0].ID != "gpt-6-luna" || listed.Models[0].Name != "Plan Luna" || listed.Models[1].ID != "gpt-6.3-astra" {
+		t.Fatalf("account catalog: status %d, models %+v", resp.StatusCode, listed.Models)
+	}
+	catalogOffline.Store(true)
+	if resp := rt.GetJSON(t, "/v1/providers/chatgpt?account="+acc.ID, nil); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("catalog outage: %d", resp.StatusCode)
+	}
+	catalogOffline.Store(false)
+	rt.GetJSON(t, "/v1/providers/chatgpt", &listed)
+	if len(listed.Models) != 4 || listed.Models[0].ID != "gpt-6.3-astra" {
+		t.Fatal("account query mutated shared catalog")
+	}
 	// 5. Simulate revoked refresh token -> Turn 3 marks account signIn.signedOut!
 	mu.Lock()
 	failNextRefresh = true
@@ -704,6 +748,9 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 		t.Fatalf("expected account durably marked signIn.signedOut after invalid_grant, got %+v", signedOutAcc)
 	}
 
+	if resp := rt.GetJSON(t, "/v1/providers/chatgpt?account="+acc.ID, nil); resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("signed-out catalog query: %d", resp.StatusCode)
+	}
 	// 6. Re-auth existing account -> reuses registered client_id, rejects wrong sub, clears signedOut!
 	var reauth protocol.SignIn
 	resp = rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sign-ins", protocol.StartSignInRequest{
@@ -713,6 +760,9 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 		t.Fatalf("expected 201 reauth sign-in, got %d", resp.StatusCode)
 	}
 	rq := mustParseQuery(t, reauth.URL)
+	if rq.Get("ext_agent_host_id") != q.Get("ext_agent_host_id") || rq.Get("state") == q.Get("state") || rq.Get("nonce") == q.Get("nonce") || rq.Get("code_challenge") == q.Get("code_challenge") {
+		t.Fatal("reauthorization must keep only host identity stable")
+	}
 	if rq.Get("client_id") != issuedClientID {
 		t.Fatalf("expected re-auth to reuse registered client_id %q, got %q", issuedClientID, rq.Get("client_id"))
 	}
@@ -803,8 +853,27 @@ func TestChatGPTPlanOAuthPKCEOIDCAndSSERenewal(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 deleting chatgpt account, got %d", resp.StatusCode)
 	}
-	if revokeCount.Load() != 1 {
-		t.Fatalf("expected 1 OAuth revoke call on account delete, got %d", revokeCount.Load())
+	if revokeCount.Load() != 2 {
+		t.Fatalf("expected OAuth revocation with one retry, got %d", revokeCount.Load())
+	}
+
+	// Even when the provider stays unavailable, forget the local account and
+	// explicitly report the unconfirmed remote sign-out.
+	var again protocol.SignIn
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sign-ins", protocol.StartSignInRequest{Provider: "chatgpt", Name: "offline"}, "", &again)
+	q = mustParseQuery(t, again.URL)
+	mu.Lock()
+	expectedChallenge, expectedNonce = q.Get("code_challenge"), q.Get("nonce")
+	mu.Unlock()
+	var offline protocol.Account
+	rt.DoJSON(t, rt.Client, http.MethodPost, "/v1/sign-ins/"+again.ID+"/complete", protocol.CompleteSignInRequest{URL: fmt.Sprintf("http://127.0.0.1:1455/auth/callback?state=%s&code=c4&client_id=%s", q.Get("state"), issuedClientID)}, "", &offline)
+	var failure protocol.ErrorEnvelope
+	resp = rt.DoJSON(t, rt.Client, http.MethodDelete, "/v1/accounts/"+offline.ID, nil, "", &failure)
+	if resp.StatusCode != http.StatusUnprocessableEntity || failure.Error.Code != protocol.ErrProviderFailed || !strings.Contains(failure.Error.Message, "deleted locally") || revokeCount.Load() != 5 {
+		t.Fatalf("unconfirmed revocation: %d %+v attempts=%d", resp.StatusCode, failure.Error, revokeCount.Load())
+	}
+	if resp := rt.GetJSON(t, "/v1/accounts/"+offline.ID, nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("account retained after deletion: %d", resp.StatusCode)
 	}
 }
 

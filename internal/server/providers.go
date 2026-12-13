@@ -33,7 +33,7 @@ func (s *Server) handleListProviders(w http.ResponseWriter, _ *http.Request, _ p
 	})
 }
 
-func (s *Server) handleGetProvider(w http.ResponseWriter, r *http.Request, _ protocol.Principal) {
+func (s *Server) handleGetProvider(w http.ResponseWriter, r *http.Request, p protocol.Principal) {
 	if s.deps.Accounts == nil {
 		writeError(w, http.StatusInternalServerError, protocol.ErrInternal, "provider service unavailable", nil)
 		return
@@ -42,6 +42,14 @@ func (s *Server) handleGetProvider(w http.ResponseWriter, r *http.Request, _ pro
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	if q := r.URL.Query(); q.Has("account") {
+		w.Header().Set("Cache-Control", "private, no-store")
+		prov.Models, err = s.deps.Harness.AccountModels(r.Context(), p, prov.ID, q.Get("account"))
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, prov)
 }

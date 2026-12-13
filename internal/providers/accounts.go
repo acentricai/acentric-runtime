@@ -296,10 +296,10 @@ func (s *AccountService) DeleteAccount(ctx context.Context, principal protocol.P
 		s.audit.RecordAudit(ctx, principal, "account.delete", "account", existing.ID, existing.Name, map[string]any{"provider": existing.Provider})
 	}
 	if existing.Credential != protocol.CredentialAPIKey {
-		if prov, ok := s.registry.Get(existing.Provider); ok {
-			if raw, err := s.sealer.Open(existing.SealedCredential); err == nil {
-				_ = prov.EndAccount(ctx, raw)
-			}
+		prov, ok := s.registry.Get(existing.Provider)
+		raw, err := s.sealer.Open(existing.SealedCredential)
+		if !ok || err != nil || prov.EndAccount(ctx, raw) != nil {
+			return fmt.Errorf("%w: account deleted locally, but remote sign-out was not confirmed. Disconnect the app in the provider's settings", kit.ErrProviderFailed)
 		}
 	}
 	return nil

@@ -26,7 +26,9 @@ items  Provider[]  Every provider turned on
 
 ### GET /v1/providers/{provider}
 
-Reads one provider.
+Reads one provider. With `?account=acc_…` on ChatGPT, returns only supported models
+listed for that account. This query requires the owner or `accounts:manage`. Refresh
+when changing accounts. The unfiltered route remains the server catalog.
 
 Who may: anyone signed in: the owner, or any API key.
 
@@ -39,7 +41,11 @@ provider  string  The provider's ID
 
 ```errors
 401  unauthorized  No session or key
-404  not_found     No provider has the ID, or it is not turned on
+400  invalid_request  Account filter empty, unsupported or for another provider
+403  forbidden  No permission to manage the selected account
+404  not_found  No enabled provider or selected account has the ID
+422  provider_failed  The account needs sign-in or the catalog request was refused
+503  unavailable  The live catalog could not be loaded
 ```
 
 ## Accounts
@@ -207,11 +213,13 @@ account  string  The account's ID, `acc_…`
 403  forbidden     The key may not manage accounts
 404  not_found     No account has the ID
 409  conflict      An actor that is not archived uses it
+422  provider_failed  Local account deleted but remote sign-out could not be confirmed
 ```
 
 #### Deleting a plan's account signs it out
 
-The plan is told the account ends, so it is signed out there too.
+The server asks the plan to revoke the renewable session. If this cannot be confirmed,
+the account stays deleted locally and the response advises disconnecting the app at the provider.
 
 ### A provider's first account is its default
 

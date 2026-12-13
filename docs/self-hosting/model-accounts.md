@@ -37,6 +37,11 @@ code it shows); `POST /v1/sign-ins/{signIn}/complete` finishes it, and makes the
 server renews a plan's token itself. A sign-in started again for an account
 (`POST /v1/sign-ins` with `{ account }`) signs it in again.
 
+**ChatGPT** uses a stable, nonsecret UUID in `chatgpt-host-id` in the server data directory.
+Preserve the file when restarting the same installation. A separate host needs its own ID.
+To see the supported models listed for one signed-in account, call
+`GET /v1/providers/chatgpt?account=acc_...` with account management permission.
+
 **Claude**'s calls are made by the Claude Agent SDK, which the server installs from npm on the
 first start that has it, and nothing of it otherwise. Each actor in a turn has a Claude Code
 process of a few hundred megabytes, so size the machine for it: see

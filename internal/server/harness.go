@@ -9,6 +9,7 @@ import (
 
 // HarnessService is the narrow actor turn-control, compaction, and task contract consumed by the HTTP server.
 type HarnessService interface {
+	AccountModels(ctx context.Context, p protocol.Principal, provider, id string) ([]protocol.ProviderModel, error)
 	Interrupt(ctx context.Context, p protocol.Principal, actorID string) (protocol.Actor, error)
 	Abort(ctx context.Context, p protocol.Principal, actorID string) (protocol.AbortResponse, error)
 	Retry(ctx context.Context, p protocol.Principal, actorID string) (protocol.Actor, error)
