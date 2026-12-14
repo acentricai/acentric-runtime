@@ -1350,16 +1350,20 @@ func (s *sessions) closeLocked(conversation string) func() {
 		sess.idle = nil
 	}
 	sess.fail(failure(protocol.FailureOther, "The conversation was closed"))
-	select {
-	case <-sess.gone:
-	default:
-		close(sess.gone)
-	}
 	proc := sess.proc
 	return func() {
 		if proc != nil {
 			proc.stop()
 		}
+		// The calls the CLI waits for are let go only once it is stopped: a CLI told a call
+		// failed goes on with its turn, and would call the model for an answer no one reads.
+		s.mu.Lock()
+		select {
+		case <-sess.gone:
+		default:
+			close(sess.gone)
+		}
+		s.mu.Unlock()
 	}
 }
 
