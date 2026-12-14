@@ -46,6 +46,8 @@ package main
 //   ACENTRIC_ANTHROPIC_API_URL  Anthropic's API, in place of https://api.anthropic.com. For tests
 //   ACENTRIC_CLAUDE         `on` for a server that has Claude plans; ACENTRIC_CLAUDE_IDLE,
 //                           ACENTRIC_CLAUDE_SESSIONS and ACENTRIC_CLAUDE_SDK with it
+//   ACENTRIC_ANTIGRAVITY    `on` for a server that has Antigravity plans; ACENTRIC_ANTIGRAVITY_IDLE,
+//                           ACENTRIC_ANTIGRAVITY_SESSIONS and ACENTRIC_ANTIGRAVITY_BINARY with it
 //
 // And of this server alone: ACENTRIC_DATABASE_URL, ACENTRIC_STORAGE_BACKEND,
 // ACENTRIC_DATABASE_WAIT, ACENTRIC_WORKERD_BIN, ACENTRIC_CHATGPT and ACENTRIC_METRICS_ADDR.
@@ -96,6 +98,12 @@ type claudeSettings struct {
 	SDK         string
 }
 
+type antigravitySettings struct {
+	Idle        time.Duration
+	MaxSessions int
+	Binary      string
+}
+
 type settings struct {
 	Port      int
 	Host      string
@@ -136,8 +144,9 @@ type settings struct {
 	RetainAudit    time.Duration
 	RetainUsage    time.Duration
 
-	Claude  *claudeSettings
-	ChatGPT bool
+	Claude      *claudeSettings
+	Antigravity *antigravitySettings
+	ChatGPT     bool
 
 	StorageBackend string
 	DatabaseURL    string
@@ -464,35 +473,9 @@ func readSettings(getenv func(string) string) (settings, error) {
 	} else {
 		c := &claudeSettings{Idle: 2 * time.Minute}
 		if idle := given("ACENTRIC_CLAUDE_IDLE"); idle != "" {
-			m := shortTime.FindStringSubmatch(idle)
-			var d time.Duration
-			ok := false
-			if m != nil {
-				n, pErr := strconv.Atoi(m[1])
-				if pErr == nil && n > 0 {
-					switch m[2] {
-					case "s":
-						if n <= 86400 {
-							d = time.Duration(n) * time.Second
-							ok = true
-						}
-					case "m":
-						if n <= 1440 {
-							d = time.Duration(n) * time.Minute
-							ok = true
-						}
-					case "h":
-						if n <= 24 {
-							d = time.Duration(n) * time.Hour
-							ok = true
-						}
-					}
-				}
+			if c.Idle, err = idleTime("ACENTRIC_CLAUDE_IDLE", idle); err != nil {
+				return s, err
 			}
-			if !ok || d < 10*time.Second || d > 24*time.Hour {
-				return s, invalid("ACENTRIC_CLAUDE_IDLE is a time such as 90s, 2m or 1h, from 10s to a day, and is %s", idle)
-			}
-			c.Idle = d
 		}
 		if given("ACENTRIC_CLAUDE_SESSIONS") != "" {
 			if c.MaxSessions, err = wholeNumber("ACENTRIC_CLAUDE_SESSIONS", 0, 1, 1000); err != nil {
@@ -505,6 +488,35 @@ func readSettings(getenv func(string) string) (settings, error) {
 			}
 		}
 		s.Claude = c
+	}
+	agyOn := given("ACENTRIC_ANTIGRAVITY")
+	if agyOn != "" && agyOn != "on" && agyOn != "off" {
+		return s, invalid("ACENTRIC_ANTIGRAVITY is on or off, and is %s", agyOn)
+	}
+	if agyOn != "on" {
+		for _, name := range []string{"ACENTRIC_ANTIGRAVITY_IDLE", "ACENTRIC_ANTIGRAVITY_SESSIONS", "ACENTRIC_ANTIGRAVITY_BINARY"} {
+			if given(name) != "" {
+				return s, invalid("%s is for a server that has ACENTRIC_ANTIGRAVITY=on", name)
+			}
+		}
+	} else {
+		a := &antigravitySettings{Idle: 2 * time.Minute}
+		if idle := given("ACENTRIC_ANTIGRAVITY_IDLE"); idle != "" {
+			if a.Idle, err = idleTime("ACENTRIC_ANTIGRAVITY_IDLE", idle); err != nil {
+				return s, err
+			}
+		}
+		if given("ACENTRIC_ANTIGRAVITY_SESSIONS") != "" {
+			if a.MaxSessions, err = wholeNumber("ACENTRIC_ANTIGRAVITY_SESSIONS", 0, 1, 1000); err != nil {
+				return s, err
+			}
+		}
+		if bin := given("ACENTRIC_ANTIGRAVITY_BINARY"); bin != "" {
+			if a.Binary, err = filepath.Abs(bin); err != nil {
+				return s, invalid("ACENTRIC_ANTIGRAVITY_BINARY is %s, which is not a file's path", bin)
+			}
+		}
+		s.Antigravity = a
 	}
 	switch chatgpt := given("ACENTRIC_CHATGPT"); chatgpt {
 	case "", "off":
@@ -545,4 +557,38 @@ func secretKeyOf(name, given string) (secretKey, error) {
 	}
 	sum := sha256.Sum256(key)
 	return secretKey{ID: hex.EncodeToString(sum[:])[:12], Key: key}, nil
+}
+
+// idleTime is a time a plan's process with nothing to do is kept: such as 90s, 2m or 1h, from
+// 10 seconds to a day.
+func idleTime(name, idle string) (time.Duration, error) {
+	m := shortTime.FindStringSubmatch(idle)
+	var d time.Duration
+	ok := false
+	if m != nil {
+		n, pErr := strconv.Atoi(m[1])
+		if pErr == nil && n > 0 {
+			switch m[2] {
+			case "s":
+				if n <= 86400 {
+					d = time.Duration(n) * time.Second
+					ok = true
+				}
+			case "m":
+				if n <= 1440 {
+					d = time.Duration(n) * time.Minute
+					ok = true
+				}
+			case "h":
+				if n <= 24 {
+					d = time.Duration(n) * time.Hour
+					ok = true
+				}
+			}
+		}
+	}
+	if !ok || d < 10*time.Second || d > 24*time.Hour {
+		return 0, invalid("%s is a time such as 90s, 2m or 1h, from 10s to a day, and is %s", name, idle)
+	}
+	return d, nil
 }

@@ -1,6 +1,6 @@
 # Providers
 
-A **provider** runs models: Anthropic, OpenAI, Fireworks, or a ChatGPT or Claude plan. An
+A **provider** runs models: Anthropic, OpenAI, Fireworks, or a ChatGPT, Claude or Antigravity plan. An
 **account** is a way in to one, with an API key or by signing in. Actors call their models
 through the accounts the owner adds.
 
@@ -12,3 +12,4 @@ through the accounts the owner adds.
 - [ChatGPT](chatgpt.md)
 - [Fireworks](fireworks.md)
 - [Claude](claude.md)
+- [Antigravity](antigravity.md)

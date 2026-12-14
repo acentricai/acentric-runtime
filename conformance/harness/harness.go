@@ -36,6 +36,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers/antigravity"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
 	"github.com/acentricai/acentric-runtime/internal/providers/fake"
@@ -237,6 +238,7 @@ type RuntimeOptions struct {
 	BlockPrivateMCP    bool
 	ChatGPT            *ChatGPTOptions
 	Claude             *ClaudeOptions
+	Antigravity        *AntigravityOptions
 	BoatURL            string
 	UpdaterDir         string
 	// KeepAlive is how often a stream of events with nothing to say says it is there.
@@ -374,6 +376,23 @@ func StartWithOptions(t *testing.T, opts RuntimeOptions) *Runtime {
 			t.Fatalf("bootstrap claude provider: %v", err)
 		}
 		modelProviders = append(modelProviders, cp)
+	}
+	if opts.Antigravity != nil {
+		ap, err := antigravity.Bootstrap(context.Background(), antigravity.BootstrapOptions{
+			DataDir:        opts.Antigravity.DataDir,
+			BinaryOverride: opts.Antigravity.BinaryOverride,
+			DownloadBase:   opts.Antigravity.DownloadBase,
+			Release:        opts.Antigravity.Release,
+			IdleAfter:      opts.Antigravity.IdleAfter,
+			MaxSessions:    opts.Antigravity.MaxSessions,
+			CallLimit:      opts.Antigravity.CallLimit,
+			Report:         opts.Antigravity.Reports,
+			Now:            rt.Now,
+		})
+		if err != nil {
+			t.Fatalf("bootstrap antigravity provider: %v", err)
+		}
+		modelProviders = append(modelProviders, ap)
 	}
 	rt.log = &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(rt.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
