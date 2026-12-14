@@ -272,5 +272,10 @@ function serve() {
       if (msg.id !== undefined) fail(-32603, String(e));
     }
   });
-  rl.on('close', () => process.exit(0));
+  // A CLI in a turn takes a moment to stop, as the real one does: a tool call answered in that
+  // moment is gone on with.
+  rl.on('close', () => {
+    if ([...convs.values()].some((c) => c.turn)) setTimeout(() => process.exit(0), 300);
+    else process.exit(0);
+  });
 }
