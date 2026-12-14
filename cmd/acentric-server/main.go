@@ -28,6 +28,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers"
 	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers/antigravity"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
 	"github.com/acentricai/acentric-runtime/internal/providers/fireworks"
@@ -145,6 +146,7 @@ func runServe(logger *slog.Logger, s settings, args []string) int {
 	databaseURL := fs.String("database-url", s.DatabaseURL, "PostgreSQL connection URL (enables postgres backend when postgres:// or postgresql://)")
 	enableChatGPT := fs.Bool("enable-chatgpt", s.ChatGPT, "Enable ChatGPT Plan OAuth subscription provider (SQLite only)")
 	enableClaude := fs.Bool("enable-claude", s.Claude != nil, "Enable Claude Plan provider & lazy @anthropic-ai/claude-agent-sdk install (SQLite only)")
+	enableAntigravity := fs.Bool("enable-antigravity", s.Antigravity != nil, "Enable Antigravity Plan provider & lazy Antigravity CLI download (SQLite only)")
 	databaseWait := fs.Duration("database-wait", s.DatabaseWait, "With postgres: how long a server waits for another server to let the database go before it gives up")
 	workerdBin := fs.String("workerd-bin", s.WorkerdBin, "The workerd program agents' code runs in (default: workerd on PATH)")
 	codeProcesses := fs.Int("code-processes", s.CodeProcesses, "How many workerd processes agents' code runs in, from 1 to 64 (ACENTRIC_CODE_PROCESSES, default 2)")
@@ -166,6 +168,9 @@ func runServe(logger *slog.Logger, s settings, args []string) int {
 	}
 	if *enableClaude {
 		enabledPlans = append(enabledPlans, claude.Description())
+	}
+	if *enableAntigravity {
+		enabledPlans = append(enabledPlans, antigravity.Description())
 	}
 	if err := providers.ValidateProviderStorage(backend, enabledPlans); err != nil {
 		logger.Error("invalid subscription provider configuration", "error", err)
@@ -303,6 +308,25 @@ func runServe(logger *slog.Logger, s settings, args []string) int {
 		}
 		modelProviders = append(modelProviders, claudeProv)
 		logger.Info("subscription provider enabled", "provider", "claude", "sdk_version", claude.SDKVersion)
+	}
+	if *enableAntigravity {
+		as := s.Antigravity
+		if as == nil {
+			as = &antigravitySettings{Idle: 2 * time.Minute}
+		}
+		agyProv, err := antigravity.Bootstrap(context.Background(), antigravity.BootstrapOptions{
+			DataDir:        *dataDir,
+			BinaryOverride: as.Binary,
+			IdleAfter:      as.Idle,
+			MaxSessions:    as.MaxSessions,
+			Report:         func(line string) { logger.Warn(line, "from", "antigravity") },
+		})
+		if err != nil {
+			logger.Error("bootstrap antigravity plan provider", "error", err)
+			os.Exit(1)
+		}
+		modelProviders = append(modelProviders, agyProv)
+		logger.Info("subscription provider enabled", "provider", "antigravity", "cli_version", antigravity.CLIVersion)
 	}
 
 	blobStore, err := blob.OpenFS(filepath.Join(*dataDir, "blobs"))

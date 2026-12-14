@@ -8,7 +8,7 @@ is inside the model. The engine acts on it and nothing else about a provider, an
 ## A provider
 
 ```shape Provider
-id                      string                `anthropic`, `openai`, `chatgpt`, `fireworks`, `claude`
+id                      string                `anthropic`, `openai`, `chatgpt`, `fireworks`, `claude`, `antigravity`
 name                    string                To show
 auth                    ProviderAuth          How an account gets in
 plan                    boolean               Its calls are paid by a subscription, not by the token. They are still priced as the API would price them, and recorded in usage; a dearer `longContext` price does not make it compact earlier. Only a server on SQLite turns one on (`[SRV-032]`)

@@ -22,6 +22,7 @@ import (
 	"github.com/acentricai/acentric-runtime/internal/machines/sandbox"
 	"github.com/acentricai/acentric-runtime/internal/protocol"
 	"github.com/acentricai/acentric-runtime/internal/providers/anthropic"
+	"github.com/acentricai/acentric-runtime/internal/providers/antigravity"
 	"github.com/acentricai/acentric-runtime/internal/providers/chatgpt"
 	"github.com/acentricai/acentric-runtime/internal/providers/claude"
 	"github.com/acentricai/acentric-runtime/internal/providers/fireworks"
@@ -36,6 +37,7 @@ func Providers() []protocol.Provider {
 		chatgpt.Description(),
 		fireworks.Description(),
 		claude.Description(),
+		antigravity.Description(),
 	}
 }
 

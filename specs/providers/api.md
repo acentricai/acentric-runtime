@@ -21,8 +21,8 @@ items  Provider[]  Every provider turned on
 
 #### Only the providers turned on are listed
 
-`chatgpt` and `claude` are off unless the server turns them on (`ACENTRIC_CHATGPT=on`,
-`ACENTRIC_CLAUDE=on`). Off, they are not listed, and cannot be read or signed in to.
+`chatgpt`, `claude` and `antigravity` are off unless the server turns them on (`ACENTRIC_CHATGPT=on`,
+`ACENTRIC_CLAUDE=on`, `ACENTRIC_ANTIGRAVITY=on`). Off, they are not listed, and cannot be read or signed in to.
 
 ### GET /v1/providers/{provider}
 
